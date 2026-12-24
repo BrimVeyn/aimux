@@ -53,3 +53,23 @@ pub fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError 
     }
     std.sys.AtomicFile.commit(move staged)?
 }
+
+/// Keeps a file that is about to be replaced without having been understood: a copy goes to
+/// `<path>.unreadable`, or to the first free `.unreadable.N` when that holds something else. Fails when
+/// it could not be kept, and then the file must not be replaced.
+pub fn set_aside(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from = std.sys.Fs.resolve(path) ?? path.clone()
+    let bytes: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(from)?) } catch { std.sys.IoError { .. } => .None }
+    let to = "$path.unreadable"
+    let n: u64 = 0
+    while exists(to) {
+        if bytes is .Some(mine) && (std.sys.Fs.read(to) ?? Vec.new()) == mine { return }
+        n += 1
+        to = "$path.unreadable.$n"
+    }
+    // What cannot be read can still be given a second name.
+    match bytes {
+        .Some(mine) => std.sys.Fs.write_atomic(to, mine.view_of())?
+        .None => std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))?
+    }
+}

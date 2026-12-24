@@ -113,7 +113,7 @@ pub fn plain_title(prompt: str) -> Option<str> {
 /// Without a leading list or heading marker, or a number.
 priv fn strip_marker(text: str) -> str {
     let at: u64 = 0
-    while at < text.len() && "-*+>#".contains(text[at..at + 1]) { at += 1 }
+    while at < text.len() && "-*+>#".contains(text[at..at + std.text.decode_char(text, at).len]) { at += 1 }
     if at > 0 { return text[at..text.len()].trim() }
     strip_number(text)
 }

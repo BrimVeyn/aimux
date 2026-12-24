@@ -131,36 +131,41 @@ class Side {
 
   /** What differs from one run to the next gets a name by order of appearance. */
   private tidy(text: string): string {
-    return text
-      .replaceAll(dropped, '')
-      .replaceAll(/^(OK|WARN) +(bun|settings) - .*\n/gm, '')
-      .replaceAll(/^aimux \d+\.\d+\.\d+$/gm, 'aimux VERSION')
-      .replaceAll(/"version": "[^"]+"/g, '"version": ""')
-      .replaceAll(/^(aimux\.[a-z-]+)(\t.*)?\n/gm, '')
-      .replaceAll(/^complete -c aimux -l dir .*\n/gm, '')
-      .replaceAll(/(JSON Parse error: .*|not valid JSON)$/gm, 'NOT JSON')
-      .replaceAll(' and watch it', '')
-      .replaceAll(/\.staging-\d+/g, '.staging')
-      .replaceAll(
-        /declare (entries\.ui|commands\[\], panes).*? or [a-z]+\[\]/g,
-        'declare something'
-      )
-      .replaceAll(/^aimux: {3}(halves|runs): .*\n/gm, '')
-      .replaceAll('aimux.config.ts', 'aimux.toml')
-      .replaceAll(/\b(tab|workspace|project|session)-\d{10,}-[\da-z]+/g, (id) => {
-        if (!this.ids.includes(id)) this.ids.push(id)
-        return `ID${this.ids.indexOf(id)}`
-      })
-      .replaceAll(/(?<=worktrees\/[^/"]+\/)[a-z]+(?:-\d+)?/g, (color) => {
-        if (!this.colors.includes(color)) this.colors.push(color)
-        return `COLOR${this.colors.indexOf(color)}`
-      })
-      .replaceAll(/"(ms|durationMs|ts)":\d+/g, '"$1":0')
-      .replaceAll(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'WHEN')
-      .replaceAll(/\b(claude|codex|terminal)-[\da-z]{6}\b/g, '$1-RANDOM')
-      .replaceAll(/"(cliVersion|appVersion|processVersion)":"[^"]*"/g, '"$1":""')
-      .replaceAll(join(checkout, 'skills'), join(root, 'share', 'aimux', 'skills'))
-      .replaceAll(/\(pid \d+\)/g, '(pid N)')
+    return (
+      text
+        .replaceAll(dropped, '')
+        .replaceAll(/^(OK|WARN) +(bun|settings) - .*\n/gm, '')
+        .replaceAll(/^aimux \d+\.\d+\.\d+$/gm, 'aimux VERSION')
+        .replaceAll(/"version": "[^"]+"/g, '"version": ""')
+        .replaceAll(/^(aimux\.[a-z-]+)(\t.*)?\n/gm, '')
+        .replaceAll(/^complete -c aimux -l dir .*\n/gm, '')
+        .replaceAll(/(JSON Parse error: .*|not valid JSON)$/gm, 'NOT JSON')
+        .replaceAll(' and watch it', '')
+        // Ours does not hand the candidates to `compgen -W`, which would expand them.
+        .replaceAll(/^ {2}COMPREPLY=\(\$\(compgen .*\n/gm, '')
+        .replaceAll(/^ {2}# Not `compgen -W`[^]*?\n {2}return 0\n/gm, '')
+        .replaceAll(/\.staging-\d+/g, '.staging')
+        .replaceAll(
+          /declare (entries\.ui|commands\[\], panes).*? or [a-z]+\[\]/g,
+          'declare something'
+        )
+        .replaceAll(/^aimux: {3}(halves|runs): .*\n/gm, '')
+        .replaceAll('aimux.config.ts', 'aimux.toml')
+        .replaceAll(/\b(tab|workspace|project|session)-\d{10,}-[\da-z]+/g, (id) => {
+          if (!this.ids.includes(id)) this.ids.push(id)
+          return `ID${this.ids.indexOf(id)}`
+        })
+        .replaceAll(/(?<=worktrees\/[^/"]+\/)[a-z]+(?:-\d+)?/g, (color) => {
+          if (!this.colors.includes(color)) this.colors.push(color)
+          return `COLOR${this.colors.indexOf(color)}`
+        })
+        .replaceAll(/"(ms|durationMs|ts)":\d+/g, '"$1":0')
+        .replaceAll(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'WHEN')
+        .replaceAll(/\b(claude|codex|terminal)-[\da-z]{6}\b/g, '$1-RANDOM')
+        .replaceAll(/"(cliVersion|appVersion|processVersion)":"[^"]*"/g, '"$1":""')
+        .replaceAll(join(checkout, 'skills'), join(root, 'share', 'aimux', 'skills'))
+        .replaceAll(/\(pid \d+\)/g, '(pid N)')
+    )
   }
 
   async cli(argv: string[], more: More = {}): Promise<Said> {

@@ -160,3 +160,13 @@ pub fn read_file(path: str) -> Result<std.json.Value, str> needs { std.sys.Fs } 
         std.json.Bad { .. } => .Err("not valid JSON"),
     }
 }
+
+/// What a file holds now, for its next version to start from, so that members this build does not know
+/// stay. An empty object when there is none, or when it is not `usable`: it is then set aside, and
+/// must not be written over if that fails.
+pub fn base_of(path: str, usable: |std.json.Value| -> bool) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !aimux.files.exists(path) { return obj() }
+    if read_file(path) is .Ok(v) && v.is_object() && usable(v) { return v.clone() }
+    aimux.files.set_aside(path)?
+    obj()
+}

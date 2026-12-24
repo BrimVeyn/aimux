@@ -95,31 +95,33 @@ pub fn load_snippets() -> Snippets needs { std.sys.Env, std.sys.Fs } {
     }
     match aimux.json.read_file(path) {
         .Err(why) => Snippets { snippets: [], issue: .Some("failed to load snippets: $why") }
-        .Ok(v) => {
-            let version = aimux.json.get_num(v, "version") ?? 0.0
-            let list = aimux.json.get(v, "snippets")
-            if (version != 1.0 && version != 2.0) || !list.is_array() {
-                return Snippets { snippets: [], issue: .Some("invalid snippet catalog header") }
-            }
-            let out: Vec<SnippetRecord> = []
-            for item in aimux.json.items(list) {
-                match (try SnippetRecord.read(item)) {
-                    .Ok(s) => out.push(s.clone())
-                    .Err(_) => return Snippets { snippets: [], issue: .Some("invalid snippet catalog entries") }
-                }
-            }
-            Snippets { snippets: move out }
+        .Ok(v) => match read_catalog(v) {
+            .Err(why) => Snippets { snippets: [], issue: .Some(why.clone()) }
+            .Ok(found) => Snippets { snippets: found.clone() }
         }
     }
+}
+
+priv fn read_catalog(v: std.json.Value) -> Result<Vec<SnippetRecord>, str> {
+    let version = aimux.json.get_num(v, "version") ?? 0.0
+    let list = aimux.json.get(v, "snippets")
+    if (version != 1.0 && version != 2.0) || !list.is_array() { return .Err("invalid snippet catalog header") }
+    let out: Vec<SnippetRecord> = []
+    for item in aimux.json.items(list) {
+        match (try SnippetRecord.read(item)) {
+            .Ok(s) => out.push(s.clone())
+            .Err(_) => return .Err("invalid snippet catalog entries")
+        }
+    }
+    .Ok(move out)
 }
 
 /// Writes the user's own snippets; pinned ones come from the config every time.
 pub fn save_snippets(snippets: Vec<SnippetRecord>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let path = snippets_path()
-    set_aside_if_bad(path)
+    let file = aimux.json.base_of(path, { v => read_catalog(v).is_ok() })?
     let list: Vec<std.json.Value> = []
     for s in snippets { if !s.is_pinned() { list.push(s.to_value()) } }
-    let file = aimux.json.obj()
     aimux.json.set(mut file, "snippets", aimux.json.list(move list))
     aimux.json.set(mut file, "version", aimux.json.int(2))
     aimux.files.write(path, aimux.json.pretty(file))?

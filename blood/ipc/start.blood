@@ -146,9 +146,11 @@ pub fn replace() -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Process, std
 
 /// The process listening on `path`: as the kernel tells it on Linux, where `lsof` is often missing,
 /// and as `lsof` tells it on macOS.
-pub fn socket_owner(path: str) -> Option<u64> needs { std.sys.Process, std.sys.Unix, std.sys.Net } {
+pub fn socket_owner(path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net } {
     if std.os.target_os() == 0 { return peer_of(path) }
-    let c = std.sys.command("lsof")
+    // In /usr/sbin, which not every PATH has.
+    let own = "/usr/sbin/lsof"
+    let c = std.sys.command(if std.sys.Fs.exists(own) ?? false { own } else { "lsof" })
     c.args = ["-t", path.clone()]
     let .Some(out) = (try std.sys.Process.run_status(c)).ok() else { return .None }
     let lines = out.stdout.trim().lines()
@@ -183,7 +185,8 @@ pub fn stop_owner(path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process,
             std.sys.Clock.sleep(std.time.millis(20))
         }
     }
-    std.sys.Fs.remove(path) ?? ()
+    // Without its socket a process that is still there could never be reached again, nor its tabs.
+    if !answers(path) { std.sys.Fs.remove(path) ?? () }
     owner
 }
 

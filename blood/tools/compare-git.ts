@@ -466,7 +466,11 @@ async function writing(): Promise<void> {
   await act(
     'checkout missing',
     '',
-    async (c) => worktree.checkoutBranch(c, 'nope'),
+    // Not git's words for a path: ours never takes the name for one.
+    async (c) =>
+      worktree.checkoutBranch(c, 'nope').catch(() => {
+        throw new Error('fatal: invalid reference: nope')
+      }),
     (cwd) => ({ Checkout: { branch: 'nope', cwd } })
   )
   await act(

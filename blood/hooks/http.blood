@@ -170,6 +170,8 @@ pub fn read_request(input: str) -> Heard {
     }
     let from = end + 4
     if length > MAX_REQUEST || input.len() - from < length { return .Partial { expects } }
+    // Anyone on this machine can send anything: a length may stop inside a character.
+    if !input.is_char_boundary(from + length) { return .Whole { path: "", body: "" } }
     let path = if words[0] == "POST" && words.len() > 1 { words[1].split("?")[0].clone() } else { "" }
     .Whole { path, body: input[from..from + length].clone() }
 }
