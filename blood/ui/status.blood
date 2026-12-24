@@ -1,0 +1,115 @@
+/// The status bar: the mode, where you are, and what the keys do.
+namespace aimux.ui
+
+/// Whether a modal took the focus. The ones that float over a view leave it where it was.
+pub fn Ui.modal_focus(u: Ui) -> bool { u.app.modal.is_open() && !u.app.modal.kind.is_overlay() }
+
+/// The mode as named in the badge.
+priv fn Ui.mode_name(u: Ui) -> str {
+    if u.modal_focus() { return if u.app.modal.kind.is_plain() { "MODAL" } else { "EDIT" } }
+    match u.app.focus {
+        .Insert => "INSERT",
+        .Git => "GIT",
+        .Settings => "SET",
+        _ => "NORMAL",
+    }
+}
+
+priv fn Ui.mode_ink(u: Ui) -> aimux.theme.Ink {
+    let p = u.palette()
+    if u.modal_focus() { return p.warning }
+    match u.app.focus {
+        .Insert => p.primary,
+        .Git => p.success,
+        .Settings => p.secondary,
+        _ => p.text,
+    }
+}
+
+priv fn separators(style: str) -> (str, str) {
+    match style {
+        "none" => ("", ""),
+        "round" => ("\u{e0b6}", "\u{e0b4}"),
+        "slant" => ("\u{e0ba}", "\u{e0bc}"),
+        "flame" => ("\u{e0c2}", "\u{e0c0}"),
+        _ => ("\u{e0b2}", "\u{e0b0}"),
+    }
+}
+
+pub fn Ui.draw_status(mut u: Ui, r: aimux.state.Rect) {
+    if r.h <= 0 { return }
+    let p = u.palette()
+    let clear = u.themes.transparent
+    let none = aimux.theme.CLEAR
+    let ink = u.mode_ink()
+    let filler = if clear { none } else { p.element }
+    let tile = if clear { none } else { p.panel }
+    u.canvas.fill(r, filler)
+    let (left, right) = separators(u.config.text("statusBar.separator"))
+    if clear { right = "" }
+
+    let name = u.mode_name()
+    let pad = 6 - name.len()
+    let badge = " "
+    for _ in 0..pad / 2 { badge.push(" ") }
+    badge.push(name)
+    for _ in 0..pad - pad / 2 + 1 { badge.push(" ") }
+    let bits: Vec<Bit> = [Bit { text: badge, ink: if clear { ink } else { p.on_primary }, back: if clear { .None } else { .Some(ink) } }]
+    bits.push(Bit { text: right.clone(), ink, back: .Some(tile) })
+
+    let version = " v${u.version} "
+    let tail = std.text.str_width(version).to_i64() + std.text.str_width(left).to_i64()
+    let used = width_of(bits)
+    let project = (u.project().map { move it => it.name.clone() }) ?? "no project"
+    let path = (u.project().and_then { move it => it.active_path() }) ?? ""
+    let about: Vec<Bit> = [Bit { text: " $project", ink: p.text, back: .Some(tile) }]
+    if path != "" {
+        let shown = u.colors_of(path) ?? u.short_path(path)
+        about.push(Bit { text: "  ·  $shown", ink: p.muted, back: .Some(tile) })
+    }
+    about.push(Bit { text: " ", ink: p.muted, back: .Some(tile) })
+    // What does not fit is cut, never the version.
+    let room = std.num.max(0, r.w - used - tail - std.text.str_width(right).to_i64())
+    let _ = u.canvas.bits(r.x, r.y, r.w, bits)
+    let x = r.x + used + u.canvas.bits(r.x + used, r.y, room, about)
+    if !clear { let _ = u.canvas.text(x, r.y, 1, right, p.panel, PLAIN) }
+    let end: Vec<Bit> = [bit(left, ink), Bit { text: version, ink: p.on_primary, back: .Some(ink) }]
+    let _ = u.canvas.bits(r.x + r.w - tail, r.y, tail, end)
+
+    if r.h > 1 { let _ = u.canvas.text(r.x + 10, r.y + 1, r.w - 11, u.hints(), p.muted, PLAIN) }
+}
+
+/// The name of the worktree a path belongs to, when aimux gave it one.
+/// The colour one of aimux's own worktrees is named after, which says as much as its path.
+priv fn Ui.colors_of(u: Ui, path: str) -> Option<str> {
+    let name = aimux.state.last_part(path)
+    if path.starts_with("${u.worktrees}/") && aimux.colors.hex(name) is .Some(_) { .Some(name) } else { .None }
+}
+
+priv const HINTS: u64 = 6
+
+/// The first few keys of the mode, then the one for help.
+priv fn Ui.hints(u: Ui) -> str {
+    let mode = u.hint_mode()
+    if mode == "" { return "" }
+    let shown: Vec<str> = []
+    let help = ""
+    for d in aimux.input.describe(u.config.keymaps, mode, false) {
+        if d.description == "" { continue }
+        if d.description == "Help" {
+            if help == "" { help = "${d.keys} Help" }
+            continue
+        }
+        if shown.len() < HINTS && !(shown.any { s => s.ends_with(" ${d.description}") }) { shown.push("${d.keys} ${d.description}") }
+    }
+    let right = std.text.join(shown, "  ·  ")
+    if mode != "navigation" && mode != "git-mode" && mode != "settings" { return right }
+    if right == "" { help } else if help == "" { right } else { "$right  ·  $help" }
+}
+
+priv fn Ui.hint_mode(u: Ui) -> str {
+    if !u.modal_focus() { return u.focus_mode() }
+    // Their keys are all in the corner of the screen.
+    if u.app.modal.kind is .CreateWorkspace | .DeleteConfirm | .SplitPicker | .ThemePicker { return "" }
+    if u.app.modal.kind is .NewTab { "modal.new-tab.command-edit" } else { u.mode() }
+}

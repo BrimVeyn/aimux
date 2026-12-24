@@ -1,0 +1,98 @@
+/// Snippets typed by their trigger: noticing `;name `, and filling in what the content asks for.
+namespace aimux.input
+
+const MAX_TRIGGER: u64 = 32
+/// Characters this close together were pasted, not typed.
+const PASTE_MS: i64 = 5
+
+pub struct Trigger {
+    priv open: bool = false,
+    priv name: str = "",
+    priv at: i64 = 0,
+}
+
+pub fn Trigger.new() -> Trigger { Trigger {} }
+
+pub fn Trigger.reset(mut t: Trigger) {
+    t.open = false
+    t.name = ""
+}
+
+priv fn is_separator(b: u8) -> bool {
+    b == ' ' || b >= 9 && b <= 13 || b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == ')' || b == ']' || b == '}'
+}
+
+/// One typed character. Answers the snippet it completes, by index, and how many characters are in the
+/// pane for it; the last one has not been sent.
+pub fn Trigger.press(mut t: Trigger, ch: str, lead: str, snippets: Vec<aimux.catalog.SnippetRecord>, now: i64) -> Option<(u64, u64)> {
+    let pasted = t.open && t.name.len() > 0 && now - t.at < PASTE_MS
+    t.at = now
+    if pasted { t.reset(); return .None }
+    if ch == lead { t.open = true; t.name = ""; return .None }
+    if !t.open || ch.len() != 1 { t.reset(); return .None }
+    let b = ch.byte(0)
+    if is_separator(b) {
+        let name = t.name.clone()
+        t.reset()
+        if name.len() == 0 { return .None }
+        for i in 0..snippets.len() {
+            if snippets[i].trigger == .Some(name.clone()) { return .Some((i, std.text.char_count(name) + 1)) }
+        }
+        return .None
+    }
+    if b < 32 || b > 126 || t.name.len() >= MAX_TRIGGER { t.reset(); return .None }
+    t.name = "${t.name}$ch"
+    .None
+}
+
+/// Whether `{{name}}` occurs, spaces allowed.
+pub fn asks_for(content: str, name: str) -> bool {
+    for v in variables(content) { if v == name || name == "date" && v.starts_with("date:") { return true } }
+    false
+}
+
+priv fn variables(content: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while next_variable(content, at) is .Some((_, inner, end)) { out.push(inner.clone()); at = end }
+    out
+}
+
+/// The next `{{…}}`: where it starts, its name, and where it ends.
+priv fn next_variable(s: str, from: u64) -> Option<(u64, str, u64)> {
+    let at = from
+    while (try std.text.find_from(s, "{{", at)).ok() is .Some(start) {
+        let end = start + 2
+        while end < s.len() && s.byte(end) != '{' && s.byte(end) != '}' { end += 1 }
+        if end > start + 2 && s[end..s.len()].starts_with("}}") {
+            return .Some((start, s[start + 2..end].trim().clone(), end + 2))
+        }
+        at = start + 1
+    }
+    .None
+}
+
+/// Local time as `YYYY MM DD HH mm ss`.
+pub fn format_date(parts: Vec<str>, format: str) -> str {
+    if parts.len() < 6 { return "" }
+    if format.len() == 0 { return "${parts[0]}-${parts[1]}-${parts[2]}" }
+    format.replace("YYYY", parts[0]).replace("MM", parts[1]).replace("DD", parts[2]).replace("HH", parts[3]).replace("mm", parts[4]).replace("ss", parts[5])
+}
+
+/// Fills in the variables. A name nobody knows stays as written. `$|` marks where the cursor goes, given
+/// as a byte offset; without one it is the end.
+pub fn expand(content: str, values: Vec<(str, str)>, now: Vec<str>) -> (str, u64) {
+    let out = ""
+    let at: u64 = 0
+    while next_variable(content, at) is .Some((start, name, end)) {
+        let value: Option<str> = .None
+        for (k, v) in values { if value is .None && k == name { value = .Some(v.clone()) } }
+        if value is .None && name == "date" { value = .Some(format_date(now, "")) }
+        if value is .None && name.starts_with("date:") { value = .Some(format_date(now, name[5..name.len()].clone())) }
+        out = "$out${content[at..start].clone()}${value ?? content[start..end].clone()}"
+        at = end
+    }
+    out = "$out${content[at..content.len()].clone()}"
+    let .Some(mark) = (try std.text.find_from(out, "$$|", 0)).ok() else { return (out.clone(), out.len()) }
+    (out.replace("$$|", ""), mark)
+}

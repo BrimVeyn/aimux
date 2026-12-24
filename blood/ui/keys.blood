@@ -1,0 +1,359 @@
+/// Which keys mean what now, and what their actions do.
+namespace aimux.ui
+
+/// The mode of whatever is under the modals.
+pub fn Ui.focus_mode(u: Ui) -> str {
+    match u.app.focus {
+        .Navigation => "navigation",
+        .Insert => "terminal-input",
+        .Git => "git-mode",
+        .Settings => "settings",
+        .Stats => "stats",
+    }
+}
+
+/// The mode whose keymap is in force.
+pub fn Ui.mode(u: Ui) -> str {
+    match u.app.modal.kind {
+        .None => u.focus_mode(),
+        .NewTab => if u.app.modal.launching {
+            "modal.new-tab.launching"
+        } else if u.app.modal.editing is .Some(_) {
+            "modal.new-tab.editing-command"
+        } else {
+            "modal.new-tab.command-edit"
+        },
+        .SplitPicker => "modal.split-picker",
+        .ProjectPicker => "modal.project-picker.filtering",
+        .ProjectName => "modal.project-name",
+        .CreateProject => "modal.create-project",
+        .CreateWorkspace => "modal.create-workspace",
+        .RenameTab => "modal.rename-tab",
+        .RenameWorkspace => "modal.rename-workspace",
+        .SnippetPicker => "modal.snippet-picker.filtering",
+        .SnippetEditor => "modal.snippet-editor",
+        .ThemePicker => "modal.theme-picker.filtering",
+        .Help => "modal.help.filtering",
+        .WorkspaceMove => "modal.workspace-move",
+        .MoveConfirm => "modal.workspace-move-confirm",
+        .DeleteConfirm => "modal.workspace-delete-confirm",
+        .FlashJump => "modal.flash-jump",
+        .UpdateAvailable => "modal.update-available",
+        .BreakingUpdate => "",
+    }
+}
+
+/// The dead tab's question gets the keys before the mode does.
+priv fn Ui.asks_restart(u: Ui) -> bool {
+    if u.app.modal.is_open() || u.app.focus.is_view() { return false }
+    if u.app.active_at() is .Some(i) { u.app.tabs[i].restart is .Some(_) } else { false }
+}
+
+pub fn Ui.on_key(mut u: Ui, k: aimux.input.Key) needs { Local } {
+    if u.menu is .Some(_) { u.menu_key(k.chord); return }
+    if u.app.modal.kind is .BreakingUpdate {
+        if k.chord == "return" || k.chord == "enter" { u.app.close_modal(); u.todo.push(.ReplaceDaemon) }
+        if k.chord == "C-c" { u.todo.push(.Quit) }
+        return
+    }
+    let mode = u.mode()
+    if u.asks_restart() && u.config.keymaps.mode("restart-prompt") is .Some(m) {
+        for b in m.bindings {
+            let keys = u.config.keymaps.chords(b)
+            if keys.len() == 1 && keys[0] == k.chord { u.run(b.action); return }
+        }
+    }
+    if mode == "terminal-input" && !u.asks_restart() && u.typed_snippet(k) { return }
+    u.resolver.enter(u.config.keymaps, mode)
+    match u.resolver.press(k.chord, u.now, u.config.keymaps.timeout) {
+        .Action { action } => u.run(action),
+        .Pending => {}
+        .Unbound => u.unbound(mode, k),
+    }
+}
+
+priv fn Ui.unbound(mut u: Ui, mode: str, k: aimux.input.Key) needs { Local } {
+    if mode == "terminal-input" && !u.asks_restart() {
+        if u.app.active.clone() is .Some(tab) && aimux.input.for_program(k) is .Some(bytes) { u.type_into(tab, bytes) }
+        return
+    }
+    if k.chord == "C-c" { u.todo.push(.Quit); return }
+    if !u.app.modal.takes_text() || !u.resolver.passthrough { return }
+    if u.app.modal.kind is .FlashJump {
+        if k.text.len() == 0 { return }
+        if u.app.flash_key(k.text) is .Some(target) { u.go_to(target) }
+        return
+    }
+    match k.chord {
+        "left" => u.app.move_caret(.Left),
+        "right" => u.app.move_caret(.Right),
+        "C-left" | "M-left" | "A-left" => u.app.move_caret(.WordLeft),
+        "C-right" | "M-right" | "A-right" => u.app.move_caret(.WordRight),
+        "home" => u.app.move_caret(.Home),
+        "end" => u.app.move_caret(.End),
+        "up" => u.app.move_caret(.LineUp),
+        "down" => u.app.move_caret(.LineDown),
+        "backspace" => { u.app.erase(.Backspace); u.after_typing() }
+        "delete" => { u.app.erase(.Delete); u.after_typing() }
+        _ => if k.text.len() > 0 { u.app.type_text(k.text); u.after_typing() },
+    }
+}
+
+/// A folder is searched for once the typing pauses.
+priv fn Ui.after_typing(mut u: Ui) {
+    if u.app.modal.kind is .CreateProject && u.app.modal.part == 0 { u.search_at = .Some(u.now + 200) }
+}
+
+pub fn Ui.on_paste(mut u: Ui, text: str) {
+    u.trigger.reset()
+    if u.app.modal.is_open() {
+        if u.app.modal.fields.len() > 0 {
+            u.app.type_text(text.replace("\r\n", "\n").replace("\r", "\n"))
+            u.after_typing()
+        }
+        return
+    }
+    if !(u.app.focus is .Insert) { return }
+    if u.app.active.clone() is .Some(tab) { u.paste_into(tab, text) }
+}
+
+/// Runs an action by its name in the keymaps.
+pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
+    let words = action.split(" ")
+    let name = words[0].clone()
+    let first = words.get_cloned(1) ?? ""
+    let second = words.get_cloned(2) ?? ""
+    let n = std.num.parse_i64(first) ?? 0
+    match name {
+        "quit" => u.todo.push(.Quit),
+        "new-tab" => u.open_new_tab(),
+        "create-workspace-modal" => u.open_create_workspace(),
+        "project-picker" | "back-to-project-picker" => u.open_picker(),
+        "snippet-picker" | "back-to-snippet-picker" => u.app.open_modal(aimux.state.list_modal(.SnippetPicker)),
+        "theme-picker" => u.open_theme_picker(),
+        "help-modal" => u.open_help(first),
+        "open-flash-jump" => u.app.open_flash_jump(),
+        "rename-tab" => u.app.open_rename_tab(),
+        "open-snippet-editor" => u.app.open_snippet_editor(.None),
+        "open-create-project-modal" => u.open_create_project(true),
+
+        "close-tab" => if u.app.active.clone() is .Some(id) { u.close_tab(id) },
+        "restart-tab" => if u.app.active.clone() is .Some(id) { u.restart_tab(id) },
+        "select-restart-option" => if u.app.active_at() is .Some(i) {
+            u.app.tabs[i].restart = .Some(if first == "close" { aimux.state.Restart.Close } else { aimux.state.Restart.Restore })
+        },
+        "confirm-restart-option" => if u.app.active_at() is .Some(i) {
+            u.answer_restart(u.app.tabs[i].id.clone(), u.app.tabs[i].restart ?? .Restore)
+        },
+        "next-tab" => u.app.step_tab(1),
+        "prev-tab" => u.app.step_tab(-1),
+        "move-tab" => u.app.step_tab(n),
+        "reorder-tab" => { u.app.reorder_tab(n); u.save() }
+        "reorder-project" => { u.app.reorder_project(n); u.save() }
+        "switch-tab-by-index" => {
+            let entries = u.app.entries()
+            if n >= 1 && n.to_u64() <= entries.len() { u.app.open_tab(entries[n.to_u64() - 1].lead) }
+        }
+        "switch-project-by-index" => {
+            let order = u.app.project_order()
+            if n >= 1 && n.to_u64() <= order.len() { u.open_project(u.app.projects[order[n.to_u64() - 1]].id.clone(), .None) }
+        }
+        "next-sidebar-item" => u.step_workspace(1),
+        "prev-sidebar-item" => u.step_workspace(-1),
+        "enter-insert" => if u.app.active.clone() is .Some(_) { u.app.focus = .Insert },
+        "leave-terminal-input" => u.app.focus = .Navigation,
+
+        "toggle-sidebar" | "toggle-sidebar-from-input" => u.toggle_bar(.Left),
+        "toggle-bar" => u.toggle_bar(if first == "right" { .Right } else { .Left }),
+        "ctrl-z-sidebar" => {
+            let side = u.app.bars.side_of("projects") ?? .Right
+            let shown = if side is .Left { u.app.bars.left.visible } else { u.app.bars.right.visible }
+            if !shown { u.toggle_bar(side) }
+        }
+        "toggle-widget" => { u.app.bars.toggle_widget(first); u.keep_bars() }
+        "toggle-git-pane" => { u.app.bars.toggle_widget("git"); u.keep_bars() }
+        "toggle-project-bar" => {
+            u.app.tab_bar = !u.app.tab_bar
+            u.prefs.set_project_bar_visible(u.app.tab_bar)
+            u.save()
+        }
+        "resize-sidebar" => u.widen(.Left, n),
+        "resize-bar" => u.widen(if first == "right" { .Right } else { .Left }, std.num.parse_i64(second) ?? 0),
+        "resize-git-pane" => { let _ = u.app.bars.resize_widget("git", std.num.parse_f64(first) ?? 0.0); u.keep_bars() }
+        "resize-widget" => { let _ = u.app.bars.resize_widget(first, std.num.parse_f64(second) ?? 0.0); u.keep_bars() }
+
+        "split-vertical" => u.open_split_picker(.Vertical),
+        "split-horizontal" => u.open_split_picker(.Horizontal),
+        "confirm-split" => u.confirm_split(),
+        "close-pane" => if u.app.active.clone() is .Some(id) {
+            u.close_tab(id)
+            if u.app.active.clone() is .Some(_) { u.app.focus = .Insert }
+        },
+        "focus-pane" => { u.app.focus_pane(direction(first)); u.app.focus = .Insert }
+        "swap-pane" => { u.app.swap_pane(direction(first)); u.save() }
+        "resize-pane" => { u.app.resize_pane(n, if second == "horizontal" { .Horizontal } else { .Vertical }); u.save() }
+
+        "enter-git-mode" => u.app.focus = .Git,
+        "enter-settings" => u.app.focus = .Settings,
+        "enter-stats" => u.app.focus = .Stats,
+        "toggle-stats" => u.app.focus = if u.app.focus is .Stats { .Navigation } else { .Stats },
+        "exit-git-mode" | "escape-git-mode" | "exit-settings" | "exit-stats" => u.app.focus = .Navigation,
+
+        "close-modal" | "close-overlay-modal" | "cancel-new-tab-modal" | "create-workspace-escape" => u.app.close_modal(),
+        "project-picker-escape" => if u.app.current is .Some(_) { u.app.close_modal() },
+        "create-project-escape" => if u.app.modal.from_picker { u.open_picker() } else { u.app.close_modal() },
+        "move-modal-selection" => u.app.move_selection(n),
+        "move-modal-selection-or-line" => {
+            let m = u.app.modal
+            let typing = m.kind is .CreateWorkspace && m.part == 0 || m.kind is .SnippetEditor && m.part == 2
+            if typing { u.app.move_caret(if n > 0 { .LineDown } else { .LineUp }) } else { u.app.move_selection(n) }
+        }
+        "switch-field" | "switch-create-workspace-field" => u.app.next_field(),
+        "snippet-editor-newline" => if u.app.modal.kind is .SnippetEditor && u.app.modal.part == 2 { u.app.type_text("\n") },
+        "create-workspace-newline" => if u.app.modal.kind is .CreateWorkspace && u.app.modal.part == 0 { u.app.type_text("\n") },
+
+        "launch-selected-assistant" => u.launch_selected(),
+        "edit-selected-assistant" => u.edit_command(u.app.modal.selected),
+        "save-custom-command" => u.save_command(),
+        "cancel-edit-custom-command" => u.leave_command(),
+        "confirm-selected-project" => u.pick_project(),
+        "open-rename-selected-project" => if u.selected_project() is .Some(id) { u.app.open_project_name(id, true) },
+        "delete-selected-project" => if u.selected_project() is .Some(id) { u.delete_project(id, true) },
+        "confirm-project-rename" => u.confirm_project_name(),
+        "confirm-create-project" => u.confirm_create_project(),
+        "select-directory" => u.app.take_directory(),
+        "confirm-rename-tab" => u.confirm_tab_name(),
+        "confirm-rename-workspace" => u.confirm_workspace_name(),
+        "confirm-create-workspace" => u.confirm_create_workspace(),
+        "confirm-workspace-delete-modal" => u.confirm_delete(),
+        "open-workspace-move" => u.open_move(),
+        "toggle-workspace-move-delete" => u.app.modal.delete_source = !u.app.modal.delete_source,
+        "confirm-workspace-move" => u.confirm_move(),
+        "confirm-workspace-move-retry" => u.retry_move(),
+
+        "snippet-filter-paste" | "paste-selected-snippet" => u.paste_snippet(false),
+        "snippet-filter-paste-to-group" | "paste-snippet-to-group" => u.paste_snippet(true),
+        "edit-selected-snippet" => if u.selected_snippet() is .Some(i) { u.app.open_snippet_editor(.Some(u.app.snippets[i].id.clone())) },
+        "delete-selected-snippet" => if u.selected_snippet() is .Some(i) { u.delete_snippet(i) },
+        "save-snippet-editor" => u.save_snippet(),
+        "open-selected-snippet-source-in-editor" => u.open_snippet_source(),
+
+        "preview-theme" => { u.app.move_selection(n); u.preview_theme() }
+        "confirm-theme" => u.confirm_theme(),
+        "restore-theme" => u.restore_theme(),
+        "toggle-transparent" => {
+            u.themes.set_transparent(!u.themes.transparent)
+            u.prefs.set_theme_transparent(u.themes.transparent)
+            u.save()
+        }
+        "toggle-mode" => {
+            u.themes.set_light(!u.themes.light)
+            u.prefs.set_theme_mode(if u.themes.light { "light" } else { "dark" })
+            u.save()
+        }
+        "confirm-update-selection" => u.confirm_update(),
+        // The rest belongs to the git, settings and stats views.
+        _ => {}
+    }
+}
+
+priv fn direction(name: str) -> aimux.state.Direction {
+    match name {
+        "left" => .Left,
+        "right" => .Right,
+        "up" => .Up,
+        _ => .Down,
+    }
+}
+
+// Bars ------------------------------------------------------------------------------------------
+
+pub fn Ui.toggle_bar(mut u: Ui, side: aimux.state.Side) {
+    u.app.bars.with_side(side) { (mut b) -> () => b.visible = !b.visible }
+    u.keep_bars()
+}
+
+pub fn Ui.widen(mut u: Ui, side: aimux.state.Side, by: i64) {
+    u.app.bars.with_side(side) { (mut b) -> () => b.width = aimux.state.clamp_bar_width(b.width + by) }
+    u.keep_bars()
+}
+
+/// The bars as they are now go into the preferences.
+pub fn Ui.keep_bars(mut u: Ui) {
+    let before = aimux.json.get(u.prefs.raw, "bars")
+    let now = u.app.bars.to_value(before)
+    aimux.json.set(mut u.prefs.raw, "bars", move now)
+    u.save()
+}
+
+// Help and themes -------------------------------------------------------------------------------
+
+priv fn Ui.open_help(mut u: Ui, scope: str) {
+    let m = aimux.state.list_modal(.Help)
+    m.scope = if scope == "" { .None } else { .Some(scope.clone()) }
+    u.app.open_modal(move m)
+}
+
+priv fn Ui.open_theme_picker(mut u: Ui) {
+    u.theme_before = u.themes.id.clone()
+    let m = aimux.state.list_modal(.ThemePicker)
+    let ids = u.themes.matching("")
+    m.count = ids.len()
+    for i in 0..ids.len() { if ids[i] == u.themes.id { m.selected = i } }
+    u.app.open_modal(move m)
+}
+
+priv fn Ui.selected_theme(u: Ui) -> Option<str> { u.themes.matching(u.app.modal.text()).get_cloned(u.app.modal.selected) }
+
+pub fn Ui.preview_theme(mut u: Ui) { if u.selected_theme() is .Some(id) { u.themes.apply(id) } }
+
+pub fn Ui.confirm_theme(mut u: Ui) {
+    if u.selected_theme() is .Some(id) {
+        u.themes.apply(id)
+        u.prefs.set_theme_id(id)
+        u.save()
+    }
+    u.app.close_modal()
+}
+
+pub fn Ui.restore_theme(mut u: Ui) {
+    u.themes.apply(u.theme_before)
+    u.app.close_modal()
+}
+
+pub fn Ui.confirm_update(mut u: Ui) {
+    let latest = u.app.modal.latest.clone()
+    let yes = u.app.modal.selected == 0
+    u.app.close_modal()
+    if yes { u.todo.push(.Update { version: latest }); return }
+    u.prefs.set_skipped_update(latest)
+    u.save()
+}
+
+// Menus -----------------------------------------------------------------------------------------
+
+priv fn Ui.menu_key(mut u: Ui, chord: str) needs { Local } {
+    let .Some(m) = u.menu else { return }
+    let n = m.items.len()
+    let at = m.selected
+    match chord {
+        "escape" => u.menu = .None,
+        "up" => u.select_menu(aimux.state.wrap(at.to_i64() - 1, n)),
+        "down" => u.select_menu(aimux.state.wrap(at.to_i64() + 1, n)),
+        "return" => u.pick_menu(at),
+        _ => {}
+    }
+}
+
+pub fn Ui.select_menu(mut u: Ui, at: u64) {
+    let .Some(m) = u.menu.take() else { return }
+    m.selected = at
+    u.menu = .Some(move m)
+}
+
+pub fn Ui.pick_menu(mut u: Ui, at: u64) needs { Local } {
+    let act: Option<Act> = .None
+    if u.menu is .Some(m) && at < m.items.len() { act = .Some(m.items[at].1.clone()) }
+    u.menu = .None
+    if act is .Some(a) { u.act(a) }
+}

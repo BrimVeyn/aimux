@@ -1,0 +1,108 @@
+/// The side bars and the widgets in them.
+namespace aimux.ui
+
+/// The cells between a widget and the panes, where a bar is grabbed to resize it.
+pub const GUTTER: i64 = 2
+
+/// A widget's name in menus. A widget added by a later stage also needs a line here, in
+/// `draw_widget`, and in `aimux.state.is_drawable`.
+pub fn widget_label(id: str) -> str {
+    match id {
+        "projects" => "Projects",
+        "git" => "Git",
+        "setup" => "Setup",
+        _ => id.clone(),
+    }
+}
+
+pub const WIDGETS: [str; 3] = ["projects", "git", "setup"]
+
+priv fn Ui.draw_widget(mut u: Ui, id: str, r: aimux.state.Rect) {
+    match id {
+        "projects" => u.draw_projects(r),
+        "setup" => u.draw_setup(r),
+        _ => { let _ = u.canvas.text(r.x + 1, r.y, r.w - 2, widget_label(id), u.themes.palette.text, PLAIN) },
+    }
+}
+
+pub fn Ui.draw_bar(mut u: Ui, side: aimux.state.Side, r: aimux.state.Rect) {
+    if r.w <= 0 { return }
+    let p = u.palette()
+    let clear = u.themes.transparent
+    let shown = if side is .Left { u.app.bars.left.shown() } else { u.app.bars.right.shown() }
+    let body = r
+    if side is .Left {
+        // A rule above, and below the footer: blank, link row, rule.
+        body = area(r.x, r.y + 1, r.w, r.h - 4)
+    }
+    if clear {
+        u.canvas.fill(if side is .Left { area(r.x, r.y + 1, r.w, r.h - 2) } else { r }, p.panel)
+    } else {
+        u.canvas.fill(r, p.panel)
+        if side is .Left {
+            u.rule(r.x, r.y, r.w)
+            u.rule(r.x, r.y + r.h - 1, r.w)
+        }
+    }
+    u.canvas.spot(r, .Bar { side })
+
+    let total: i64 = 0
+    for w in shown { total += std.num.max(0, w.grow) }
+    let free = std.num.max(0, body.h - shown.len().to_i64() + 1)
+    let before: i64 = 0
+    for i in 0..shown.len() {
+        let n = i.to_i64()
+        let top = body.y + n + share(free, before, total)
+        before += std.num.max(0, shown[i].grow)
+        let end = body.y + n + share(free, before, total)
+        let inner = area(if side is .Left { r.x } else { r.x + GUTTER }, top, r.w - GUTTER, end - top)
+        u.canvas.spot(area(r.x, top, r.w, end - top), .Widget { side, id: shown[i].id.clone() })
+        terminal.push_clip(mut u.canvas.grid, u.canvas.within(inner))
+        u.draw_widget(shown[i].id, inner)
+        terminal.pop_clip(mut u.canvas.grid)
+        if i + 1 < shown.len() {
+            u.rule(r.x, end, r.w)
+            u.canvas.spot(area(r.x, end, r.w, 1), .Rule { side, index: i, top: body.y, rows: std.num.max(1, body.h) })
+        }
+    }
+    if side is .Left { u.draw_footer(area(r.x, body.y + body.h, r.w - GUTTER, 2)) }
+    u.canvas.spot(area(if side is .Left { r.x + r.w - GUTTER } else { r.x }, r.y, GUTTER, r.h), .Edge { side })
+}
+
+priv fn share(free: i64, part: i64, total: i64) -> i64 {
+    if total == 0 { return 0 }
+    (free * part * 2 + total) / (total * 2)
+}
+
+priv fn Ui.rule(mut u: Ui, x: i64, y: i64, w: i64) {
+    let line = ""
+    for _ in 0..std.num.max(1, w) { line.push("─") }
+    let _ = u.canvas.text(x, y, w, line, u.themes.palette.border, PLAIN)
+}
+
+priv fn Ui.draw_footer(mut u: Ui, r: aimux.state.Rect) {
+    let muted = u.themes.palette.muted
+    let settings = "⚙ Settings"
+    let stats = if r.w - 2 >= 19 { "▤ Stats" } else { "▤" }
+    let y = r.y + 1
+    let w = u.canvas.text(r.x + 1, y, r.w - 2, settings, muted, PLAIN)
+    u.canvas.spot(area(r.x + 1, y, w, 1), .Settings)
+    let x = r.x + 1 + w + std.num.clamp(r.w - 2 - w - std.text.str_width(stats).to_i64(), 0, 2)
+    let s = u.canvas.text(x, y, r.x + r.w - 1 - x, stats, muted, PLAIN)
+    u.canvas.spot(area(x, y, s, 1), .Stats)
+}
+
+/// The label of a place that `S` can jump to, before its name. Answers the cells taken.
+pub fn Ui.draw_label(mut u: Ui, x: i64, y: i64, max: i64, target: aimux.state.Target) -> i64 {
+    if !(u.app.modal.kind is .FlashJump) { return 0 }
+    let p = u.palette()
+    let typed = u.app.modal.prompt.clone()
+    for l in u.app.modal.labels {
+        if l.target != target { continue }
+        let text = l.text.clone()
+        if !text.starts_with(typed) { return u.canvas.text(x, y, max, "$text ", p.muted, PLAIN) }
+        let done = u.canvas.text(x, y, max, typed, p.muted, PLAIN)
+        return done + u.canvas.text(x + done, y, max - done, "${text[typed.len()..text.len()]} ", p.accent, PLAIN)
+    }
+    0
+}

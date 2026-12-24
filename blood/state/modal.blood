@@ -1,0 +1,396 @@
+/// The one modal that may be open. Every kind shares the fields: what is typed, which row is selected.
+namespace aimux.state
+
+@derive(Copy, Eq, Show)
+pub enum ModalKind {
+    None,
+    NewTab,
+    SplitPicker,
+    ProjectPicker,
+    ProjectName,
+    CreateProject,
+    CreateWorkspace,
+    RenameTab,
+    RenameWorkspace,
+    SnippetPicker,
+    SnippetEditor,
+    ThemePicker,
+    Help,
+    WorkspaceMove,
+    MoveConfirm,
+    DeleteConfirm,
+    FlashJump,
+    UpdateAvailable,
+    /// The running terminal manager is too old and has to restart.
+    BreakingUpdate,
+}
+
+/// Where a flash-jump label leads.
+@derive(Eq, Show)
+pub enum Target {
+    Workspace { project: str, workspace: Option<str> },
+    Tab { tab: str },
+}
+
+@derive(Eq, Show)
+pub struct Label {
+    pub text: str,
+    pub target: Target,
+}
+
+/// A row of the base list when creating a workspace.
+@derive(Eq, Show)
+pub struct Base {
+    pub name: str,
+    /// The workspace that has the branch checked out.
+    pub workspace: Option<str> = .None,
+}
+
+/// A workspace being made while the user picks who works in it.
+@derive(Eq, Show)
+pub struct Pending {
+    pub project: str,
+    pub workspace: str,
+    pub prompt: str,
+}
+
+/// A repository, a linked worktree, or a folder holding several repositories.
+@derive(Copy, Eq, Show)
+pub enum Place { Repo, Worktree, Folder }
+
+@derive(Eq, Show)
+pub struct Directory {
+    pub path: str,
+    pub kind: Place = .Repo,
+}
+
+pub struct Modal {
+    pub kind: ModalKind = .None,
+    /// What is typed. Forms have several; `part` is the one being edited.
+    pub fields: Vec<Field> = [],
+    pub part: u64 = 0,
+    pub selected: u64 = 0,
+    /// The project, workspace, tab or snippet it is about.
+    pub about: Option<str> = .None,
+    pub project: str = "",
+    /// Closing it goes back to the project picker.
+    pub from_picker: bool = false,
+    /// Closing it goes back to this view.
+    pub back: Focus = .Navigation,
+    /// NewTab: the prompt to start on, the workspace being made, the assistant whose command is edited.
+    pub prompt: str = "",
+    pub pending: Option<Pending> = .None,
+    pub editing: Option<str> = .None,
+    pub launching: bool = false,
+    pub axis: Axis = .Vertical,
+    /// CreateProject.
+    pub directories: Vec<Directory> = [],
+    pub path: Option<str> = .None,
+    /// CreateWorkspace.
+    pub branches: Vec<str> = [],
+    pub base: str = "",
+    pub problem: Option<str> = .None,
+    /// Help: the mode whose keys are listed, or all of them.
+    pub scope: Option<str> = .None,
+    /// Rows the drawing counted, for lists only it can count.
+    pub count: u64 = 0,
+    /// WorkspaceMove and the confirmations.
+    pub target: str = "",
+    pub delete_source: bool = false,
+    pub dirty: Option<Vec<(str, u64)>> = .None,
+    pub files: Vec<str> = [],
+    pub stash: bool = false,
+    pub force: bool = false,
+    pub close_tabs: bool = false,
+    pub reason: str = "",
+    pub labels: Vec<Label> = [],
+    pub version: str = "",
+    pub latest: str = "",
+}
+
+pub fn Modal.is_open(m: Modal) -> bool { m.kind != .None }
+
+/// The text of the field being edited.
+pub fn Modal.text(m: Modal) -> str { if m.part < m.fields.len() { m.fields[m.part].text.clone() } else { "" } }
+
+/// Whether keys that are bound to nothing type into it.
+pub fn Modal.takes_text(m: Modal) -> bool { m.fields.len() > 0 || m.kind is .FlashJump }
+
+/// It is drawn over a view that keeps its place, instead of returning to the panes.
+pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump }
+
+/// The status bar calls the ones without a text field `MODAL`.
+pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate }
+
+pub fn App.open_modal(mut a: App, move m: Modal) {
+    if !m.kind.is_overlay() { m.back = if a.focus is .Settings { .Settings } else { .Navigation } }
+    a.modal = move m
+}
+
+pub fn App.close_modal(mut a: App) {
+    if !a.modal.kind.is_overlay() && a.modal.is_open() { a.focus = a.modal.back }
+    a.modal = Modal {}
+}
+
+pub fn list_modal(kind: ModalKind) -> Modal { Modal { kind, fields: [field("")] } }
+
+pub fn App.open_rename_tab(mut a: App) {
+    let .Some(i) = a.active_at() else { return }
+    a.open_modal(Modal { kind: .RenameTab, fields: [field(a.tabs[i].title)], about: .Some(a.tabs[i].id.clone()) })
+}
+
+pub fn App.open_project_name(mut a: App, id: str, from_picker: bool) {
+    let .Some(p) = a.project_index(id) else { return }
+    a.open_modal(Modal { kind: .ProjectName, fields: [field(a.projects[p].name)], about: .Some(id.clone()), from_picker })
+}
+
+pub fn App.open_rename_workspace(mut a: App, project: str, workspace: str) {
+    let .Some(p) = a.project_index(project) else { return }
+    let .Some(w) = a.projects[p].workspace(workspace) else { return }
+    a.open_modal(Modal { kind: .RenameWorkspace, fields: [field(w.name)], about: .Some(workspace.clone()), project: project.clone() })
+}
+
+pub fn App.open_snippet_editor(mut a: App, id: Option<str>) {
+    let m = Modal { kind: .SnippetEditor, fields: [field(""), field(""), field("")], about: id.clone() }
+    for s in a.snippets {
+        if id == .Some(s.id.clone()) { m.fields = [field(s.name), field(s.trigger ?? ""), field(s.content)] }
+    }
+    a.open_modal(move m)
+}
+
+pub fn App.new_tab_options(a: App) -> Vec<Assistant> {
+    let filter = if a.modal.editing is .Some(_) { "" } else { a.modal.text() }
+    matching_assistants(assistants(a.shell, a.custom_commands), filter, a.modal.pending is .Some(_))
+}
+
+/// Projects whose name or path has the filter.
+pub fn App.matching_projects(a: App, filter: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..a.projects.len() {
+        if has_text(a.projects[i].name, filter) || has_text(a.projects[i].project_path ?? "", filter) { out.push(i) }
+    }
+    out
+}
+
+pub fn App.matching_snippets(a: App, filter: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..a.snippets.len() {
+        if has_text(a.snippets[i].name, filter) || has_text(a.snippets[i].content, filter) { out.push(i) }
+    }
+    out
+}
+
+/// What a workspace can start from: the branches workspaces have, then the other local ones. The
+/// branches aimux makes for itself are left out.
+pub fn base_options(workspaces: Vec<aimux.catalog.WorkspaceRecord>, branches: Vec<str>, filter: str) -> Vec<Base> {
+    let all: Vec<Base> = []
+    for w in workspaces {
+        let b = (w.branch ?? "").clone()
+        let seen = all.any { o => o.name == b }
+        if b.len() > 0 && !seen { all.push(Base { name: b, workspace: .Some(w.name.clone()) }) }
+    }
+    for b in branches {
+        let seen = all.any { o => o.name == b }
+        if !seen && !b.starts_with("aimux/") { all.push(Base { name: b.clone() }) }
+    }
+    let out: Vec<Base> = []
+    for o in all { if has_text(o.name, filter.trim()) { out.push(o.clone()) } }
+    out
+}
+
+pub fn App.bases(a: App) -> Vec<Base> {
+    let ws: Vec<aimux.catalog.WorkspaceRecord> = if a.project_at() is .Some(p) { workspaces_of(a.projects[p]) } else { [] }
+    base_options(ws, a.modal.branches, if a.modal.fields.len() > 1 { a.modal.fields[1].text } else { "" })
+}
+
+/// The branches arrived. The project's default base is preselected when it still exists.
+pub fn App.set_branches(mut a: App, branches: Vec<str>, preferred: Option<str>) {
+    if a.modal.kind != .CreateWorkspace { return }
+    a.modal.branches = branches.clone()
+    if a.modal.base.len() > 0 { return }
+    if preferred is .Some(b) && branches.contains(b) { a.modal.base = b.clone(); return }
+    let options = a.bases()
+    if options.len() > 0 { a.modal.base = options[0].name.clone() }
+}
+
+/// The workspaces the open one can move into.
+pub fn App.move_targets(a: App) -> Vec<aimux.catalog.WorkspaceRecord> {
+    let out: Vec<aimux.catalog.WorkspaceRecord> = []
+    if a.project_at() is .Some(p) {
+        for w in workspaces_of(a.projects[p]) { if a.modal.about != .Some(w.id.clone()) { out.push(w.clone()) } }
+    }
+    out
+}
+
+/// How many rows the selection moves over.
+pub fn App.option_count(a: App) -> u64 {
+    let m = a.modal
+    match m.kind {
+        .NewTab | .SplitPicker => a.new_tab_options().len(),
+        .ProjectPicker => a.matching_projects(m.text()).len() + 1,
+        .SnippetPicker => a.matching_snippets(m.text()).len(),
+        .CreateProject => if m.part == 0 { m.directories.len() } else { 0 },
+        .CreateWorkspace => if m.part == 1 { a.bases().len() } else { 0 },
+        .ThemePicker | .Help => m.count,
+        .WorkspaceMove => a.move_targets().len(),
+        .UpdateAvailable => 2,
+        .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
+            | .BreakingUpdate => 0,
+    }
+}
+
+/// Selects the row `delta` further, around the ends.
+pub fn App.move_selection(mut a: App, delta: i64) {
+    let n = a.option_count()
+    if n > 0 { a.select(wrap(a.modal.selected.to_i64() + delta, n)) }
+}
+
+pub fn App.select(mut a: App, index: u64) {
+    let n = a.option_count()
+    if n == 0 { return }
+    a.modal.selected = std.num.min(index, n - 1)
+    if a.modal.kind is .CreateWorkspace { a.modal.base = a.bases()[a.modal.selected].name.clone() }
+}
+
+/// Goes to the form's next field.
+pub fn App.next_field(mut a: App) {
+    let n = a.modal.fields.len()
+    if n < 2 { return }
+    a.modal.part = (a.modal.part + 1) % n
+    a.modal.fields[a.modal.part].at = a.modal.fields[a.modal.part].text.len()
+    if a.modal.kind is .CreateWorkspace {
+        a.modal.selected = 0
+        if a.modal.part == 1 {
+            let options = a.bases()
+            for i in 0..options.len() { if options[i].name == a.modal.base { a.modal.selected = i } }
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Edit { Backspace, Delete }
+
+/// What was typed changed, so the list it filters starts again.
+priv fn App.after_edit(mut a: App) {
+    match a.modal.kind {
+        .NewTab => if a.modal.editing is .None { a.modal.selected = 0 }
+        .ProjectPicker | .SnippetPicker | .ThemePicker | .SplitPicker | .Help => a.modal.selected = 0
+        .CreateWorkspace => {
+            a.modal.problem = .None
+            if a.modal.part == 1 {
+                a.modal.selected = 0
+                let options = a.bases()
+                if options.len() > 0 { a.modal.base = options[0].name.clone() }
+            }
+        }
+        .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
+            | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate => {}
+    }
+}
+
+pub fn App.type_text(mut a: App, s: str) {
+    if a.modal.part >= a.modal.fields.len() { return }
+    a.modal.fields[a.modal.part].insert(s)
+    a.after_edit()
+}
+
+pub fn App.erase(mut a: App, e: Edit) {
+    if a.modal.part >= a.modal.fields.len() { return }
+    let changed = if e is .Backspace { a.modal.fields[a.modal.part].backspace() } else { a.modal.fields[a.modal.part].delete() }
+    if changed { a.after_edit() }
+}
+
+pub fn App.move_caret(mut a: App, m: Motion) {
+    if a.modal.part < a.modal.fields.len() { a.modal.fields[a.modal.part].go(m) }
+}
+
+/// Takes the selected directory and goes on to the name, which starts as the directory's.
+pub fn App.take_directory(mut a: App) {
+    if a.modal.kind != .CreateProject || a.modal.selected >= a.modal.directories.len() { return }
+    let path = a.modal.directories[a.modal.selected].path.clone()
+    if a.modal.fields[1].text.len() == 0 { a.modal.fields[1] = field(last_part(path)) }
+    a.modal.part = 1
+    a.modal.path = .Some(path)
+}
+
+// Flash jump ------------------------------------------------------------------------------------
+
+const POOL: str = "asdfghjklqwertyuiopzxcvbnm"
+
+/// One or two letters for each name, in order: its own first letter when that is free, else the
+/// easiest one left. Past 26 names the last letter leads the two-letter ones.
+pub fn assign_labels(names: Vec<str>) -> Vec<str> {
+    let two = names.len() > POOL.len()
+    let lead = POOL[POOL.len() - 1..POOL.len()]
+    let pool = if two { POOL[0..POOL.len() - 1] } else { POOL }
+    let out: Vec<str> = []
+    let used = ""
+    let second = ""
+    for name in names {
+        let own = first_letter(name)
+        if out.len() < pool.len() {
+            let pick = if own.len() > 0 && !used.contains(own) && pool.contains(own) { own.clone() } else { unused(pool, used) }
+            used = "$used$pick"
+            out.push(pick.clone())
+            continue
+        }
+        let pick = if own.len() > 0 && !second.contains(own) { own.clone() } else { unused(POOL, second) }
+        if pick.len() == 0 { break }
+        second = "$second$pick"
+        out.push("$lead$pick")
+    }
+    out
+}
+
+priv fn unused(pool: str, used: str) -> str {
+    for i in 0..pool.len() { if !used.contains(pool[i..i + 1]) { return pool[i..i + 1].clone() } }
+    ""
+}
+
+priv fn first_letter(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if b >= 'a' && b <= 'z' { return low[i..i + 1].clone() }
+    }
+    ""
+}
+
+/// Labels every project, workspace and tab on screen, in the order they are listed.
+pub fn App.open_flash_jump(mut a: App) {
+    let names: Vec<str> = []
+    let targets: Vec<Target> = []
+    for p in a.project_order() {
+        let project = a.projects[p].id.clone()
+        let main: Option<str> = if a.projects[p].primary() is .Some(w) { .Some(w.id.clone()) } else { .None }
+        names.push(a.projects[p].name.clone())
+        targets.push(.Workspace { project: project.clone(), workspace: main.clone() })
+        for w in workspaces_of(a.projects[p]) {
+            if main == .Some(w.id.clone()) { continue }
+            names.push(w.name.clone())
+            targets.push(.Workspace { project: project.clone(), workspace: .Some(w.id.clone()) })
+        }
+    }
+    if a.project_at() is .Some(_) {
+        for i in a.shown_tabs() {
+            names.push(a.tabs[i].title.clone())
+            targets.push(.Tab { tab: a.tabs[i].id.clone() })
+        }
+    }
+    let texts = assign_labels(names)
+    let labels: Vec<Label> = []
+    for i in 0..texts.len() { labels.push(Label { text: texts[i].clone(), target: targets[i].clone() }) }
+    a.open_modal(Modal { kind: .FlashJump, labels: move labels })
+}
+
+/// A letter towards a label. Gives the place it leads to; a letter that leads nowhere closes the labels.
+pub fn App.flash_key(mut a: App, letter: str) -> Option<Target> {
+    let typed = "${a.modal.prompt}${std.text.ascii_lower_str(letter)}"
+    let live = false
+    let hit: Option<Target> = .None
+    for l in a.modal.labels {
+        if l.text == typed { hit = .Some(l.target.clone()) } else if l.text.starts_with(typed) { live = true }
+    }
+    if hit is .Some(_) || !live { a.close_modal() } else { a.modal.prompt = typed }
+    hit
+}

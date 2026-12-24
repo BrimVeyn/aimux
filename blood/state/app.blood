@@ -1,0 +1,548 @@
+/// What the UI knows: projects, the open project's tabs and how they are laid out, the bars, and what
+/// the keyboard is talking to. Nothing here touches the disk, the daemon or the screen.
+namespace aimux.state
+
+/// What the keyboard drives when no modal is open. The last three are full-screen views.
+@derive(Copy, Eq, Show)
+pub enum Focus { Navigation, Insert, Git, Settings, Stats }
+
+pub fn Focus.is_view(f: Focus) -> bool { f is .Git | .Settings | .Stats }
+
+/// The two answers a dead tab offers.
+@derive(Copy, Eq, Show)
+pub enum Restart { Restore, Close }
+
+pub struct Tab {
+    pub id: str,
+    pub assistant: str,
+    pub title: str,
+    pub command: str,
+    pub status: aimux.project.Status = .Starting,
+    /// `None` once the tab has failed.
+    pub activity: Option<aimux.ipc.Activity> = .Some(.Idle),
+    pub screen: Option<aimux.ipc.Screen> = .None,
+    /// What `screen` was read from, for saving.
+    pub viewport: Option<str> = .None,
+    pub modes: aimux.ipc.Modes = aimux.ipc.Modes {},
+    pub modes_json: str = aimux.project.DEFAULT_MODES,
+    pub buffer: str = "",
+    pub error: Option<str> = .None,
+    pub exit_code: Option<i64> = .None,
+    pub session: Option<str> = .None,
+    pub workspace: Option<str> = .None,
+    pub worker: Option<str> = .None,
+    pub auto_rename: Option<str> = .None,
+    /// The tab failed and asks what to do about it.
+    pub restart: Option<Restart> = .None,
+    /// It has no process; opening it starts one.
+    pub asleep: bool = false,
+    /// It finished a turn nobody was watching.
+    pub unseen: bool = false,
+    /// Not shown among the tabs: a running setup script.
+    pub hidden: bool = false,
+}
+
+/// Panes that share the screen.
+@derive(Eq, Show)
+pub struct Group {
+    pub id: str,
+    pub tree: Node,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Flags {
+    pub working: bool = false,
+    pub waiting: bool = false,
+    /// A turn ended there while the user was elsewhere.
+    pub done: bool = false,
+}
+
+/// The last thing the daemon said about a tab, of any project.
+struct Heard {
+    pub tab: str,
+    pub activity: aimux.ipc.Activity,
+    pub workspace: Option<str>,
+    /// It has worked since the last time it was announced as finished.
+    pub armed: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Notice { Finished, Waiting }
+
+pub struct App {
+    pub projects: Vec<aimux.catalog.ProjectRecord> = [],
+    pub current: Option<str> = .None,
+    pub tabs: Vec<Tab> = [],
+    pub active: Option<str> = .None,
+    pub groups: Vec<Group> = [],
+    /// Workspace id to the tab last shown there.
+    pub last_tabs: Vec<(str, str)> = [],
+    pub focus: Focus = .Navigation,
+    pub modal: Modal = Modal {},
+    pub bars: Bars,
+    pub tab_bar: bool = true,
+    /// Project id to what its tabs are doing.
+    pub project_flags: Vec<(str, Flags)> = [],
+    pub workspace_flags: Vec<(str, Flags)> = [],
+    pub heard: Vec<Heard> = [],
+    pub snippets: Vec<aimux.catalog.SnippetRecord> = [],
+    pub custom_commands: Vec<(str, str)> = [],
+    pub shell: str = "sh",
+    /// ISO time, kept by the loop.
+    pub now: str = "",
+}
+
+pub fn new_app() -> App { App { bars: default_bars() } }
+
+pub fn put<T>(mut list: Vec<(str, T)>, key: str, move value: T) {
+    for i in 0..list.len() { if list[i].0 == key { list[i].1 = move value; return } }
+    list.push((key.clone(), move value))
+}
+
+pub fn flags(list: Vec<(str, Flags)>, key: str) -> Flags {
+    for (k, v) in list { if k == key { return v } }
+    Flags {}
+}
+
+pub fn App.project_index(a: App, id: str) -> Option<u64> {
+    for i in 0..a.projects.len() { if a.projects[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn App.project_at(a: App) -> Option<u64> { if a.current is .Some(id) { a.project_index(id) } else { .None } }
+
+pub fn App.tab_index(a: App, id: str) -> Option<u64> {
+    for i in 0..a.tabs.len() { if a.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn App.active_at(a: App) -> Option<u64> { if a.active is .Some(id) { a.tab_index(id) } else { .None } }
+
+pub fn App.group_of(a: App, tab: str) -> Option<u64> {
+    for i in 0..a.groups.len() { if a.groups[i].tree.has(tab) { return .Some(i) } }
+    .None
+}
+
+/// The panes on screen for the active tab.
+pub fn App.shown_tree(a: App) -> Option<Node> {
+    let .Some(id) = a.active else { return .None }
+    if a.group_of(id) is .Some(g) { return .Some(a.groups[g].tree.clone()) }
+    .Some(leaf(id))
+}
+
+pub fn workspaces_of(p: aimux.catalog.ProjectRecord) -> Vec<aimux.catalog.WorkspaceRecord> { if p.workspaces is .Some(ws) { ws.clone() } else { [] } }
+
+pub fn App.active_workspace(a: App) -> Option<aimux.catalog.WorkspaceRecord> {
+    if a.project_at() is .Some(p) { a.projects[p].active() } else { .None }
+}
+
+pub fn App.find_workspace(a: App, id: str) -> Option<(u64, aimux.catalog.WorkspaceRecord)> {
+    for i in 0..a.projects.len() {
+        if a.projects[i].workspace(id) is .Some(w) { return .Some((i, w.clone())) }
+    }
+    .None
+}
+
+/// Whether the tab bar shows the tab: it belongs to the open workspace, or to none and that is the
+/// project's first.
+pub fn App.is_shown(a: App, t: Tab) -> bool {
+    if t.hidden { return false }
+    let .Some(p) = a.project_at() else { return true }
+    let .Some(open) = a.projects[p].active_workspace_id else { return true }
+    if t.workspace is .Some(w) { return w == open }
+    if a.projects[p].workspaces is .Some(ws) { return ws.len() > 0 && ws[0].id == open }
+    false
+}
+
+/// The open workspace's tabs, by index.
+pub fn App.shown_tabs(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..a.tabs.len() { if a.is_shown(a.tabs[i]) { out.push(i) } }
+    out
+}
+
+/// One place in the tab bar: a tab, or the tabs of a split side by side.
+@derive(Eq, Show)
+pub struct Entry {
+    pub id: str,
+    pub split: bool,
+    pub tabs: Vec<u64>,
+    /// The tab that opening the entry shows.
+    pub lead: str,
+}
+
+pub fn App.entries(a: App) -> Vec<Entry> {
+    let shown = a.shown_tabs()
+    let out: Vec<Entry> = []
+    for i in shown {
+        let id = a.tabs[i].id.clone()
+        let .Some(g) = a.group_of(id) else {
+            out.push(Entry { id: id.clone(), split: false, tabs: [i], lead: id })
+            continue
+        }
+        let group = a.groups[g].id.clone()
+        if (out.any { e => e.id == group }) { continue }
+        let members: Vec<u64> = []
+        let lead: Option<str> = .None
+        for j in shown {
+            if !a.groups[g].tree.has(a.tabs[j].id) { continue }
+            members.push(j)
+            if lead is .None || a.active == .Some(a.tabs[j].id.clone()) { lead = .Some(a.tabs[j].id.clone()) }
+        }
+        out.push(Entry { id: group, split: true, tabs: members, lead: lead ?? id })
+    }
+    out
+}
+
+/// The bar's order: the user's, then the oldest first.
+pub fn App.project_order(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..a.projects.len() { out.push(i) }
+    out.sort_by { x, y =>
+        let p = a.projects[x].order ?? 1e15
+        let q = a.projects[y].order ?? 1e15
+        if p != q { if p < q { .Less } else { .Greater } } else { a.projects[x].created_at.cmp(a.projects[y].created_at) }
+    }
+    out
+}
+
+/// The workspaces a project's rows list. A folded project shows only the open one.
+pub fn App.listed_workspaces(a: App, p: u64) -> Vec<aimux.catalog.WorkspaceRecord> {
+    if a.projects[p].collapsed != .Some(true) { return workspaces_of(a.projects[p]) }
+    if a.current != .Some(a.projects[p].id.clone()) { return [] }
+    if a.projects[p].active() is .Some(w) { [w.clone()] } else { [] }
+}
+
+// Showing a tab ---------------------------------------------------------------------------------
+
+/// Makes `tab` the one on screen: it is seen, and so is its workspace, which becomes the open one.
+/// `keep_workspace` leaves a workspace that is already chosen alone.
+fn App.bring_up(mut a: App, tab: Option<str>, keep_workspace: bool) {
+    a.active = tab.clone()
+    let .Some(i) = a.active_at() else { return }
+    a.tabs[i].unseen = false
+    let .Some(w) = a.tabs[i].workspace.clone() else { return }
+    let .Some(p) = a.project_at() else { return }
+    a.clear_done(w)
+    if keep_workspace && a.projects[p].active_workspace_id is .Some(open) && a.projects[p].workspace(open) is .Some(_) { return }
+    a.open_workspace_record(p, w)
+}
+
+priv fn App.open_workspace_record(mut a: App, p: u64, workspace: str) {
+    if a.projects[p].workspace(workspace) is .None { return }
+    a.projects[p].active_workspace_id = .Some(workspace.clone())
+    a.projects[p].updated_at = a.now.clone()
+}
+
+pub fn App.clear_done(mut a: App, workspace: str) {
+    for i in 0..a.workspace_flags.len() {
+        if a.workspace_flags[i].0 == workspace { a.workspace_flags[i].1.done = false }
+    }
+}
+
+pub fn App.open_tab(mut a: App, id: str) { a.bring_up(.Some(id.clone()), false) }
+
+/// The next or previous tab of the open workspace, around the ends.
+pub fn App.step_tab(mut a: App, delta: i64) {
+    let shown = a.shown_tabs()
+    if shown.len() == 0 { return }
+    let at: i64 = 0
+    for i in 0..shown.len() { if a.active == .Some(a.tabs[shown[i]].id.clone()) { at = i.to_i64() } }
+    let next = a.tabs[shown[wrap(at + delta, shown.len())]].id.clone()
+    if a.active != .Some(next.clone()) { a.open_tab(next) }
+}
+
+pub fn wrap(i: i64, n: u64) -> u64 {
+    let m = n.to_i64()
+    (((i % m) + m) % m).to_u64()
+}
+
+/// Sets the open workspace. The tab that was on screen is remembered for when the user comes back.
+pub fn App.open_workspace(mut a: App, project: str, workspace: str) {
+    let .Some(p) = a.project_index(project) else { return }
+    let leaving = a.projects[p].active_workspace_id.clone()
+    a.open_workspace_record(p, workspace)
+    a.clear_done(workspace)
+    if a.current != .Some(project.clone()) { return }
+    if leaving is .Some(w) && a.active is .Some(t) { put(mut a.last_tabs, w, t.clone()) }
+    let shown = a.shown_tabs()
+    let next: Option<str> = .None
+    let remembered: Option<str> = .None
+    for (w, t) in a.last_tabs { if w == workspace { remembered = .Some(t.clone()) } }
+    for i in shown {
+        let id = a.tabs[i].id.clone()
+        if a.active == .Some(id.clone()) { return }
+        if next is .None || remembered == .Some(id.clone()) { next = .Some(id) }
+    }
+    a.active = next
+}
+
+// Tabs ------------------------------------------------------------------------------------------
+
+pub fn App.add_tab(mut a: App, move tab: Tab) {
+    let id = tab.id.clone()
+    let hidden = tab.hidden
+    a.tabs.push(move tab)
+    if hidden { return }
+    a.focus = .Navigation
+    a.modal = Modal {}
+    a.bring_up(.Some(id), false)
+}
+
+/// Splits the active pane and puts `tab` in the new half, which becomes the active one.
+pub fn App.split_pane(mut a: App, axis: Axis, move tab: Tab, group: str) {
+    let .Some(from) = a.active.clone() else { return }
+    let g = a.group_of(from) ?? {
+        a.groups.push(Group { id: group.clone(), tree: leaf(from) })
+        a.groups.len() - 1
+    }
+    let at = a.tabs.len()
+    for i in 0..a.tabs.len() { if a.groups[g].tree.has(a.tabs[i].id) { at = i + 1 } }
+    let id = tab.id.clone()
+    a.groups[g].tree = a.groups[g].tree.split(from, axis, id)
+    a.tabs.insert(at, move tab) ?? ()
+    a.bring_up(.Some(id), false)
+}
+
+/// Takes the tab away. When it was on screen the pane beside it follows, or else the tab next to it.
+pub fn App.close_tab(mut a: App, id: str) {
+    let .Some(at) = a.tab_index(id) else { return }
+    let next = a.active.clone()
+    let g = a.group_of(id)
+    if a.active == .Some(id.clone()) {
+        next = .None
+        if g is .Some(i) {
+            for way in [Direction.Right, Direction.Left, Direction.Down, Direction.Up] {
+                if next is .None { next = a.groups[i].tree.neighbour(id, way) }
+            }
+        }
+        if next is .None && at + 1 < a.tabs.len() && !a.tabs[at + 1].hidden { next = .Some(a.tabs[at + 1].id.clone()) }
+        if next is .None && at > 0 && !a.tabs[at - 1].hidden { next = .Some(a.tabs[at - 1].id.clone()) }
+    }
+    a.tabs.try_remove(at)
+    if g is .Some(i) {
+        if a.groups[i].tree.without(id) is .Some(rest) && rest.is_split() {
+            a.groups[i].tree = rest.clone()
+        } else {
+            a.groups.try_remove(i)
+        }
+    }
+    if a.tabs.len() == 0 { a.focus = .Navigation }
+    a.bring_up(next, false)
+}
+
+/// Moves the active tab along the bar. A split moves as one, and a tab jumps a split whole.
+pub fn App.reorder_tab(mut a: App, delta: i64) {
+    let .Some(at) = a.active_at() else { return }
+    // The units the bar moves: each split's run of tabs, each other tab, and hidden tabs with the unit
+    // before them so that they never count as a step.
+    let units: Vec<Vec<u64>> = []
+    let mine: u64 = 0
+    for i in 0..a.tabs.len() {
+        let joins = i > 0 && (a.tabs[i].hidden || a.group_of(a.tabs[i].id) is .Some(g) && a.group_of(a.tabs[i - 1].id) == .Some(g))
+        if joins { units[units.len() - 1].push(i) } else { units.push([i]) }
+        if i == at { mine = units.len() - 1 }
+    }
+    let to = mine.to_i64() + delta
+    if to < 0 || to >= units.len().to_i64() { return }
+    let unit = units.try_remove(mine) ?? []
+    units.insert(to.to_u64(), move unit) ?? ()
+    let order: Vec<str> = []
+    for u in units { for i in u { order.push(a.tabs[i].id.clone()) } }
+    a.arrange_tabs(order)
+}
+
+/// Puts the named tabs in this order, in the places they already hold.
+pub fn App.arrange_tabs(mut a: App, order: Vec<str>) {
+    let next: u64 = 0
+    let from: Vec<u64> = []
+    for i in 0..a.tabs.len() {
+        if order.contains(a.tabs[i].id) && next < order.len() {
+            from.push(a.tab_index(order[next]) ?? i)
+            next += 1
+        } else {
+            from.push(i)
+        }
+    }
+    let old: Vec<Option<Tab>> = []
+    while a.tabs.try_pop() is .Some(t) { old.push(.Some(move t)) }
+    let n = old.len()
+    for i in from {
+        let slot: Option<Tab> = .None
+        std.mem.swap(mut old[n - 1 - i], mut slot)
+        if slot is .Some(t) { a.tabs.push(move t) }
+    }
+}
+
+/// Before its process is started again.
+pub fn App.reset_tab(mut a: App, id: str) {
+    let .Some(i) = a.tab_index(id) else { return }
+    a.tabs[i].activity = .Some(.Idle)
+    a.tabs[i].buffer = ""
+    a.tabs[i].error = .None
+    a.tabs[i].exit_code = .None
+    a.tabs[i].restart = .None
+    a.tabs[i].asleep = false
+    a.tabs[i].status = .Starting
+    a.tabs[i].modes = aimux.ipc.Modes {}
+    a.tabs[i].modes_json = aimux.project.DEFAULT_MODES
+    a.tabs[i].viewport = .None
+    a.tabs[i].screen = .None
+    a.focus = .Navigation
+    a.bring_up(.Some(id.clone()), false)
+}
+
+pub fn App.fail_tab(mut a: App, id: str, message: str) {
+    let .Some(i) = a.tab_index(id) else { return }
+    a.tabs[i].activity = .None
+    a.tabs[i].buffer = "${a.tabs[i].buffer}$message\n"
+    a.tabs[i].error = .Some(message.clone())
+    a.tabs[i].restart = .Some(.Restore)
+    a.tabs[i].status = .Error
+}
+
+pub fn App.focus_pane(mut a: App, way: Direction) {
+    let .Some(from) = a.active.clone() else { return }
+    let .Some(g) = a.group_of(from) else { return }
+    if a.groups[g].tree.neighbour(from, way) is .Some(to) { a.open_tab(to) }
+}
+
+pub fn App.swap_pane(mut a: App, way: Direction) {
+    let .Some(from) = a.active.clone() else { return }
+    let .Some(g) = a.group_of(from) else { return }
+    if a.groups[g].tree.neighbour(from, way) is .Some(to) { a.groups[g].tree = a.groups[g].tree.swap(from, to) }
+}
+
+pub fn App.resize_pane(mut a: App, steps: i64, axis: Axis) {
+    let .Some(from) = a.active.clone() else { return }
+    if a.group_of(from) is .Some(g) { let _ = a.groups[g].tree.resize(from, steps, .Some(axis)) }
+}
+
+// Activity --------------------------------------------------------------------------------------
+
+priv fn App.publish(mut a: App, workspace: Option<str>) {
+    let .Some(w) = workspace else { return }
+    let f = Flags { done: flags(a.workspace_flags, w).done }
+    for h in a.heard {
+        if h.workspace != .Some(w.clone()) { continue }
+        if h.activity is .Working { f.working = true }
+        if h.activity is .WaitingInput { f.waiting = true }
+    }
+    if f.working || f.waiting { f.done = false }
+    put(mut a.workspace_flags, w, f)
+}
+
+/// The daemon reported what a tab is doing. Tabs of other projects count for their workspace's marker.
+/// `quiet` is for what was already so when the UI attached.
+pub fn App.hear_activity(mut a: App, tab: str, activity: aimux.ipc.Activity, workspace: Option<str>, quiet: bool) -> Option<Notice> {
+    let was: Option<aimux.ipc.Activity> = .None
+    let before: Option<str> = .None
+    let busy = activity is .Working | .WaitingInput
+    let at: Option<u64> = .None
+    for i in 0..a.heard.len() { if a.heard[i].tab == tab { at = .Some(i) } }
+    let place = workspace.clone()
+    if at is .Some(i) {
+        was = .Some(a.heard[i].activity)
+        before = a.heard[i].workspace.clone()
+        if place is .None { place = before.clone() }
+        a.heard[i].activity = activity
+        a.heard[i].workspace = place.clone()
+        a.heard[i].armed = a.heard[i].armed || busy
+    } else {
+        a.heard.push(Heard { tab: tab.clone(), activity, workspace: place.clone(), armed: busy })
+    }
+    if before != place { a.publish(before) }
+    a.publish(place)
+    if a.tab_index(tab) is .Some(i) {
+        a.tabs[i].activity = .Some(activity)
+        if busy { a.tabs[i].unseen = false }
+    }
+    if quiet || activity != .WaitingInput || was == .Some(.WaitingInput) || a.active == .Some(tab.clone()) { return .None }
+    .Some(.Waiting)
+}
+
+/// A turn ended. It is announced once, and not at all for the tab on screen.
+pub fn App.hear_turn_end(mut a: App, tab: str, workspace: Option<str>) -> Option<Notice> {
+    let armed = false
+    for h in mut a.heard { if h.tab == tab { armed = h.armed; h.armed = false } }
+    if !armed || a.active == .Some(tab.clone()) { return .None }
+    if workspace is .Some(w) {
+        let f = flags(a.workspace_flags, w)
+        put(mut a.workspace_flags, w, Flags { working: f.working, waiting: f.waiting, done: true })
+    }
+    if a.tab_index(tab) is .Some(i) { a.tabs[i].unseen = true }
+    .Some(.Finished)
+}
+
+pub fn App.forget_activity(mut a: App, tab: str) {
+    for i in 0..a.heard.len() {
+        if a.heard[i].tab != tab { continue }
+        let w = a.heard[i].workspace.clone()
+        a.heard.try_remove(i)
+        a.publish(w)
+        return
+    }
+}
+
+// Projects --------------------------------------------------------------------------------------
+
+/// Moves the open project up or down the list, and numbers them all.
+pub fn App.reorder_project(mut a: App, delta: i64) {
+    let .Some(open) = a.project_at() else { return }
+    let order = a.project_order()
+    let at: i64 = 0
+    for i in 0..order.len() { if order[i] == open { at = i.to_i64() } }
+    let to = at + delta
+    if to < 0 || to >= order.len().to_i64() { return }
+    order.try_remove(at.to_u64())
+    order.insert(to.to_u64(), open) ?? ()
+    for i in 0..order.len() { a.projects[order[i]].order = .Some(i.to_f64()) }
+}
+
+/// Puts a project before another in the list, or last.
+pub fn App.place_project(mut a: App, id: str, before: Option<str>) {
+    let order: Vec<str> = []
+    for i in a.project_order() { if a.projects[i].id != id { order.push(a.projects[i].id.clone()) } }
+    let at = order.len()
+    if before is .Some(b) { for i in 0..order.len() { if order[i] == b { at = i } } }
+    order.insert(at, id.clone()) ?? ()
+    for i in 0..order.len() { if a.project_index(order[i]) is .Some(p) { a.projects[p].order = .Some(i.to_f64()) } }
+}
+
+pub fn App.remove_project(mut a: App, id: str) {
+    let .Some(p) = a.project_index(id) else { return }
+    a.projects.try_remove(p)
+    if a.current != .Some(id.clone()) { return }
+    a.current = .None
+    a.active = .None
+    a.tabs = []
+    a.groups = []
+    a.focus = .Navigation
+}
+
+/// Drops a workspace, its saved tabs and the tabs open in it.
+pub fn App.remove_workspace(mut a: App, project: str, workspace: str) {
+    let .Some(p) = a.project_index(project) else { return }
+    let gone: Vec<str> = []
+    for t in a.tabs { if t.workspace == .Some(workspace.clone()) { gone.push(t.id.clone()) } }
+    for id in gone { a.forget_activity(id); a.close_tab(id) }
+    let left: Vec<aimux.catalog.WorkspaceRecord> = []
+    for w in workspaces_of(a.projects[p]) { if w.id != workspace { left.push(w.clone()) } }
+    if a.projects[p].active_workspace_id == .Some(workspace.clone()) {
+        a.projects[p].active_workspace_id = if left.len() > 0 { .Some(left[0].id.clone()) } else { .None }
+    }
+    a.projects[p].workspaces = .Some(move left)
+    if a.projects[p].snapshot is .Some(s) { a.projects[p].snapshot = .Some(aimux.catalog.prune_workspace(s, workspace)) }
+    a.projects[p].updated_at = a.now.clone()
+}
+
+/// How long a count of changed lines is written: `950`, `4.8k`, `12k`.
+pub fn short_count(n: i64) -> str {
+    if n < 1000 { return "$n" }
+    if n < 10000 {
+        let tenths = std.f64.round(n.to_f64() / 100.0).to_i64()
+        if tenths % 10 == 0 { return "${tenths / 10}k" }
+        return "${tenths / 10}.${tenths % 10}k"
+    }
+    "${std.f64.round(n.to_f64() / 1000.0).to_i64()}k"
+}

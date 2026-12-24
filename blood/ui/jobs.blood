@@ -1,0 +1,271 @@
+/// Work that takes time: git, searches, other programs. Workers run it while the screen stays live.
+namespace aimux.ui
+
+pub struct Measure {
+    pub workspace: str,
+    pub path: str,
+    pub branch: str,
+    pub base: str,
+}
+
+pub struct Order {
+    pub project: str,
+    pub project_name: str,
+    /// Decided up front, so a tab can be opened for it before it exists.
+    pub workspace: str,
+    pub name: str,
+    /// The workspace it starts from.
+    pub source: str,
+    pub source_root: str,
+    pub source_branch: str,
+    /// Empty for the branch the source has checked out.
+    pub base: str,
+    pub fetch: bool,
+    pub copy: Vec<str>,
+}
+
+pub enum Job {
+    Measure { of: Vec<Measure> },
+    /// The branches a workspace can start from.
+    Bases { project: str, path: str },
+    Create { order: Order },
+    /// Asks a model for a title and a branch, and gives them to the workspace.
+    Name { project: str, workspace: str, path: str, branch: str, prompt: str, assistant: str, model: Option<str>, rules: str },
+    Remove { project: str, workspace: aimux.catalog.WorkspaceRecord, repo: str, force: bool, close_tabs: bool },
+    Move { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, stash: bool, keep_conflicts: bool },
+    CountChanges { folders: Vec<(str, str)> },
+    FindRepos { home: str },
+    /// Fills in a snippet: its shell variables and the clipboard.
+    Expand { tab: str, content: str, vars: Vec<aimux.catalog.SnippetVar>, values: Vec<(str, str)>, clipboard: bool },
+    PruneBranches { repos: Vec<str> },
+    CheckUpdate { current: str },
+    /// Copies to the system's clipboard.
+    Copy { text: str },
+    Run { argv: Vec<str>, cwd: str, about: str },
+}
+
+pub enum Answer {
+    Measured { asked: Vec<str>, drift: Vec<(str, Drift)> },
+    Bases { project: str, branches: Vec<str>, preferred: Option<str> },
+    Steps { steps: Vec<str> },
+    StepDone,
+    Created { project: str, workspace: aimux.catalog.WorkspaceRecord },
+    NotCreated { workspace: str, reason: str },
+    Named { project: str, workspace: str, title: str, branch: Option<str> },
+    Removed { project: str, workspace: str },
+    NotRemoved { project: str, workspace: str, reason: str, close_tabs: bool },
+    Moved { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, outcome: aimux.git.Moved },
+    Changes { counts: Vec<(str, u64)> },
+    Repos { folders: Vec<aimux.state.Directory> },
+    Expanded { tab: str, text: str, caret: u64 },
+    Pruned { count: u64 },
+    Update { latest: str },
+    Failed { message: str },
+    Nothing,
+}
+
+/// Whether it changes a repository. Those run one at a time, in order.
+pub fn Job.changes_git(j: Job) -> bool { j is .Create { .. } | .Remove { .. } | .Move { .. } | .PruneBranches { .. } }
+
+pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match job {
+        .Measure { of } => {
+            let drift: Vec<(str, Drift)> = []
+            let asked: Vec<str> = []
+            for m in of { asked.push(m.workspace.clone()) }
+            for m in of { if measure(m) is .Some(d) { drift.push((m.workspace.clone(), d)) } }
+            .Measured { asked, drift }
+        }
+        .Bases { project, path } => {
+            let branches = aimux.git.branches(path)
+            if aimux.git.current_branch(path) is .Some(b) && branches.contains(b) {
+                let rest = branches.filter { x => x != b }
+                branches = [b.clone()]
+                for x in rest { branches.push(x.clone()) }
+            }
+            .Bases { project: project.clone(), branches, preferred: aimux.git.default_branch(path) }
+        }
+        .Create { order } => {
+            try {
+                let made = create(order, tell)?
+                .Created { project: order.project.clone(), workspace: made }
+            } catch {
+                aimux.git.Failed { message } => .NotCreated { workspace: order.workspace.clone(), reason: message }
+            }
+        }
+        .Name { project, workspace, path, branch, prompt, assistant, model, rules } => {
+            let argv = aimux.hooks.one_shot(assistant, aimux.hooks.naming_request(prompt, rules), model) ?? { return .Nothing }
+            let said = aimux.proc.run_spec(aimux.proc.Spec { argv, timeout_ms: 30000 })
+            if !said.ok() { return .Nothing }
+            let .Some(naming) = aimux.hooks.read_naming(said.stdout, rules) else { return .Nothing }
+            let taken: Option<str> = .None
+            if naming.branch is .Some(b) && branch.len() > 0 && b != branch && aimux.git.rename_branch(path, branch, b) {
+                taken = .Some(b.clone())
+            }
+            .Named { project: project.clone(), workspace: workspace.clone(), title: naming.title.clone(), branch: taken }
+        }
+        .Remove { project, workspace, repo, force, close_tabs } => {
+            try {
+                remove(workspace, repo, force)?
+                .Removed { project: project.clone(), workspace: workspace.id.clone() }
+            } catch {
+                aimux.git.Failed { message } => .NotRemoved {
+                    project: project.clone(), workspace: workspace.id.clone(), reason: message, close_tabs,
+                }
+            }
+        }
+        .Move { project, source, target, delete_source, stash, keep_conflicts } => {
+            let outcome = aimux.git.move_workspace(source.path, source.branch ?? "", target.path, stash, keep_conflicts)
+            .Moved { project: project.clone(), source: source.clone(), target: target.clone(), delete_source, outcome: move outcome }
+        }
+        .CountChanges { folders } => {
+            let counts: Vec<(str, u64)> = []
+            for (id, path) in folders { counts.push((id.clone(), aimux.git.count_dirty(path))) }
+            .Changes { counts }
+        }
+        .FindRepos { home } => .Repos { folders: find_repos(home) }
+        .Expand { tab, content, vars, values, clipboard } => {
+            let all = values.clone()
+            for v in vars {
+                let limit = (v.timeout ?? 5000.0).clamp(0.0, 30000.0).to_u64()
+                let said = aimux.proc.run_spec(aimux.proc.Spec { argv: ["sh", "-c", v.sh.clone()], timeout_ms: limit })
+                let text = if said.ok() { said.stdout.clone() } else { "" }
+                all.push((v.name.clone(), if v.trim ?? true { text.trim().clone() } else { text }))
+            }
+            if clipboard { all.push(("clipboard", aimux.proc.run(["pbpaste"], "").stdout)) }
+            // The local time, which only the system knows.
+            let now = aimux.proc.run(["date", "+%Y %m %d %H %M %S"], "").stdout.trim().split(" ")
+            let (text, caret) = aimux.input.expand(content, all, now)
+            .Expanded { tab: tab.clone(), text, caret }
+        }
+        .PruneBranches { repos } => {
+            let count: u64 = 0
+            for r in repos { count += aimux.git.prune_orphans(r) }
+            .Pruned { count }
+        }
+        .CheckUpdate { current } => {
+            let said = aimux.proc.run_spec(aimux.proc.Spec {
+                argv: ["curl", "-fsS", "--max-time", "5", "https://registry.npmjs.org/@brimveyn/aimux/latest"], timeout_ms: 6000,
+            })
+            if !said.ok() { return .Nothing }
+            let v = std.json.Value.parse(said.stdout) ?? { return .Nothing }
+            let latest = aimux.json.get_text(v, "version") ?? ""
+            if is_newer(latest, current) { .Update { latest } } else { .Nothing }
+        }
+        .Copy { text } => {
+            let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: ["pbcopy"], stdin: text.clone(), timeout_ms: 5000 })
+            .Nothing
+        }
+        .Run { argv, cwd, about } => {
+            let said = aimux.proc.run(argv, cwd)
+            if said.ok() || about == "" { return .Nothing }
+            let line = said.stderr.trim().split("\n").get_cloned(0) ?? ""
+            .Failed { message: "$about: ${if line == "" { "exit ${said.code}" } else { line }}" }
+        }
+    }
+}
+
+/// Whether version `a` comes after `b`; a pre-release counts as its release.
+pub fn is_newer(a: str, b: str) -> bool {
+    let left = a.split(".")
+    let right = b.split(".")
+    if left.len() < 3 { return false }
+    for i in 0..3 {
+        let x = std.num.parse_u64((left[i].split("-")).get_cloned(0) ?? "") ?? 0
+        let y = std.num.parse_u64((right.get_cloned(i) ?? "0").split("-").get_cloned(0) ?? "") ?? 0
+        if x != y { return x > y }
+    }
+    false
+}
+
+priv fn measure(m: Measure) -> Option<Drift> needs { std.sys.Process, std.sys.Env } {
+    let base = if m.base.len() > 0 { m.base.clone() } else { "${m.branch}@{upstream}" }
+    let .Some(d) = aimux.git.divergence(m.path, base, m.branch) else { return .None }
+    let (added, removed): (i64, i64) = if aimux.git.workspace_stat(m.path, base) is .Some(s) { (s.added, s.removed) } else { (0, 0) }
+    .Some(Drift { ahead: d.ahead, behind: d.behind, added, removed })
+}
+
+priv fn create(o: Order, tell: (move Answer) -> ()) -> aimux.catalog.WorkspaceRecord
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { aimux.git.Failed } {
+    let root = aimux.git.main_root(o.source) ?? (if o.source_root.len() > 0 { o.source_root.clone() } else { o.source.clone() })
+    let here = aimux.git.current_branch(o.source) ?? (if o.source_branch.len() > 0 { o.source_branch.clone() } else { "HEAD" })
+    let base = if o.base.len() > 0 { o.base.clone() } else { here }
+    let name = if o.name.trim().len() > 0 { o.name.trim().clone() } else { "wt-${aimux.worktrees.sanitize_to(o.project_name, 12)}" }
+    let reserved: Vec<str> = []
+    for b in aimux.git.branches(root) { if b.starts_with("aimux/") { reserved.push(b[6..b.len()].clone()) } }
+    let slot = aimux.worktrees.allocate(root, o.project_name, name, o.workspace, reserved)
+    let last = slot.color ?? "${std.text.ascii_lower_str(aimux.worktrees.sanitize_to(name, 40))}-${aimux.ids.now_ms()}"
+    let branch = "aimux/$last"
+    for w in aimux.git.list_worktrees(root) {
+        if !w.prunable && w.branch == .Some(branch.clone()) {
+            fail aimux.git.Failed { message: "Branch already checked out in another workspace: ${w.path}" }
+        }
+    }
+    aimux.worktrees.check_path(slot.path)?
+    let steps: Vec<str> = []
+    if o.fetch { steps.push("Fetching latest $base") }
+    steps.push("Creating worktree")
+    if o.copy.len() > 0 { steps.push("Copying ${std.text.join(o.copy, ", ")}") }
+    tell(.Steps { steps })
+    let from = base.clone()
+    if o.fetch {
+        from = aimux.git.fresh_base(root, base)
+        tell(.StepDone)
+    }
+    let used = aimux.git.add_worktree(root, slot.path, branch, from, false)?
+    tell(.StepDone)
+    if o.copy.len() > 0 {
+        aimux.git.copy_files(root, slot.path, o.copy)
+        tell(.StepDone)
+    }
+    let now = aimux.ids.now_iso()
+    aimux.catalog.WorkspaceRecord {
+        id: o.workspace.clone(), name, path: slot.path.clone(), repo_root: root, branch: .Some(branch), base_ref: .Some(used),
+        commit_sha: aimux.git.head_sha(slot.path), source: .AimuxTemp, created_by_aimux: true,
+        created_at: now.clone(), updated_at: now,
+    }
+}
+
+priv fn remove(w: aimux.catalog.WorkspaceRecord, repo: str, force: bool)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { aimux.git.Failed } {
+    let ours = w.source is .AimuxTemp && w.created_by_aimux
+    let inside = aimux.worktrees.is_inside_root(w.path)
+    if ours && inside {
+        if aimux.files.exists(w.path) {
+            aimux.worktrees.check_path(w.path)?
+            aimux.git.remove_worktree(repo, w.path, force)?
+        } else {
+            aimux.git.prune_worktrees(repo)
+        }
+    } else if w.source is .External {
+        aimux.git.remove_worktree(repo, w.path, force)?
+    } else if w.source is .AimuxTemp || w.created_by_aimux {
+        fail aimux.git.Failed { message: "refusing unsafe workspace delete: ${w.path}" }
+    }
+    if ours && w.branch is .Some(b) && b.len() > 0 { let _ = aimux.git.delete_branch(repo, b) }
+}
+
+/// The checkouts under the home directory, and the folders that hold several.
+priv fn find_repos(home: str) -> Vec<aimux.state.Directory> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let argv: Vec<str> = ["find", home.clone(), "-maxdepth", "4"]
+    for skip in ["node_modules", "Library", ".Trash"] {
+        argv.push("-name")
+        argv.push(skip.clone())
+        argv.push("-prune")
+        argv.push("-o")
+    }
+    for word in ["-name", ".git", "-print", "-prune"] { argv.push(word.clone()) }
+    let said = aimux.proc.run_spec(aimux.proc.Spec { argv, timeout_ms: 15000 })
+    let out: Vec<aimux.state.Directory> = []
+    let parents: Vec<(str, u64)> = []
+    for line in said.stdout.split("\n") {
+        let path = std.path.parent(line) ?? ""
+        if path == "" || !line.ends_with("/.git") { continue }
+        out.push(aimux.state.Directory { path: path.clone(), kind: if aimux.files.is_dir(line) { .Repo } else { .Worktree } })
+        let parent = std.path.parent(path) ?? ""
+        let known = parents.find_index { p => p.0 == parent }
+        if known is .Some(i) { parents[i].1 += 1 } else { parents.push((parent.clone(), 1)) }
+    }
+    for (path, count) in parents { if count >= 2 && !(out.any { d => d.path == path }) { out.push(aimux.state.Directory { path: path.clone(), kind: .Folder }) } }
+    out
+}

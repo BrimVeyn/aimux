@@ -1,0 +1,213 @@
+/// Selecting text in a pane with the mouse, and finding the links in it.
+namespace aimux.input
+
+/// `row` counts from the top of the scrollback, so a position stays on its text while the view scrolls.
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    pub row: i64 = 0,
+    pub col: i64 = 0,
+}
+
+/// From the first selected cell to the one after the last.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: Cell = Cell {},
+    pub end: Cell = Cell {},
+}
+
+@derive(Copy, Eq, Show)
+pub enum Unit { Char, Word, Line }
+
+/// The lines a drag has seen, by row.
+pub struct Rows {
+    priv from: i64 = 0,
+    priv lines: Vec<Option<aimux.ipc.Line>> = [],
+}
+
+pub fn Rows.new() -> Rows { Rows {} }
+
+pub fn Rows.get(r: Rows, row: i64) -> Option<aimux.ipc.Line> {
+    if row < r.from || row >= r.from + r.lines.len().to_i64() { return .None }
+    r.lines[(row - r.from).to_u64()].clone()
+}
+
+pub fn Rows.see(mut r: Rows, screen: aimux.ipc.Screen) {
+    let top = screen.viewport_y
+    if r.lines.len() == 0 { r.from = top }
+    while top < r.from { r.lines.insert(0, .None) ?? (); r.from -= 1 }
+    for i in 0..screen.lines.len() {
+        let at = (top - r.from).to_u64() + i
+        while r.lines.len() <= at { r.lines.push(.None) }
+        r.lines[at] = .Some(screen.lines[i].clone())
+    }
+}
+
+/// The line as one text per column. A wide character has an empty second column.
+pub fn cells(line: aimux.ipc.Line) -> Vec<str> {
+    let out: Vec<str> = []
+    let last: u64 = 0
+    for s in line.spans {
+        let at: u64 = 0
+        while at < s.text.len() {
+            let next = at + std.text.scalar_len(s.text.byte(at))
+            let ch = s.text[at..next].clone()
+            at = next
+            let w = std.text.grapheme_width(ch)
+            if w == 0 && out.len() > 0 { out[last] = "${out[last]}$ch"; continue }
+            last = out.len()
+            out.push(ch)
+            if w == 2 { out.push("") }
+        }
+    }
+    out
+}
+
+priv fn Rows.cells(r: Rows, row: i64) -> Vec<str> { if r.get(row) is .Some(l) { cells(l) } else { [] } }
+
+/// The row carries on from the one before it: the terminal folded a long line.
+priv fn Rows.wraps(r: Rows, row: i64) -> bool {
+    if r.get(row) is .Some(l) { l.wrapped && r.get(row - 1) is .Some(_) } else { false }
+}
+
+priv fn is_blank(cells: Vec<str>, col: i64) -> bool {
+    if col < 0 || col >= cells.len().to_i64() { return true }
+    let c = cells[col.to_u64()].clone()
+    c.len() > 0 && c.trim().len() == 0
+}
+
+/// What one click selects: the cell, the word around it, or its whole line. A folded word or line is
+/// still one.
+pub fn Rows.around(r: Rows, at: Cell, unit: Unit) -> Span {
+    if unit is .Line {
+        let first = at.row
+        while r.wraps(first) { first -= 1 }
+        let last = at.row
+        while r.wraps(last + 1) { last += 1 }
+        return Span { start: Cell { row: first, col: 0 }, end: Cell { row: last, col: r.cells(last).len().to_i64() } }
+    }
+    let one = Span { start: at, end: Cell { row: at.row, col: at.col + 1 } }
+    let line = r.cells(at.row)
+    if unit is .Char || is_blank(line, at.col) { return one }
+    let row = at.row
+    let col = at.col
+    let here = line.clone()
+    while true {
+        if col > 0 {
+            if is_blank(here, col - 1) { break }
+            col -= 1
+        } else {
+            if !r.wraps(row) { break }
+            let above = r.cells(row - 1)
+            if is_blank(above, above.len().to_i64() - 1) { break }
+            row -= 1
+            col = above.len().to_i64() - 1
+            here = move above
+        }
+    }
+    let end_row = at.row
+    let end_col = at.col
+    here = move line
+    while true {
+        if end_col + 1 < here.len().to_i64() {
+            if is_blank(here, end_col + 1) { break }
+            end_col += 1
+        } else {
+            if !r.wraps(end_row + 1) { break }
+            let below = r.cells(end_row + 1)
+            if is_blank(below, 0) { break }
+            end_row += 1
+            end_col = 0
+            here = move below
+        }
+    }
+    Span { start: Cell { row, col }, end: Cell { row: end_row, col: end_col + 1 } }
+}
+
+priv fn before(a: Cell, b: Cell) -> bool { a.row < b.row || a.row == b.row && a.col < b.col }
+
+/// What a drag from one span to another selects.
+pub fn Span.join(a: Span, b: Span) -> Span {
+    Span { start: if before(b.start, a.start) { b.start } else { a.start }, end: if before(a.end, b.end) { b.end } else { a.end } }
+}
+
+/// The selected text as the program wrote it: a folded line is one line, and the blanks that fill a
+/// row are not text.
+pub fn Rows.text(r: Rows, s: Span) -> str {
+    let out = ""
+    for row in s.start.row..s.end.row + 1 {
+        let line = r.cells(row)
+        let n = line.len().to_i64()
+        let from = std.num.clamp(if row == s.start.row { s.start.col } else { 0 }, 0, n)
+        let to = std.num.clamp(if row == s.end.row { s.end.col } else { n }, from, n)
+        let part = std.text.join(line[from.to_u64()..to.to_u64()].to_vec(), "")
+        if row < s.end.row && r.wraps_next(row) { out = "$out$part"; continue }
+        out = "$out${part.trim_end()}${if row < s.end.row { "\n" } else { "" }}"
+    }
+    out
+}
+
+priv fn Rows.wraps_next(r: Rows, row: i64) -> bool { if r.get(row + 1) is .Some(l) { l.wrapped } else { false } }
+
+/// The columns of `row` that are selected, if any.
+pub fn Span.columns(s: Span, row: i64, width: i64) -> Option<(i64, i64)> {
+    if row < s.start.row || row > s.end.row { return .None }
+    .Some((if row == s.start.row { s.start.col } else { 0 }, if row == s.end.row { s.end.col } else { width }))
+}
+
+priv fn ends_url(b: u8) -> bool { b <= 32 || b == '<' || b == '>' || b == '"' || b == '\'' || b == '`' }
+priv fn is_prose(b: u8) -> bool {
+    b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == ')' || b == ']' || b == '}'
+}
+
+/// The link under a column: what the program marked as one, else an address written out in the text.
+pub fn link_at(line: aimux.ipc.Line, col: i64) -> Option<str> {
+    let start: i64 = 0
+    let text = ""
+    let at: Option<u64> = .None
+    for s in line.spans {
+        let w = std.text.str_width(s.text).to_i64()
+        if col >= start && col < start + w && s.link is .Some(url) { return .Some(url.clone()) }
+        start += w
+    }
+    let i: i64 = 0
+    for c in cells(line) {
+        if i == col { at = .Some(text.len()) }
+        text = "$text$c"
+        i += 1
+    }
+    let .Some(byte) = at else { return .None }
+    let from: u64 = 0
+    while (try std.text.find_from(text, "http", from)).ok() is .Some(s) {
+        from = s + 4
+        let rest = text[s..text.len()].clone()
+        if !rest.starts_with("http://") && !rest.starts_with("https://") { continue }
+        let end = s
+        while end < text.len() && !ends_url(text.byte(end)) { end += 1 }
+        while end > s && is_prose(text.byte(end - 1)) { end -= 1 }
+        if byte >= s && byte < end { return .Some(text[s..end].clone()) }
+        from = std.num.max(from, end)
+    }
+    .None
+}
+
+/// Counts quick clicks on one place, up to three.
+pub struct Clicks {
+    priv x: i64 = -9,
+    priv y: i64 = -9,
+    priv at: i64 = 0,
+    priv count: u64 = 0,
+}
+
+pub const CLICK_MS: i64 = 400
+
+pub fn Clicks.new() -> Clicks { Clicks {} }
+
+pub fn Clicks.press(mut c: Clicks, x: i64, y: i64, now: i64) -> u64 {
+    // A hand drifts sideways during quick clicks; a row further is another line.
+    let same = x - c.x <= 1 && c.x - x <= 1 && y == c.y && now - c.at < CLICK_MS
+    c.count = if same && c.count < 3 { c.count + 1 } else { 1 }
+    c.x = x
+    c.y = y
+    c.at = now
+    c.count
+}

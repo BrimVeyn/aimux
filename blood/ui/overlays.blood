@@ -1,0 +1,116 @@
+/// What floats over everything: unfinished key sequences, menus and toasts.
+namespace aimux.ui
+
+pub fn Ui.draw_pending(mut u: Ui) {
+    if u.resolver.pending.len() == 0 { return }
+    let p = u.palette()
+    let keys = aimux.input.show_keys(u.resolver.pending, u.config.keymaps.leader_chord())
+    let l = Line { bits: [bit(" pending: ", p.muted), bit(keys, p.primary), bit(" … ", p.muted)] }
+    let w = width_of(l.bits)
+    let x = u.canvas.cols() - 1 - w
+    let y = u.canvas.rows() - 1 - if u.app.modal.is_open() { 10 } else { 2 }
+    u.canvas.fill(area(x, y, w, 1), p.element)
+    u.canvas.line(x, y, w, l)
+}
+
+pub fn Ui.draw_menu(mut u: Ui) {
+    let .Some(m) = u.menu else { return }
+    let p = u.palette()
+    let selected = m.selected
+    let labels: Vec<str> = []
+    let wide: i64 = 0
+    for (label, _) in m.items {
+        wide = std.num.max(wide, std.text.str_width(label).to_i64())
+        labels.push(label.clone())
+    }
+    let w = wide + 4
+    let h = labels.len().to_i64()
+    let x = if m.x + w <= u.canvas.cols() { m.x } else { std.num.max(0, m.x - w) }
+    let y = if m.y + h + 2 <= u.canvas.rows() { m.y } else { std.num.max(0, m.y - h - 2) }
+    u.canvas.spot(area(0, 0, u.canvas.cols(), u.canvas.rows()), .Blocked)
+    u.canvas.fill(area(x, y, w, h), p.element)
+    for i in 0..labels.len() {
+        let on = i == selected
+        let r = area(x, y + i.to_i64(), w - 2, 1)
+        if on { u.canvas.fill(r, p.primary) }
+        let _ = u.canvas.text(r.x + 1, r.y, r.w - 2, labels[i], if on { p.on_primary } else { p.muted }, PLAIN)
+        u.canvas.spot(r, .MenuItem { index: i })
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Info, Success, Warning, Error }
+
+pub struct Toast {
+    pub tone: Tone,
+    pub title: str = "",
+    pub text: str,
+    pub since: i64,
+}
+
+priv const TOAST_WIDTH: i64 = 40
+priv const SLIDE_MS: i64 = 28
+priv const ENTER: [f64; 6] = [1.0, 0.55, 0.3, 0.15, 0.05, 0.0]
+priv const LEAVE: [f64; 4] = [0.2, 0.45, 0.72, 1.0]
+
+priv fn Toast.life(t: Toast) -> i64 {
+    match t.tone {
+        .Error => 7000,
+        .Warning => 5000,
+        _ => 3500,
+    }
+}
+
+pub fn Ui.toast(mut u: Ui, tone: Tone, text: str) { u.toasts.push(Toast { tone, text: text.clone(), since: u.now }) }
+
+/// Drops the toasts that have left; the newest four show, newest on top.
+pub fn Ui.draw_toasts(mut u: Ui) {
+    let now = u.now
+    u.toasts.retain { t => now - t.since < t.life() + SLIDE_MS * LEAVE.len.to_i64() }
+    let p = u.palette()
+    let y: i64 = 1
+    let shown: u64 = 0
+    let i = u.toasts.len()
+    while i > 0 && shown < 4 {
+        i -= 1
+        shown += 1
+        let age = now - u.toasts[i].since
+        let left = age - u.toasts[i].life()
+        let away = 0.0
+        if age < SLIDE_MS * (ENTER.len.to_i64() - 1) {
+            away = ENTER[std.num.max(0, age / SLIDE_MS).to_u64()]
+            u.again(SLIDE_MS)
+        } else if left >= 0 {
+            away = LEAVE[std.num.min(left / SLIDE_MS, LEAVE.len.to_i64() - 1).to_u64()]
+            u.again(SLIDE_MS)
+        } else {
+            u.again(0 - left)
+        }
+        y += u.draw_toast(i, y, away, p) + 1
+    }
+}
+
+priv fn Ui.draw_toast(mut u: Ui, i: u64, y: i64, away: f64, p: aimux.theme.Palette) -> i64 {
+    let (ink, icon) = match u.toasts[i].tone {
+        .Info => (p.primary, "●"),
+        .Success => (p.success, "✓"),
+        .Warning => (p.warning, "⚠"),
+        .Error => (p.error, "✗"),
+    }
+    let w = std.num.max(16, std.num.min(TOAST_WIDTH, u.canvas.cols() - 4))
+    let x = u.canvas.cols() - 1 - w + std.f64.round(away * (w + 4).to_f64()).to_i64()
+    let title = u.toasts[i].title.clone()
+    let text = u.toasts[i].text.clone()
+    let lines: Vec<Line> = []
+    if title != "" { for l in wrap_text(title, w - 5) { lines.push(Line { bits: [Bit { text: l.clone(), ink: p.text, attr: BOLD }] }) } }
+    if text != "" { for l in wrap_text(text, w - 5) { lines.push(line(l, if title == "" { p.text } else { p.muted })) } }
+    let h = lines.len().to_i64() + 2
+    let base = p.element.over(u.canvas.page)
+    let r = area(x, y, w, h)
+    u.canvas.fill(r, aimux.theme.solid(mix(base, ink.rgb(), 0.08)))
+    for n in 0..h { let _ = u.canvas.text(x, y + n, 1, "▌", ink, PLAIN) }
+    let _ = u.canvas.text(x + 2, y + 1, 1, icon, p.muted, PLAIN)
+    for n in 0..lines.len() { u.canvas.line(x + 4, y + 1 + n.to_i64(), w - 5, lines[n]) }
+    u.canvas.spot(r, .Blocked)
+    h
+}
