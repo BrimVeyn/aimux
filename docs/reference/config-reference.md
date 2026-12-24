@@ -106,10 +106,11 @@ the arrangement in `aimux.json`.
 
 Screenshots and recordings to show to an assistant; see [Sharing images](../guide/sharing-images.md).
 
-| Key               | Type    | Default                     |                                                                                       |
-| ----------------- | ------- | --------------------------- | ------------------------------------------------------------------------------------- |
-| `captures.offer`  | boolean | `true`                      | Offer a screenshot or a recording when the system saves one.                          |
-| `captures.folder` | string  | where the system saves them | Where to look for them. All the pictures and recordings in a folder named here count. |
+| Key                 | Type    | Default                     |                                                                                                                                                   |
+| ------------------- | ------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `captures.shortcut` | string  | `"Control+Option+S"`        | macOS: captures from any application, for the assistant last in front. `""` turns it off. On Linux, bind `aimux capture` in your desktop instead. |
+| `captures.offer`    | boolean | `true`                      | Offer a screenshot or a recording when the system saves one.                                                                                      |
+| `captures.folder`   | string  | where the system saves them | Where to look for them. All the pictures and recordings in a folder named here count.                                                             |
 
 ## `panes`
 

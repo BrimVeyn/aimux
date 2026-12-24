@@ -63,7 +63,10 @@ pub fn typed(r: Row, text: str) -> Act {
             let n = if t.len() == 0 { 0.0 } else { std.num.parse_f64(t) ?? { return .Refuse { message: "${r.label.trim()} takes a number" } } }
             put(r, number(within(r, n)))
         }
-        .Text => put(r, t)
+        .Text => {
+            if r.id != "captures.shortcut" || t == "" { return put(r, t) }
+            match aimux.shortcut.Chord.parse(t) { .Ok(c) => put(r, c.show()), .Err(why) => .Refuse { message: "\"$t\" cannot be a shortcut: $why" } }
+        }
         _ => .Nothing
     }
 }

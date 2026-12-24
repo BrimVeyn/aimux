@@ -32,3 +32,10 @@ test "what cannot be typed is refused, and what holds already is not written" {
     let s = Row { id: "s", label: "Name", kind: .Text, value: "x" }
     assert press(s, 0) == .Ask { id: "s", label: "Name", value: "x" }
 }
+
+test "a shortcut that cannot be is refused where it is typed" {
+    let r = Row { id: "captures.shortcut", label: "Capture shortcut", description: "", kind: .Text, home: .Stored, value: "Control+Option+S" }
+    assert typed(r, "ctrl+cmd+k") == .Write { id: "captures.shortcut", value: .Some("Control+Command+K") }
+    assert typed(r, "") == .Write { id: "captures.shortcut", value: .Some("") }
+    assert typed(r, "Option+S") is .Refuse { .. }
+}

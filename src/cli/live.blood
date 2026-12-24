@@ -95,3 +95,45 @@ pub fn events_follow(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Tro
         if count > 0 && seen >= count { return OK }
     }
 }
+
+/// `aimux capture [--profile NAME]`: what the shortcut does, for the desktops and launchers that have
+/// shortcuts of their own. Those show nobody what a command prints, so a failure is notified too.
+pub fn capture_command(words: Vec<str>) -> u8 needs { System } {
+    if words.contains("--help") || words.contains("-h") {
+        std.sys.Stdio.write_out(CAPTURE_HELP) ?? ()
+        return OK
+    }
+    let named = ""
+    if words.len() == 2 && words[0] == "--profile" { named = words[1].clone() }
+    if words.len() == 1 && words[0].starts_with("--profile=") { named = words[0][10..words[0].len()].clone() }
+    if words.len() > 0 && named == "" {
+        complain("usage: aimux capture [--profile NAME]")
+        return USAGE
+    }
+    let profile = if named == "" { ambient_profile().name } else { named }
+    provide { aimux.env.With([("AIMUX_PROFILE", profile)]) } { start_capture() }
+}
+
+const CAPTURE_HELP: str = """
+aimux capture [--profile NAME]
+
+Draw an area of the screen, or press Space on macOS to pick a window. The picture goes to the prompt of
+the assistant last in front in aimux, which has to be open. Give it a key in the settings of your desktop,
+Raycast or Shortcuts.
+"""
+
+priv fn start_capture() -> u8 needs { System } {
+    let why = try {
+        // Asking would start a daemon, which has no screen to put this on.
+        if !aimux.ipc.answers(aimux.ipc.daemon_socket()) { fail broken("aimux is not open") }
+        let result = ask("ui:capture", "{}")?
+        if aimux.json.get_bool(result, "started") ?? false {
+            say(result.encode())
+            return OK
+        }
+        "aimux is not open"
+    } catch { Fail { message, .. } => message }
+    say_failed(why, "runtime-error")
+    if !std.sys.Stdio.is_tty(2) { aimux.captures.notify("No capture", why) }
+    RUNTIME
+}

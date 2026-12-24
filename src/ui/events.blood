@@ -168,6 +168,10 @@ priv fn Ui.answer(mut u: Ui, verb: str, payload: str) -> Result<str, str> needs 
             if found { aimux.json.set_text(mut out, "origin", "config") }
             if reason != "" { aimux.json.set_text(mut out, "reason", reason) }
         }
+        "ui:capture" => {
+            if u.capture_from_outside() is .Some(why) { return .Err(why) }
+            aimux.json.set(mut out, "started", aimux.json.boolean(true))
+        }
         "action:list" => {
             let all: Vec<std.json.Value> = []
             for (name, args) in aimux.keymaps.ACTIONS {
@@ -304,6 +308,9 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         .Devices { record, found } => u.hear_devices(record, found),
         .Recorded { taken } => u.hear_recorded(taken),
         .Page { tab, url, sizes, taken } => u.hear_page(tab, url, sizes, taken),
+        .ShortcutHelper { chord, pid } => u.hear_helper(chord, pid),
+        .Shortcut { chord, line } => u.hear_shortcut(chord, line),
+        .ShortcutEnded { chord } => u.hear_helper_end(chord),
         .Captures { setting, seen } => u.hear_captures(setting, seen),
         .Gallery { own, seen } => u.hear_gallery(own, seen),
         .Ready { tab, pictures, text, problems } => u.hear_ready(tab, pictures, text, problems),

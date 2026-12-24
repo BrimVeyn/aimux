@@ -140,6 +140,7 @@ pub fn run(version: str) -> u8 needs {
     let loose: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<Answer> = std.sync.Channel.new(0)
     let dials: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let helpers: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let stopped = std.sync.Atomic.new(0u64)
     let env = std.sys.Env.snapshot()
     // Its directory in `PATH` and the shell's own files are only read and written, so it need not hold up the first frame.
@@ -154,7 +155,9 @@ pub fn run(version: str) -> u8 needs {
         // Two more, as taking a capture waits for the user, and so may the first look at their desktop.
         let e = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
         let f = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
-        let end = turn_until_done(mut u, move h, wake, serial, loose, dials, answers, stopped)
+        // Waits for the shortcut to be pressed.
+        let g = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve_helpers(helpers, answers, waker) } }
+        let end = turn_until_done(mut u, move h, wake, serial, loose, dials, helpers, answers, stopped)
         // A recording being read is let go of, with what it had written.
         if u.share.movie is .Some(m) && m.frames.len() == 0 { stopped.store(m.number, .Relaxed); std.sys.Clock.sleep(std.time.millis(400)) }
         let code = finish(end)
@@ -163,6 +166,7 @@ pub fn run(version: str) -> u8 needs {
         std.sync.Channel.close(serial)
         std.sync.Channel.close(loose)
         std.sync.Channel.close(dials)
+        std.sync.Channel.close(helpers)
         std.tasks.Task.join_ok(move first)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move b)
@@ -170,10 +174,12 @@ pub fn run(version: str) -> u8 needs {
         std.tasks.Task.join_ok(move d)
         std.tasks.Task.join_ok(move e)
         std.tasks.Task.join_ok(move f)
+        std.tasks.Task.join_ok(move g)
     }
     std.sync.Channel.release(move serial)
     std.sync.Channel.release(move loose)
     std.sync.Channel.release(move dials)
+    std.sync.Channel.release(move helpers)
     std.sync.Channel.release(move answers)
     terminal.WakeChannel.close(move wake)
     0
@@ -203,6 +209,15 @@ priv fn serve_dials(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answe
     }
 }
 
+priv fn serve_helpers(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker)
+    needs { std.sys.Process, std.sys.Env, terminal.TermWakeSys }
+{
+    serve_shortcut(jobs) { (move a: Answer) -> () => {
+        let _ = answers.try_send(move a)
+        let _ = waker.wake()
+    } }
+}
+
 /// After the terminal is the shell's again.
 priv fn finish(end: Ending) -> u8 needs { std.sys.Process, std.sys.Stdio } {
     if end is .Quit { return 0 }
@@ -227,7 +242,7 @@ priv fn run_here(argv: Vec<str>, cwd: str) -> i64 needs { std.sys.Process } {
 
 priv fn turn_until_done(
     mut u: Ui, move h: terminal.Host, wake: terminal.WakeChannel, serial: std.sync.Channel<Job>, loose: std.sync.Channel<Job>,
-    dials: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, stopped: std.sync.Atomic<u64>,
+    dials: std.sync.Channel<Job>, helpers: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, stopped: std.sync.Atomic<u64>,
 ) -> Ending needs { Local, Wires, terminal.TermWakeCtlSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let wire = Wire {}
     let reader = aimux.input.Reader.new()
@@ -285,7 +300,7 @@ priv fn turn_until_done(
                     .StopMovie { number } => stopped.store(number, .Relaxed),
                     .ReplaceDaemon => { wire.dialling = true; u.start(.Connect { replace: true }) }
                     .Start { job } => {
-                        let _ = if job is .Connect { .. } { dials.try_send(job.clone()) } else if job.changes_git() { serial.try_send(job.clone()) } else { loose.try_send(job.clone()) }
+                        let _ = if job is .Connect { .. } { dials.try_send(job.clone()) } else if job is .HoldShortcut { .. } { helpers.try_send(job.clone()) } else if job.changes_git() { serial.try_send(job.clone()) } else { loose.try_send(job.clone()) }
                     }
                     .Host { bytes } => { let _ = h.write(std.bytes.of_str(bytes)) }
                     .Borrow { argv, cwd } => {
@@ -453,6 +468,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     u.look_at_git()
     u.look_for_captures()
     u.bring_elements()
+    u.tend_shortcut()
     u.hand_out()
     if u.suggest_at is .Some(t) && now >= t { u.suggest_at = .None; u.suggest(false) }
     u.scroll_edge()
@@ -482,7 +498,7 @@ priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
     if u.open_at is .Some((t, _)) { due = std.num.min(due, t) }
     if u.save_at is .Some(t) { due = std.num.min(due, t) }
     if u.suggest_at is .Some(t) { due = std.num.min(due, t) }
-    due = std.num.min(due, std.num.min(u.git_due(), u.share_due()))
+    due = std.num.min(due, std.num.min(u.git_due(), std.num.min(u.share_due(), u.shortcut_due())))
     if u.arriving.len() > 0 { due = std.num.min(due, u.now + 100) }
     for w in u.waits { due = std.num.min(due, w.at) }
     if u.edge_scroll != 0 && !u.edge_busy { due = std.num.min(due, u.edge_at) }

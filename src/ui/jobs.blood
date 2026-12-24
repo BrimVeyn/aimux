@@ -70,6 +70,10 @@ pub enum Job {
     RecordDevice { device: aimux.captures.Device, stop: str },
     /// Takes a web page at each size, for `tab`.
     TakePage { tab: str, program: str, url: str, sizes: Vec<aimux.captures.Size> },
+    /// Has a helper hold the shortcut; with an empty one, lets go of the helper that ended. See `serve_shortcut`.
+    HoldShortcut { chord: str },
+    /// Shows a notification of the system.
+    Notify { title: str, text: str },
     /// Sees whether the folder of captures has moved on since `stamp`.
     LookForCaptures { setting: str, place: Option<aimux.captures.Place>, stamp: i64 },
     /// Everything the gallery shows.
@@ -110,6 +114,9 @@ pub enum Answer {
     Devices { record: bool, found: Result<Vec<aimux.captures.Device>, str> },
     Recorded { taken: aimux.captures.Taken },
     Page { tab: str, url: str, sizes: Vec<aimux.captures.Size>, taken: Result<Vec<str>, str> },
+    ShortcutHelper { chord: str, pid: u64 },
+    Shortcut { chord: str, line: str },
+    ShortcutEnded { chord: str },
     Captures { setting: str, seen: Seen },
     Gallery { own: Vec<aimux.captures.Capture>, seen: Seen },
     Ready { tab: str, pictures: Vec<str>, text: str, problems: Vec<str> },
@@ -130,8 +137,8 @@ pub fn Job.changes_git(j: Job) -> bool {
 /// `stopped` holds the number of the last recording nobody waits for any more.
 pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) -> Answer needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
     match job {
-        // The dialler has it; see `dial`.
-        .Connect { .. } => .Nothing,
+        // Others have these; see `dial` and `serve_shortcut`.
+        .Connect { .. } | .HoldShortcut { .. } => .Nothing,
         .Git { path, about, request } => .Git { path: path.clone(), about: about.clone(), said: aimux.git.answer(request) },
         .Draw { name, source } => .Drawn { name: name.clone(), drawing: draw_source(source) },
         .ReadPdf { key, before, after } => .Pages { pages: compare_pdf(key, before, after) },
@@ -246,6 +253,7 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
         .TakeDevice { device } => .Taken { taken: aimux.captures.take_device(device) },
         .RecordDevice { device, stop } => .Recorded { taken: aimux.captures.record_device(device, stop) },
         .TakePage { tab, program, url, sizes } => .Page { tab: tab.clone(), url: url.clone(), sizes: sizes.clone(), taken: aimux.captures.take_page(program, url, sizes) },
+        .Notify { title, text } => { aimux.captures.notify(title, text); .Nothing }
         .LookForCaptures { setting, place, stamp } => .Captures { setting: setting.clone(), seen: look_for_captures(setting, place, stamp) },
         .ReadCaptures { setting } => {
             aimux.captures.prune(aimux.ids.now_ms())

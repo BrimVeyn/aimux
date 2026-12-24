@@ -105,7 +105,7 @@ pub enum Request {
     RemoveWorkspace { project: str, workspace_id: str },
     /// Asks for the daemon's own events (`tab:added`, `project:status`, …) as `Event.Daemon`.
     FollowEvents,
-    /// Puts a question to the attached UI: `ui:state`, `keymap:resolve`, `action:run` or
+    /// Puts a question to the attached UI: `ui:state`, `ui:capture`, `keymap:resolve`, `action:run` or
     /// `action:list`, with a JSON payload. Answered by `Result`, whose `attached` is false when no UI
     /// is there.
     AskUi { verb: str, payload: str },

@@ -153,7 +153,7 @@ priv const CONTROL_REPLY: str = "__reply"
 
 /// What `AskUi` can ask. Only the process drawing the screen knows any of it.
 pub fn is_ui_verb(verb: str) -> bool {
-    verb == "ui:state" || verb == "keymap:resolve" || verb == "action:run" || verb == "action:list"
+    verb == "ui:state" || verb == "ui:capture" || verb == "keymap:resolve" || verb == "action:run" || verb == "action:list"
 }
 
 priv fn envelope(id: str, kind: str, payload: str) -> str {

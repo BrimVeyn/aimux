@@ -1,0 +1,153 @@
+/// Captures asked for from outside: the shortcut that works in every application, and `aimux capture`.
+/// The shortcut is held by a process of its own, `aimux.shortcut`, which a worker listens to.
+namespace aimux.ui
+
+pub struct Shortcut {
+    /// What `captures.shortcut` said at the last look, and the combination that makes; empty for none.
+    pub setting: Option<str> = .None,
+    pub chord: str = "",
+    /// The helper, from when it says it runs to when it is gone. The worker keeps the number from being
+    /// used again until it is told that we have let go of it.
+    pub pid: u64 = 0,
+    /// The helper that was asked for last has not ended.
+    pub busy: bool = false,
+    pub since: i64 = 0,
+    /// Start one then; and how many ended at once.
+    pub due: i64 = 0,
+    pub falls: i64 = 0,
+    /// What the helper said last.
+    pub state: str = "",
+    /// The assistant last in front.
+    pub agent: str = "",
+}
+
+const FALLS_MOST: i64 = 5
+/// A helper that lived this long was all right.
+const STEADY_MS: i64 = 60000
+
+/// Has a helper hold what the settings ask for, and only that.
+fn Ui.tend_shortcut(mut u: Ui) needs { std.sys.Process } {
+    if u.app.active_at() is .Some(i) && u.app.tabs[i].assistant != "terminal" { u.shortcut.agent = u.app.tabs[i].id.clone() }
+    if !std.os.macos() { return }
+    let setting = u.config.text("captures.shortcut").trim()
+    if u.shortcut.setting != .Some(setting.clone()) {
+        u.shortcut.setting = .Some(setting.clone())
+        u.shortcut.chord = ""
+        if setting != "" {
+            match aimux.shortcut.Chord.parse(setting) {
+                .Ok(c) => u.shortcut.chord = c.show(),
+                .Err(why) => u.toast(.Error, "captures.shortcut: \"$setting\" cannot be a shortcut: $why"),
+            }
+        }
+        u.shortcut.falls = 0
+        u.shortcut.due = u.now
+        u.end_helper()
+    }
+    if u.shortcut.busy || u.shortcut.chord == "" || u.now < u.shortcut.due { return }
+    u.shortcut.busy = true
+    u.shortcut.state = ""
+    u.shortcut.since = u.now
+    u.start(.HoldShortcut { chord: u.shortcut.chord.clone() })
+}
+
+fn Ui.shortcut_due(u: Ui) -> i64 { if u.shortcut.busy || u.shortcut.chord == "" { FAR } else { u.shortcut.due } }
+
+priv fn Ui.end_helper(mut u: Ui) needs { std.sys.Process } {
+    if u.shortcut.pid != 0 { let _ = try std.sys.Process.kill(u.shortcut.pid, 15) }
+}
+
+fn Ui.hear_helper(mut u: Ui, chord: str, pid: u64) needs { std.sys.Process } {
+    u.shortcut.pid = pid
+    // The setting has changed while it started.
+    if chord != u.shortcut.chord { u.end_helper() }
+}
+
+fn Ui.hear_helper_end(mut u: Ui, chord: str) {
+    u.shortcut.pid = 0
+    u.shortcut.busy = false
+    // Lets the worker bury it.
+    u.start(.HoldShortcut { chord: "" })
+    if chord != u.shortcut.chord { u.shortcut.due = u.now; return }
+    if u.now - u.shortcut.since > STEADY_MS { u.shortcut.falls = 0 }
+    u.shortcut.falls += 1
+    u.shortcut.due = u.now + 500 * (1 << u.shortcut.falls)
+    if u.shortcut.falls < FALLS_MOST { return }
+    u.shortcut.due = FAR
+    if !u.shortcut.state.starts_with("failed") { u.toast(.Error, "$chord does not work: what listens for it keeps stopping. `aimux capture` still does.") }
+}
+
+fn Ui.hear_shortcut(mut u: Ui, chord: str, line: str) {
+    if chord != u.shortcut.chord { return }
+    if line == "pressed" { let _ = u.capture_from_outside(); return }
+    let before = u.shortcut.state.clone()
+    u.shortcut.state = line.clone()
+    if line == "held" {
+        if before != "" { u.toast(.Info, "$chord now captures for this aimux") }
+        return
+    }
+    let (tone, text): (Tone, str) = if line.starts_with("taken") {
+        (.Info, "$chord captures for the aimux that was open first (profile ${line[5..line.len()].trim()}), and for this one once that is closed")
+    } else if line == "system" {
+        (.Warning, "$chord is a shortcut of macOS. Choose another in the settings, or turn that one off in System Settings › Keyboard › Keyboard Shortcuts.")
+    } else if line == "nokey" {
+        (.Warning, "$chord: your keyboard has no such key. Choose another in the settings.")
+    } else {
+        (.Warning, "macOS refuses $chord ($line). Choose another in the settings.")
+    }
+    u.toasts.push(Toast { tone, text, since: u.now, stay: 15000 })
+}
+
+/// The assistant in front, else the one that was before a terminal came there, else the only one.
+priv fn Ui.last_agent(u: Ui) -> str {
+    if u.app.tab_index(u.shortcut.agent) is .Some(_) { return u.shortcut.agent.clone() }
+    let all: Vec<str> = [t.id.clone() for t in u.app.tabs if t.assistant != "terminal" && !t.hidden]
+    if all.len() == 1 { all[0].clone() } else { "" }
+}
+
+/// The same capture as `take-capture`, for a user who does not see aimux. Why not, when it cannot be.
+fn Ui.capture_from_outside(mut u: Ui) -> Option<str> {
+    if u.share.taking is .Some(_) { return .Some("an area is already being drawn") }
+    u.share.taking = .Some(u.last_agent())
+    u.share.outside = true
+    u.start(.TakeCapture { terminal: u.terminal_name() })
+    .None
+}
+
+/// Says what became of a capture where the user is: a notification, and a sound unless sounds are off.
+fn Ui.tell_outside(mut u: Ui, went: bool, title: str, text: str) {
+    u.start(.Notify { title: title.clone(), text: text.clone() })
+    if !std.os.macos() || u.config.text("notifications.sound") == "off" { return }
+    u.start(.Play { path: "/System/Library/Sounds/${if went { "Pop" } else { "Basso" }}.aiff", volume: u.config.number("notifications.volume") })
+}
+
+/// Starts the helpers the UI asks for, one at a time, and passes on what they say.
+fn serve_shortcut(jobs: std.sync.Channel<Job>, tell: (move Answer) -> ()) needs { std.sys.Process, std.sys.Env } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
+        let .HoldShortcut { chord } = job else { continue }
+        if chord == "" { continue }
+        let cmd = std.sys.command(aimux.proc.own_path())
+        cmd.args.push("shortcut-helper")
+        cmd.args.push(chord.clone())
+        // Its stdin is ours to keep open: it ends when this process does, however that happens.
+        let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+        let started = try std.sys.spawn_io(cmd, how)
+        let .Ok(child) = move started else { tell(.ShortcutEnded { chord: chord.clone() }); continue }
+        tell(.ShortcutHelper { chord: chord.clone(), pid: child.pid().to_u64() })
+        let said = std.bytes.Bytes.new()
+        loop {
+            let n = child.read_stdout_some(mut said) ?? 0
+            if n == 0 { break }
+            let text = std.text.from_utf8_lossy(said.view_of())
+            let lines = text.split("\n")
+            for i in 0..lines.len() - 1 { tell(.Shortcut { chord: chord.clone(), line: lines[i].clone() }) }
+            said.clear()
+            said.push_str(lines[lines.len() - 1])
+        }
+        tell(.ShortcutEnded { chord: chord.clone() })
+        // Until the UI answers, it may still signal that number, which must not become another's.
+        let closed = (try jobs.recv()) is .Err(_)
+        std.sys.IoChild.abort(move child)
+        if closed { break }
+    }
+}
