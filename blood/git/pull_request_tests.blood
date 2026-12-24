@@ -1,0 +1,41 @@
+namespace aimux.git
+
+test "a request and its checks are read from gh" {
+    let r = parse_pull_request("{\"number\":7,\"title\":\"T\",\"body\":\" b \",\"state\":\"OPEN\",\"isDraft\":false,\"baseRefName\":\"main\",\"headRefName\":\"x\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"UNSTABLE\",\"statusCheckRollup\":[{\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\",\"startedAt\":\"2026-01-01T00:00:00Z\",\"completedAt\":\"2026-01-01T00:00:02Z\"},{\"__typename\":\"StatusContext\",\"context\":\"old\",\"state\":\"SUCCESS\"},{\"name\":\"\"}]}")
+    let .Found { pr, checks } = r else { assert false }
+    assert pr.number == 7 && pr.body == "b" && checks.len() == 2
+    assert checks[0].state == "fail" && checks[0].duration_ms == .Some(2000)
+    assert checks[1] == Check { name: "old", state: "pass" }
+    assert headline(pr, checks) == Headline { label: "Checks failing", action: "merge", tone: "blocked" }
+    assert parse_pull_request("{}") == .NoRequest
+}
+
+test "gh failures become one line" {
+    assert gh_error("GraphQL: Could not resolve to a Repository with the name 'a/b'. (repository)") == "No access to a/b"
+    assert gh_error("To get started, please run:  gh auth login") == "Not logged in to GitHub"
+    assert gh_error("\nerror: something\nmore") == "something"
+}
+
+test "accounts go round by name" {
+    let all = parse_accounts("github.com\n  ✓ Logged in to github.com account zoe (keyring)\n  - Active account: true\n  ✓ Logged in to github.com account amy (keyring)\n  - Active account: false\n")
+    assert all == [Account { host: "github.com", user: "zoe", active: true }, Account { host: "github.com", user: "amy" }]
+    assert next_account(all) is .Some(a) && a.user == "amy"
+}
+
+test "a body is clamped at a word" {
+    assert clamp_body("one\ntwo\nthree", 2, 100) == ("one\ntwo", true)
+    assert clamp_body("alpha beta gamma", 5, 12) == ("alpha beta", true)
+    assert clamp_body("short\n", 5, 12) == ("short", false)
+}
+
+test "patterns match names" {
+    assert braces("a{b,c{d,e}}f") == ["abf", "acdf", "acef"]
+    assert glob_match(".env*", ".env.local") && glob_match("[a-c]?.t*t", "bz.txt") && !glob_match("[!a]b", "ab")
+}
+
+test "requests and answers survive the way to another process" {
+    let r = Request.AddWorktree { repo: "/r", path: "/w", branch: "b", base: "main", refresh: true, copy: [".env"] }
+    assert std.json.decode<Request>(std.json.encode(r))? == r
+    let a = Answer.Diff { diff: Diff { path: "a", kind: .New, text: "é\n", after: .Some("AA==") } }
+    assert std.json.decode<Answer>(std.json.encode(a))? == a
+}

@@ -47,6 +47,12 @@ pub struct ProjectStatus {
     pub waiting: bool,
 }
 
+/// Counts in one more tab.
+pub fn ProjectStatus.add(mut s: ProjectStatus, tab: Activity) {
+    if tab is .Working { s.working = true }
+    if tab is .WaitingInput { s.waiting = true }
+}
+
 pub fn ProjectStatus.to_json(s: ProjectStatus) -> str {
     "{\"waiting\":${if s.waiting { "true" } else { "false" }},\"working\":${if s.working { "true" } else { "false" }}}"
 }

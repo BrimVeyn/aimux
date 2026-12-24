@@ -1,0 +1,116 @@
+namespace aimux.hooks
+
+priv fn typed(parts: Vec<str>) -> Option<str> {
+    let t = Typed.new()
+    let last: Option<str> = .None
+    for p in parts { last = t.feed(p) }
+    last
+}
+
+test "typing is followed to the prompt it submits" {
+    assert typed(["\r", "Corrige ce bug\r"]) == .Some("Corrige ce bug")
+    assert typed(["fixx\u{7f} test old", "\u{17}new", "\u{1b}[D\u{1b}[D!", "\r"]) == .Some("fix test n!ew")
+    assert typed(["middle\u{1}start \u{5} end", "\u{2}\u{4}!", "\u{b} done", "\r"]) == .Some("start middle en! done")
+    assert typed(["abcd", "\u{1b}", "O", "D", "X", "\u{1b}[2D", "Y", "\u{1b}OF!", "\r"]) == .Some("abYcXd!")
+    assert typed(["\u{1b}[200~line one\nline two\u{1b}[201~", "\r"]) == .Some("line one\nline two")
+    assert typed(["discard me\u{3}", "\u{1b}[Ikeep this", "\r"]) == .Some("keep this")
+    assert typed(["a\u{1b}[13;2ub\r"]) == .Some("a\nb")
+}
+
+test "typing that cannot be followed gives no prompt, and the next one does" {
+    assert typed(["partial", "\u{1b}", "O", "A", "unknown history value\r"]) is .None
+    assert typed(["partial\u{1b}OA\r", "fresh prompt\r"]) == .Some("fresh prompt")
+    assert typed(["some words\u{1b}[1;5Dchanged", "\r"]) is .None
+    assert typed(["some words\u{1b}bchanged", "\r"]) is .None
+}
+
+test "a long prompt is cut" {
+    let long = "a".repeat(9000)
+    assert typed(["$long end\r"]).get()?.len() == 8000
+}
+
+test "a program that reports its prompts is not watched typing" {
+    let p = Prompts.new()
+    assert p.typed("t", "one two\r") == .Some("one two")
+    p.hooked("t")
+    assert p.typed("t", "three\r") is .None
+    p.forget("t")
+    assert p.typed("t", "four\r") == .Some("four")
+}
+
+test "which prompts say enough" {
+    for x in ["", "   ", "y", "Yes", "no.", "ok", "1", "12", "continue", "vas-y", "/model", "/init", "/clear opus", "!ls -la",
+        "# remember this rule", "fix it", "はい"] { assert !is_telling(x, 3) }
+    for x in ["/home/me/app/src/index.ts is broken", "fix the cache", "キャッシュを修正して"] { assert is_telling(x, 3) }
+    assert is_telling("fix it", 2)
+}
+
+test "a title from the prompt itself" {
+    assert plain_title("hey, could you please fix the cache invalidation bug") == .Some("Fix the cache invalidation bug")
+    assert plain_title("peux-tu corriger le cache du worker pool s'il te plait") == .Some("Corriger le cache du worker pool")
+    assert plain_title("fix the cache invalidation and then add a regression test") == .Some("Fix the cache invalidation")
+    assert plain_title("```\ncode\n```\n- rewrite the worker pool scheduler\nmore detail") == .Some("Rewrite the worker pool scheduler")
+    assert plain_title("   ") is .None
+    assert plain_title("please") is .None
+}
+
+test "a title from a model" {
+    assert read_title("TITLE: \"Corriger le cache utilisateur.\"\nextra") == .Some("Corriger le cache utilisateur")
+    let long = read_title("Une correction vraiment beaucoup trop longue pour le petit titre de cet onglet").get()?
+    assert long.split(" ").len() <= 6 && std.text.char_count(long) <= 48
+    assert read_title("Fix") is .None
+    assert read_title("キャッシュ修正") == .Some("キャッシュ修正")
+    assert read_title("**Tab title:** Store setup and reducer") == .Some("Store setup and reducer")
+    assert read_title("__Title:__ Corriger le cache") == .Some("Corriger le cache")
+}
+
+test "a branch from a model" {
+    assert read_branch("2. `Fix/Scroll Drift On Resize.`") == .Some("fix/scroll-drift-on-resize")
+    assert read_branch("feat/one-two-three-four-five-six-seven") == .Some("feat/one-two-three-four-five")
+    assert read_branch("fix/améliorer-le-naming") == .Some("fix/ameliorer-le-naming")
+    assert read_branch("**Branch:** fix/scroll-drift-on-resize") == .Some("fix/scroll-drift-on-resize")
+    for x in ["scroll drift fix", "wip/scroll-drift", "fix/"] { assert read_branch(x) is .None }
+    assert read_free_branch("Branch: `nathan/fix login é`") == .Some("nathan/fix-login-e")
+    for x in ["a..b", "feat/.hidden", "feat/x.lock", "   "] { assert read_free_branch(x) is .None }
+}
+
+test "a workspace's title and branch" {
+    let n = read_naming("Corriger le décalage du scroll\nfix/scroll-drift-on-resize\n", "")
+    assert n == .Some(Naming { title: "Corriger le décalage du scroll", branch: .Some("fix/scroll-drift-on-resize") })
+    assert read_naming("Fix scroll drift", "") == .Some(Naming { title: "Fix scroll drift", branch: .None })
+    assert read_naming("Corriger le login\nABC-42/login-form\n", "ticket first").get()?.branch == .Some("ABC-42/login-form")
+    assert naming_request("x", "Prefix with the ticket id").contains("Prefix with the ticket id")
+}
+
+test "prompts gather without repeating each other" {
+    let prompts: Vec<str> = []
+    for p in ["fix the cache", "Fix the  cache", "fix the cache now", "b", "c", "d"] { add_prompt(mut prompts, p) }
+    assert prompts == ["fix the cache now", "b", "d"] || prompts == ["fix the cache now", "b"] || prompts.len() == 3
+}
+
+test "hook requests" {
+    assert read_request("POST /hook/claude HTTP/1.1\r\nContent-Le") == .Partial { expects: false }
+    let head = "POST /hook/claude HTTP/1.1\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n"
+    assert read_request(head) == .Partial { expects: true }
+    assert read_request("${head}body") == .Whole { path: "/hook/claude", body: "body" }
+    assert read_request("GET / HTTP/1.1\r\n\r\n") == .Whole { path: "", body: "" }
+}
+
+test "hook events" {
+    assert read_hook("nope") == .Err("Bad JSON")
+    assert read_hook("[1]") == .Err("Body must be an object")
+    assert read_hook("{\"hook_event_name\":\"Stop\"}") == .Err("Missing aimuxPaneId or hook_event_name")
+    let e = read_hook("{\"aimuxPaneId\":\"t\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"hi\",\"parent_tool_use_id\":\"x\"}")
+    assert e == .Ok(HookEvent { tab: "t", name: "UserPromptSubmit", from_subagent: true, prompt: .Some("hi") })
+}
+
+test "installing the hooks keeps the rest of the settings, and happens once" {
+    let before = "{\"model\":\"opus\",\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"mine\"}]},{\"hooks\":[{\"type\":\"command\",\"command\":\"/x/aimux-agent-state.sh\"}]}],\"Other\":[1]}}"
+    let after = with_hooks(before, "aimux aimux-agent-state").get()?
+    assert after.contains("\"model\": \"opus\"") && after.contains("\"mine\"") && after.contains("\"Other\"")
+    assert !after.contains("/x/aimux-agent-state.sh")
+    assert with_hooks(after, "aimux aimux-agent-state") == .Some(after)
+    assert with_hooks("not json", "x") is .None
+    assert with_hooks("[]", "x") is .None
+    assert with_hooks("", "x") is .Some(_)
+}

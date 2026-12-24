@@ -1,0 +1,204 @@
+/// The assistants a tab can run, and how each takes a model, a prompt or a conversation.
+namespace aimux.assistants
+
+@derive(Eq, Show)
+pub struct Assistant {
+    pub id: str,
+    pub label: str,
+    pub command: str,
+    pub description: str,
+    /// The flag before a model's name; empty when it takes none.
+    pub model_flag: str = "",
+    /// What comes before an effort level, as arguments; the last one may be a prefix, `key=`.
+    pub effort_args: Vec<str> = [],
+    /// How a prompt is handed over at the start: `None` when it has to be typed once the program
+    /// runs, else the flag before it, empty for a bare argument.
+    pub prompt_flag: Option<str> = .None,
+    /// Conversations can be named and resumed by id.
+    pub sessions: bool = false,
+}
+
+/// The ones aimux knows, a plain terminal last.
+pub fn builtin() -> Vec<Assistant> needs { std.sys.Env } {
+    let shell = aimux.env.get("SHELL") ?? "sh"
+    let name = std.path.file_name(shell) ?? "shell"
+    [
+        Assistant {
+            id: "claude", label: "Claude", command: "claude", description: "Anthropic Claude CLI",
+            model_flag: "--model", effort_args: ["--effort", ""], prompt_flag: .Some(""), sessions: true,
+        },
+        Assistant {
+            id: "codex", label: "Codex", command: "codex", description: "OpenAI Codex CLI",
+            model_flag: "--model", effort_args: ["-c", "model_reasoning_effort="], prompt_flag: .Some(""),
+        },
+        // `opencode "…"` is a path; `--prompt` opens it with the prompt sent.
+        Assistant {
+            id: "opencode", label: "OpenCode", command: "opencode", description: "OpenCode CLI",
+            model_flag: "--model", prompt_flag: .Some("--prompt"),
+        },
+        Assistant {
+            id: "grok", label: "Grok", command: "grok", description: "xAI Grok Build CLI",
+            model_flag: "-m", effort_args: ["--effort", ""], prompt_flag: .Some(""),
+        },
+        // Its `--prompt` answers once and exits.
+        Assistant { id: "kimi", label: "Kimi", command: "kimi", description: "Moonshot Kimi Code CLI", model_flag: "--model" },
+        // Not `--prompt`, which answers once and exits.
+        Assistant {
+            id: "antigravity", label: "Antigravity", command: "agy", description: "Antigravity CLI",
+            prompt_flag: .Some("--prompt-interactive"),
+        },
+        Assistant { id: "terminal", label: "Terminal", command: shell, description: "Plain terminal ($name)" },
+    ]
+}
+
+/// The known ones, then the user's own. A custom command for a known id is that assistant's command,
+/// not another assistant: see `command_of`.
+pub fn all(custom: Vec<(str, str)>) -> Vec<Assistant> needs { std.sys.Env } {
+    let out = builtin()
+    for c in custom {
+        if find(out, c.0) is .Some(_) { continue }
+        let label: str = c.0.clone()
+        if label.len() > 0 { label = "${std.text.ascii_upper_str(label[0..1].clone())}${label[1..label.len()]}" }
+        out.push(Assistant { id: c.0.clone(), label, command: c.1.clone(), description: "Custom (${c.1})" })
+    }
+    out
+}
+
+pub fn find(list: Vec<Assistant>, id: str) -> Option<Assistant> {
+    for a in list { if a.id == id { return .Some(a.clone()) } }
+    .None
+}
+
+/// The user's command for an assistant, else its own.
+pub fn command_of(a: Assistant, custom: Vec<(str, str)>) -> str {
+    for c in custom { if c.0 == a.id { return c.1.clone() } }
+    a.command.clone()
+}
+
+/// A model or an effort asked of an assistant that takes none.
+@derive(Eq, Show)
+pub struct Unsupported {
+    pub message: str,
+}
+
+/// The arguments that select a model and an effort, either of which may be empty. Names are passed
+/// on as they are: the assistant knows its own.
+pub fn model_args(a: Assistant, model: str, effort: str) -> Vec<str> fails { Unsupported } {
+    let out: Vec<str> = []
+    if model.len() > 0 {
+        if a.model_flag.len() == 0 { fail Unsupported { message: "assistant '${a.id}' does not support --model" } }
+        out.push(a.model_flag.clone())
+        out.push(model.clone())
+    }
+    if effort.len() > 0 {
+        if a.effort_args.len() < 2 { fail Unsupported { message: "assistant '${a.id}' does not support --effort" } }
+        out.push(a.effort_args[0].clone())
+        out.push("${a.effort_args[1]}$effort")
+    }
+    out
+}
+
+/// The user's command still runs the assistant's own program: flags may differ, a wrapper may not,
+/// as what is added would land on it.
+priv fn runs_itself(a: Assistant, custom: Vec<(str, str)>) -> bool {
+    let words = shell_split(command_of(a, custom))
+    let program = words.get_cloned(0) ?? ""
+    program.len() == 0 || (std.path.file_name(program) ?? program.clone()) == a.command
+}
+
+/// The arguments that start an assistant on a prompt; `None` when it has to be typed instead.
+pub fn prompt_args(a: Assistant, custom: Vec<(str, str)>, prompt: str) -> Option<Vec<str>> {
+    let .Some(flag) = a.prompt_flag else { return .None }
+    if prompt.len() == 0 || !runs_itself(a, custom) { return .None }
+    .Some(if flag.len() == 0 { [prompt.clone()] } else { [flag.clone(), prompt.clone()] })
+}
+
+priv fn is_session_flag(word: str) -> bool { word == "-r" || word == "--resume" || word == "--session-id" }
+
+/// The user's own command already says which conversation.
+priv fn picks_session(a: Assistant, custom: Vec<(str, str)>) -> bool {
+    for w in command_of(a, custom).split_whitespace() {
+        if is_session_flag(w) || w == "--continue" || w == "-c" { return true }
+    }
+    false
+}
+
+/// The arguments that tie a tab to a conversation: to resume it when the assistant has it, to name a
+/// new one otherwise.
+pub fn session_args(a: Assistant, custom: Vec<(str, str)>, session: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if session.len() == 0 || !a.sessions || !runs_itself(a, custom) || picks_session(a, custom) { return [] }
+    [if has_conversation(session) { "--resume" } else { "--session-id" }, session.clone()]
+}
+
+/// Claude keeps a conversation in `~/.claude/projects/<directory>/<id>.jsonl`.
+priv fn has_conversation(session: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let top = "${aimux.env.home()}/.claude/projects"
+    for e in std.sys.Fs.list(top) ?? [] {
+        if aimux.files.exists("$top/${e.name}/$session.jsonl") { return true }
+    }
+    false
+}
+
+/// Takes out the conversation an earlier start put in a saved command, which would now be refused as
+/// in use. One the user wrote stays.
+pub fn without_session(a: Assistant, custom: Vec<(str, str)>, args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let ours = !picks_session(a, custom)
+    let i: u64 = 0
+    while i < args.len() {
+        if ours && is_session_flag(args[i]) && is_uuid(args.get_cloned(i + 1) ?? "") {
+            i += 2
+            continue
+        }
+        out.push(args[i].clone())
+        i += 1
+    }
+    out
+}
+
+priv fn is_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36 {
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (s.byte(i) == '-') || !dash && !std.text.is_ascii_hexdigit(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// Splits a command into words the way a shell does, quotes and backslashes included. Nothing is
+/// expanded.
+pub fn shell_split(input: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let started = false
+    let single = false
+    let double = false
+    let chars: Vec<std.text.Char> = [c for c in input.chars()]
+    let i: u64 = 0
+    while i < chars.len() {
+        let c = chars[i]
+        i += 1
+        if !single && !double && (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            if started { out.push(word.clone()) }
+            word = ""
+            started = false
+            continue
+        }
+        started = true
+        if c == '\'' && !double {
+            single = !single
+        } else if c == '"' && !single {
+            double = !double
+        } else if c == '\\' && !single && i < chars.len() {
+            word.push_char(chars[i])
+            i += 1
+        } else {
+            word.push_char(c)
+        }
+    }
+    if started { out.push(word) }
+    out
+}
+
+/// One word for a shell, whatever is in it.
+pub fn shell_quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }

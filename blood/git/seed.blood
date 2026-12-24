@@ -1,0 +1,123 @@
+/// Giving a new worktree the files it needs that git does not carry, `.env` above all.
+namespace aimux.git
+
+/// Copies the files of `repo` that match `patterns` (`.env*`, `config/**/*.local`) into `target`.
+/// What is there already stays, and what cannot be read is left out: a workspace without its `.env`
+/// still opens.
+pub fn copy_files(repo: str, target: str, patterns: Vec<str>) needs { std.sys.Fs } {
+    for p in patterns {
+        for pattern in braces(p) {
+            let parts: Vec<str> = []
+            for s in pattern.split("/") { if s.len() > 0 && s != "." { parts.push(s.clone()) } }
+            if parts.len() > 0 && !parts.contains("..") { copy_matching(repo, target, "", parts, 0) }
+        }
+    }
+}
+
+priv fn copy_matching(repo: str, target: str, rel: str, parts: Vec<str>, at: u64) needs { std.sys.Fs } {
+    let last = at + 1 == parts.len()
+    let part = parts[at].clone()
+    if part == "**" {
+        // None, or one more directory down.
+        if !last { copy_matching(repo, target, rel, parts, at + 1) }
+        for e in std.sys.Fs.list(join(repo, rel)) ?? [] {
+            if e.kind is .Dir && e.name != ".git" { copy_matching(repo, target, join(rel, e.name), parts, at) }
+            if last && e.kind is .File { copy_one(repo, target, join(rel, e.name)) }
+        }
+        return
+    }
+    // A name with nothing to match is looked at directly, links included.
+    if !part.contains("*") && !part.contains("?") && !part.contains("[") {
+        let to = join(rel, part)
+        if last { copy_one(repo, target, to) } else if aimux.files.is_dir(join(repo, to)) { copy_matching(repo, target, to, parts, at + 1) }
+        return
+    }
+    for e in std.sys.Fs.list(join(repo, rel)) ?? [] {
+        if !glob_match(part, e.name) { continue }
+        if last && e.kind is .File { copy_one(repo, target, join(rel, e.name)) }
+        if !last && e.kind is .Dir { copy_matching(repo, target, join(rel, e.name), parts, at + 1) }
+    }
+}
+
+priv fn join(a: str, b: str) -> str {
+    if a.len() == 0 { b.clone() } else if b.len() == 0 { a.clone() } else { "$a/$b" }
+}
+
+priv fn copy_one(repo: str, target: str, rel: str) needs { std.sys.Fs } {
+    let from = "$repo/$rel"
+    let to = "$target/$rel"
+    if aimux.files.exists(to) || aimux.files.is_dir(from) || !aimux.files.exists(from) { return () }
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? target.clone()) ?? ()
+    // A link stays one, to the file the original leads to.
+    if (std.sys.Fs.read_link(from) ?? "") != "" {
+        std.sys.Fs.symlink(std.sys.Fs.resolve(from) ?? from, to) ?? ()
+    } else {
+        let _ = std.sys.Fs.copy_file(from, to) ?? 0
+    }
+}
+
+/// `a{b,c}` is `ab` and `ac`.
+pub fn braces(pattern: str) -> Vec<str> {
+    let open = pattern.find("{") ?? { return [pattern.clone()] }
+    let depth: u64 = 0
+    let cuts: Vec<u64> = [open]
+    let close: u64 = 0
+    for i in open..pattern.len() {
+        let c = pattern.byte(i)
+        if c == '{' { depth += 1 }
+        if c == '}' {
+            depth -= 1
+            if depth == 0 {
+                close = i
+                break
+            }
+        }
+        if c == ',' && depth == 1 { cuts.push(i) }
+    }
+    if close == 0 { return [pattern.clone()] }
+    cuts.push(close)
+    let out: Vec<str> = []
+    for k in 0..cuts.len() - 1 {
+        let one = "${pattern[0..open]}${pattern[cuts[k] + 1..cuts[k + 1]]}${pattern[close + 1..pattern.len()]}"
+        for e in braces(one) { out.push(e.clone()) }
+    }
+    out
+}
+
+/// Whether one name matches `*`, `?` and `[a-z]`.
+pub fn glob_match(pattern: str, name: str) -> bool {
+    let p: Vec<std.text.Char> = [c for c in pattern.chars()]
+    let n: Vec<std.text.Char> = [c for c in name.chars()]
+    match_from(p, 0, n, 0)
+}
+
+priv fn match_from(p: Vec<std.text.Char>, pi: u64, n: Vec<std.text.Char>, ni: u64) -> bool {
+    if pi == p.len() { return ni == n.len() }
+    if p[pi] == '*' {
+        for k in ni..n.len() + 1 { if match_from(p, pi + 1, n, k) { return true } }
+        return false
+    }
+    if ni == n.len() { return false }
+    if p[pi] == '[' {
+        let i = pi + 1
+        let not = i < p.len() && (p[i] == '!' || p[i] == '^')
+        if not { i += 1 }
+        let hit = false
+        let first = true
+        while i < p.len() && (first || p[i] != ']') {
+            first = false
+            if i + 2 < p.len() && p[i + 1] == '-' && p[i + 2] != ']' {
+                let lo: u32 = p[i]
+                let hi: u32 = p[i + 2]
+                let c: u32 = n[ni]
+                hit = hit || c >= lo && c <= hi
+                i += 3
+            } else {
+                hit = hit || p[i] == n[ni]
+                i += 1
+            }
+        }
+        return i < p.len() && hit != not && match_from(p, i + 1, n, ni + 1)
+    }
+    (p[pi] == '?' || p[pi] == n[ni]) && match_from(p, pi + 1, n, ni + 1)
+}
