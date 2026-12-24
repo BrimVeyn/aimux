@@ -28,7 +28,7 @@ test "every default action and key is one a user could write" {
 
 const FULL: str = """
 snippet_trigger_char = ";"
-plugins = ["./mine", { id = "acme.x", enabled = false, config = { n = 1 }, keymaps = { open = "<leader>x", shut = false } }]
+plugins = ["./mine", { id = "acme.x", keymaps = { open = "<leader>x" } }]
 
 [theme]
 initial_mode = "light"
@@ -53,6 +53,7 @@ vars.b = { sh = "git branch --show-current", timeout = 500 }
 leader = "<C-a>"
 [keymaps.navigation]
 "dd" = false
+"<leader>e" = "acme.x/open"
 "<leader>B" = "toggle-stats"
 "x" = { action = "resize-sidebar  -4", desc = "Thin", repeat = true }
 [keymaps.modal.git-commit]
@@ -65,8 +66,7 @@ test "a full file is read, and wins over what the settings screen stored" {
     let c = parse(FULL)
     assert c.issues.len() == 0
     assert c.text("snippets.triggerChar") == ";" && c.trigger_char() == ";"
-    assert c.plugins.len() == 2 && c.plugins[1].keymaps == [("open", Option.Some("<leader>x")), ("shut", .None)]
-    assert c.plugins[1].config.encode() == "{\"n\":1}"
+    assert c.names_plugins && action_of(c, "navigation", "<leader>e").starts_with("acme.x/open")
     assert c.theme_mode == .Some("light") && c.flag("theme.beta.experimentalSyntaxHighlight")
     assert c.commit_model("claude") == .Some("opus") && c.commit_model("other") == .Some("big")
     assert c.backends == [Backend { id: "claude", command: "claude", args: ["--continue"] }]
@@ -115,11 +115,4 @@ test "keys are lowered to the bytes programs expect" {
     assert aimux.chords.parse("<leader>dG<S-j><C-M-a><S-CR>é", .Some("C-w")) == ["C-w", "d", "G", "J", "C-M-a", "S-return", "é"]
     assert aimux.chords.to_bytes("<C-c><Up>é<CR>")?.to_str()? == "\x03\x1b[Aé\r"
     assert (try aimux.chords.to_bytes("<Home>")).is_err()
-}
-
-test "a pressed key is written the way it is read" {
-    for keys in ["<C-n>", "<leader>p", "<leader><C-w>", "gg", "?"] {
-        let chords = aimux.chords.parse(keys, .Some("ctrl+w"))
-        assert aimux.chords.parse(aimux.chords.write(chords, "ctrl+w"), .Some("ctrl+w")) == chords
-    }
 }

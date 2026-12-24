@@ -30,23 +30,22 @@ one profile and one user. Two profiles share nothing.
 
 Everything is under `blood/`:
 
-| Directory                           | What is in it                                                    |
-| ----------------------------------- | ---------------------------------------------------------------- |
-| `main.blood`                        | The entry: which process or command to be. The version.          |
-| `ui/`, `state/`, `input/`, `theme/` | The interface: drawing, what it knows, keys and mouse, colors    |
-| `git/`, `diff/`                     | Git and `gh`; patches, side-by-side rows, rendered Markdown      |
-| `settings/`, `usage/`               | The settings screen; quotas and usage history                    |
-| `daemon/`                           | The daemon                                                       |
-| `status/`                           | Tells from a screen what an assistant is doing                   |
-| `hooks/`                            | Claude Code's hooks, naming tabs and branches                    |
-| `plugins/`                          | Runs plugins' programs                                           |
-| `tm/`                               | The terminal manager                                             |
-| `ipc/`                              | The messages between UI and daemon, and starting a daemon        |
-| `cli/`                              | Every command, completion, `doctor`, `update`                    |
-| `config/`                           | `aimux.toml`, keys, and the actions there are                    |
-| `catalog/`                          | The files aimux writes: projects, preferences, snippets, plugins |
-| `core/`                             | Paths, processes, files, JSON                                    |
-| `release/`                          | Archives, `install.sh`, the toolchain, workflows                 |
+| Directory                           | What is in it                                                 |
+| ----------------------------------- | ------------------------------------------------------------- |
+| `main.blood`                        | The entry: which process or command to be. The version.       |
+| `ui/`, `state/`, `input/`, `theme/` | The interface: drawing, what it knows, keys and mouse, colors |
+| `git/`, `diff/`                     | Git and `gh`; patches, side-by-side rows, rendered Markdown   |
+| `settings/`, `usage/`               | The settings screen; quotas and usage history                 |
+| `daemon/`                           | The daemon                                                    |
+| `status/`                           | Tells from a screen what an assistant is doing                |
+| `hooks/`                            | Claude Code's hooks, naming tabs and branches                 |
+| `tm/`                               | The terminal manager                                          |
+| `ipc/`                              | The messages between UI and daemon, and starting a daemon     |
+| `cli/`                              | Every command, completion, `doctor`, `update`                 |
+| `config/`                           | `aimux.toml`, keys, and the actions there are                 |
+| `catalog/`                          | The files aimux writes: projects, preferences, snippets       |
+| `core/`                             | Paths, processes, files, JSON                                 |
+| `release/`                          | Archives, `install.sh`, the toolchain, workflows              |
 
 Tests are in `*_tests.blood` beside what they test.
 
@@ -78,7 +77,7 @@ and a terminal manager that is left behind then has to be restarted, which ends 
 ## Files
 
 - `aimux.toml` is yours. aimux reads it at start and never writes it.
-- `aimux.json`, `aimux-projects.json`, `aimux-snippets.json` and `plugins.json` are aimux's. They are
+- `aimux.json`, `aimux-projects.json` and `aimux-snippets.json` are aimux's. They are
   replaced whole, through a temporary file, so that a crash leaves the old or the new one.
 
 See [Config and state](../concepts/config-and-state.md).

@@ -10,7 +10,7 @@ pub fn Ui.widget_label(u: Ui, id: str) -> str {
         "projects" => "Projects",
         "git" => "Git",
         "setup" => "Setup",
-        _ => (u.panel(id).map { move it => it.title.clone() }) ?? id.clone(),
+        _ => id.clone(),
     }
 }
 
@@ -21,7 +21,7 @@ priv fn Ui.draw_widget(mut u: Ui, id: str, r: aimux.state.Rect) {
         "projects" => u.draw_projects(r),
         "setup" => u.draw_setup(r),
         "git" => u.draw_git(r),
-        _ => u.draw_panel(id, r),
+        _ => {},
     }
 }
 

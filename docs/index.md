@@ -27,7 +27,6 @@ New here? Start with [Getting started](getting-started.md). Coming from 1.x? Rea
 - [Claude integration](guide/claude-integration.md): the hooks aimux adds to Claude Code
 - [AI usage indicator](guide/ai-usage-indicator.md): your quotas in the status bar
 - [Usage history](guide/usage-history.md): tokens per day, model and branch
-- [Plugins](guide/plugins.md): installing, configuring, switching off
 
 ## Reference
 
@@ -38,4 +37,3 @@ New here? Start with [Getting started](getting-started.md). Coming from 1.x? Rea
 ## Developer notes
 
 - [Architecture](developer/architecture.md): the processes, and where the code is
-- [Writing a plugin](developer/plugins.md): the manifest, and what aimux gives your programs

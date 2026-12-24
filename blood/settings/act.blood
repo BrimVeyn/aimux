@@ -11,8 +11,6 @@ pub enum Act {
     Tell { id: str, value: str },
     /// Open a field holding `value`; what is typed goes to `typed`.
     Ask { id: str, label: str, value: str },
-    /// Open the field that takes a key.
-    AskKey { id: str, label: str, mode: str },
     /// An action row was activated.
     Run { id: str },
     /// What was typed is not possible.
@@ -44,12 +42,10 @@ pub fn press(r: Row, delta: i64) -> Act {
             put(r, number(within(r, now + delta.to_f64() * r.step.to_f64())))
         }
         .Text => if delta == 0 { ask(r) } else { .Nothing }
-        .Key => if delta == 0 { .AskKey { id: r.id.clone(), label: r.label.trim().clone(), mode: r.description.clone() } } else { .Nothing }
     }
 }
 
-/// A secret is replaced, not edited: its field opens empty.
-priv fn ask(r: Row) -> Act { .Ask { id: r.id.clone(), label: r.label.clone(), value: if r.secret { "" } else { r.value.clone() } } }
+priv fn ask(r: Row) -> Act { .Ask { id: r.id.clone(), label: r.label.clone(), value: r.value.clone() } }
 
 priv fn within(r: Row, n: f64) -> f64 { std.num.max(r.min.to_f64(), std.num.min(r.max.to_f64(), n)) }
 
@@ -68,14 +64,13 @@ pub fn typed(r: Row, text: str) -> Act {
             put(r, number(within(r, n)))
         }
         .Text => put(r, t)
-        .Key => put(r, text)
         _ => .Nothing
     }
 }
 
 /// Takes a row's own value away, back to what `aimux.toml` or aimux itself gives.
 pub fn reset(r: Row) -> Act {
-    if !r.touched || r.home == .App || r.home == .Plugin && r.setting.len() == 0 { return .Nothing }
+    if !r.touched || r.home == .App { return .Nothing }
     .Write { id: r.id.clone(), value: .None }
 }
 
@@ -88,32 +83,17 @@ priv fn value_of(r: Row, text: str) -> std.json.Value {
 }
 
 /// Carries out a `Write`: puts the value in force and on disk. The file is read again first, so what
-/// another process put in it is kept. After a plugin's row, discover the plugins again and have the
-/// daemon do so (`aimux.plugins.Runner.reload`).
+/// another process put in it is kept.
 pub fn apply(mut c: aimux.config.Config, r: Row, value: Option<str>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let v: Option<std.json.Value> = if value is .Some(text) { .Some(value_of(r, text)) } else { .None }
-    if r.home == .Stored {
-        let prefs = aimux.catalog.load_prefs()
-        let before = c.clone()
-        c.change(mut prefs, r.id, v)
-        try { prefs.save()? } catch { e => {
-            c = before
-            fail e
-        } }
-        return
-    }
-    if r.home != .Plugin { return }
-    if r.setting.len() == 0 {
-        if value is .Some(text) { aimux.plugins.set_enabled(r.plugin, text == "true")? }
-        return
-    }
-    if r.kind != .Key {
-        aimux.plugins.set_value(r.plugin, "config", r.setting, v)?
-        return
-    }
-    // An empty key takes the plugin's own away, which is not going back to it.
-    let key: Option<std.json.Value> = if value is .Some(text) { .Some(if text.len() == 0 { .Null } else { aimux.json.text(text) }) } else { .None }
-    aimux.plugins.set_value(r.plugin, "keymaps", r.setting, key)?
+    if r.home != .Stored { return }
+    let prefs = aimux.catalog.load_prefs()
+    let before = c.clone()
+    c.change(mut prefs, r.id, v)
+    try { prefs.save()? } catch { e => {
+        c = before
+        fail e
+    } }
 }
 
 /// A row a search found: its section, and its place among all the rows given to `search`.

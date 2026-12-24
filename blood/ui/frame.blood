@@ -56,6 +56,7 @@ pub fn Ui.draw(mut u: Ui) {
 /// The full-screen views.
 priv fn Ui.draw_view(mut u: Ui, r: aimux.state.Rect) {
     if u.app.focus is .Git { u.draw_git_view(r); return }
+    if u.app.focus is .Log { u.draw_log(r); return }
     if u.app.focus is .Settings { u.draw_settings(r); return }
     u.draw_stats(r)
 }

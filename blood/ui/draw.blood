@@ -61,6 +61,10 @@ pub enum Spot {
     SettingPage,
     SearchSettings,
     CloseSettings,
+    LogCommit { index: u64 },
+    /// The commits and the files, for the wheel.
+    LogList,
+    LogFiles,
     StatsPage { index: u64 },
     StatsBody,
     StatsDay { key: str },

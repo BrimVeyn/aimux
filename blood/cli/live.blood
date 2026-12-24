@@ -6,7 +6,7 @@ priv fn ask(verb: str, payload: str) -> std.json.Value needs { System } fails { 
     let answer = try {
         let d = connect()?
         if !d.has("uiControl") && !d.has("pluginRpc") {
-            fail broken("the running daemon predates plugin support (pre-v19)")
+            fail broken("the running daemon is too old to ask the interface (pre-v19)")
         }
         d.request(.AskUi { verb: verb.clone(), payload: payload.clone() })?
     } catch {

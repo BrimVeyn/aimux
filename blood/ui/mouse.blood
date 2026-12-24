@@ -79,6 +79,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .SettingRow { index } => u.press_setting(index),
         .SearchSettings => u.run("open-settings-search"),
         .CloseSettings => u.app.focus = .Navigation,
+        .LogCommit { index } => u.select_commit(index.to_i64()),
         .Stats => u.run("toggle-stats"),
         .StatsPage { index } => u.show_stats_page(index.to_i64()),
         .StatsDay { key } => u.stats.day = key.clone(),
@@ -101,7 +102,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .PageFold { run } => u.open_page_fold(run),
         .Restart { tab, choice } => u.answer_restart(tab, choice),
         .Pane { tab } => u.press_pane(m, tab),
-        .Blocked | .SettingPage | .StatsBody | .Diff | .GitFiles | .AutoCommit | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } => {}
+        .Blocked | .SettingPage | .StatsBody | .LogList | .LogFiles | .Diff | .GitFiles | .AutoCommit | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } => {}
     }
 }
 
@@ -321,6 +322,7 @@ priv fn Ui.hover(mut u: Ui, x: i64, y: i64) {
     let .Some(hit) = u.canvas.under(x, y) else { return }
     match hit.spot {
         .MenuItem { index } => u.select_menu(index),
+        .LogCommit { index } => u.select_commit(index.to_i64()),
         .StatsDay { key } => u.stats.day = key.clone(),
         .StatsColor { name } => u.stats.color = name.clone(),
         .Option { index } | .EditOption { index } | .DropOption { index } => {
@@ -345,6 +347,8 @@ priv fn Ui.wheel(mut u: Ui, m: aimux.input.Mouse) {
         .GitRow { .. } | .GitFold { .. } | .GitFiles | .Link { .. } | .Body => u.wheel_git(by),
         .Diff | .DiffFold { .. } | .PageFold { .. } => u.scroll_diff(by),
         .Entry { .. } | .CloseEntry { .. } | .NewTab => u.entry_scroll.top += by,
+        .LogCommit { .. } | .LogList => u.log.list.top += by,
+        .LogFiles => u.log.side.top += by,
         .StatsBody | .StatsDay { .. } | .StatsColor { .. } => u.stats.scroll.top += by,
         .SettingRow { .. } | .SettingPage | .SearchSettings => u.settings.scroll.top += by,
         .Pane { tab } => {

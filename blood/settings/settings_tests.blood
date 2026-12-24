@@ -1,4 +1,4 @@
-/// The settings screen beyond what `tools/compare-settings.ts` compares: plugins, refusals and what
+/// The settings screen beyond what `tools/compare-settings.ts` compares: refusals and what
 /// holds until the program ends.
 namespace aimux.settings
 
@@ -30,30 +30,6 @@ test "what cannot be typed is refused, and what holds already is not written" {
     assert typed(r, "many") == .Refuse { message: "Depth takes a number" }
     assert typed(r, " 3 ") == .Nothing
     assert typed(r, "99") == .Tell { id: "n", value: "5" }
-    let s = Row { id: "s", label: "Token", kind: .Text, value: SECRET, secret: true }
-    assert press(s, 0) == .Ask { id: "s", label: "Token", value: "" }
-}
-
-test "a plugin's rows unfold, write to the registry and hide secrets" {
-    provide { std.sys.MemFs, aimux.env.With([("HOME", "/h"), ("SHELL", "/bin/sh")]), std.sys.Env.Empty } {
-        std.sys.Fs.make_dir_all("/p")?
-        std.sys.Fs.make_dir_all(HOME)?
-        aimux.files.write("/p/aimux-plugin.json", "{\"id\":\"a.b\",\"version\":\"1\",\"apiVersion\":1,\"hooks\":[{\"event\":\"tab:*\",\"command\":[\"x\"]}],\"config\":{\"every\":{\"type\":\"number\",\"default\":5},\"token\":{\"type\":\"string\",\"secret\":true}}}")?
-        aimux.plugins.register(aimux.plugins.Entry { id: "a.b", path: "/p", source: "link" })?
-        let c = aimux.config.load()
-        let live = Live { plugins: aimux.plugins.discover(c.plugins).plugins }
-        assert index_of(sections(c, live, false), "plugin.a.b.every") is .None
-        let all = sections(c, live, true)
-        assert row(all, "plugin.a.b.every").value == "5"
-        apply(mut c, row(all, "plugin.a.b.every"), .Some("9"))?
-        apply(mut c, row(all, "plugin.a.b.token"), .Some("hunter2"))?
-        apply(mut c, row(all, "plugins.a.b.enabled"), .Some("false"))?
-        live.plugins = aimux.plugins.discover(c.plugins).plugins
-        let all = sections(c, live, true)
-        assert row(all, "plugin.a.b.every").value == "9" && row(all, "plugin.a.b.every").touched
-        assert row(all, "plugin.a.b.token").value == SECRET
-        assert row(all, "plugins.a.b.enabled").value == "false"
-        apply(mut c, row(all, "plugin.a.b.every"), .None)?
-        assert row(sections(c, Live { plugins: aimux.plugins.discover(c.plugins).plugins }, true), "plugin.a.b.every").value == "5"
-    }
+    let s = Row { id: "s", label: "Name", kind: .Text, value: "x" }
+    assert press(s, 0) == .Ask { id: "s", label: "Name", value: "x" }
 }

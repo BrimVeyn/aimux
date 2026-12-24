@@ -53,7 +53,6 @@ pub fn Ui.draw_modal(mut u: Ui) {
         .GitCommit => (wide, u.commit_lines(wide)),
         .SettingSearch => (wide, u.setting_search_lines(wide)),
         .SettingText => (MEDIUM, u.name_lines(u.app.modal.reason)),
-        .SettingKey => (MEDIUM, u.setting_key_lines()),
         .Quotas => (QUOTAS_WIDTH, u.quotas_modal()),
         .NewTab => (MEDIUM, u.new_tab_lines()),
         .SplitPicker => (MEDIUM, u.new_tab_lines()),

@@ -41,6 +41,11 @@ pub fn doctor() -> u8 needs { System } {
         all.push(Check { name: "old-config", ok: false, details: "$old is not read any more: move what it says to $path" })
     }
 
+    let left: Vec<str> = []
+    if aimux.files.exists(aimux.catalog.registry_path()) { left.push(aimux.catalog.registry_path()) }
+    if config.names_plugins { left.push("`plugins` in $path") }
+    if left.len() > 0 { all.push(Check { name: "plugins", ok: true, details: "$NO_PLUGINS: ${std.text.join(left, " and ")} is not read, and left as it is" }) }
+
     let (installed, where) = completion_status()
     all.push(Check { name: "completion", ok: installed, details: where })
     for s in SKILLS {
@@ -144,7 +149,7 @@ priv fn latest() -> Option<Build> needs { System } {
 /// The version `update` would bring, when it is a later one and made for this machine.
 pub fn newer_release() -> Option<str> needs { System } {
     let b = latest()?
-    if b.url is .Some(_) && aimux.plugins.compare_versions(b.version, aimux.VERSION) > 0 { .Some(b.version.clone()) } else { .None }
+    if b.url is .Some(_) && compare_versions(b.version, aimux.VERSION) > 0 { .Some(b.version.clone()) } else { .None }
 }
 
 /// Fetches a build, checks it, and puts its binary in the place of this one, and its skills and
@@ -193,7 +198,7 @@ pub fn update() -> u8 needs { System } {
         return 1
     }
     let now = aimux.VERSION.clone()
-    if aimux.plugins.compare_versions(b.version, now) <= 0 {
+    if compare_versions(b.version, now) <= 0 {
         say("Already up to date ($now).")
         return OK
     }
@@ -223,4 +228,28 @@ pub fn update() -> u8 needs { System } {
         say("current PTY projects to upgrade it.")
     }
     OK
+}
+
+/// Compares versions number by number, leaving out what follows a dash.
+priv fn compare_versions(a: str, b: str) -> i64 {
+    let left = numbers_of(a)
+    let right = numbers_of(b)
+    for i in 0..std.num.max(left.len(), right.len()) {
+        let l = left.get_cloned(i) ?? 0
+        let r = right.get_cloned(i) ?? 0
+        if l < 0 || r < 0 { return 0 }
+        if l != r { return if l < r { -1 } else { 1 } }
+    }
+    0
+}
+
+/// `-1` stands for a part that is not a number.
+priv fn numbers_of(version: str) -> Vec<i64> {
+    let s = version.trim()
+    if s.starts_with("v") { s = s[1..s.len()].clone() }
+    let end = s.find("-") ?? s.len()
+    let whole: str = s[0..end].clone()
+    let out: Vec<i64> = []
+    for p in whole.split(".") { out.push(std.num.parse_i64(p) ?? -1) }
+    out
 }

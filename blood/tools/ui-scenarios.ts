@@ -299,6 +299,76 @@ export const scenarios: Record<
       ['all unstaged', 'D'],
     ],
   },
+  gitlog: {
+    prepare: (s) => {
+      s.write('aimux-projects.json', catalog)
+      s.gitlog()
+      s.history(200)
+    },
+    steps: [
+      start,
+      ['opened', '\x17o', '1/200'],
+      ['read', async () => Bun.sleep(1500)],
+      ['files down', '\x04'],
+      ['files further', '\x04'],
+      ['files up', '\x15'],
+      ['next', 'j'],
+      ['third', 'j'],
+      ['fourth', 'j'],
+      ['picture', 'j'],
+      ['rename', 'j'],
+      ['merge', 'j'],
+      ['far down', 'j'.repeat(60)],
+      ['up again', 'k'.repeat(64)],
+      ['read again', 'r'],
+      ['closed', 'q'],
+      ['opened again', '\x17o', '/200'],
+      ['in git mode', '\r'],
+      ['left', ESC],
+      ...terminalTab,
+      ['while typing', '\x17o', '/200'],
+      ['clicked', click(20, 9)],
+      ['hovered', '\x1b[<35;20;8M'],
+      ['wheel', '\x1b[<65;20;8M'],
+      ['closed by escape', ESC],
+    ],
+  },
+  gitlogs: {
+    alone: true,
+    files: {
+      'aimux.toml':
+        '[git_pane]\nlog_count = 150\nlog_merges = false\nlog_lines = 12\n[keymaps.git-log]\n"n" = "select-git-log-commit 2"\n"r" = false\n"R" = "reload-git-log"\n',
+    },
+    prepare: (s) => {
+      s.write('aimux-projects.json', catalog)
+      s.history(160)
+    },
+    steps: [
+      start,
+      ['opened', '\x17o', '1/150'],
+      ['cut', async () => Bun.sleep(400), 'list truncated'],
+      ['no merges', 'nnn'],
+      ['before the merge', 'jj\r', 'HEAD~9'],
+      ['back to navigation', ESC],
+      ['back to it', '\x17o', '/150'],
+      ['help', '?', 'Git log'],
+      ['help closed', ESC],
+      ['small', async (s) => s.resize(70, 18)],
+      ['wide', async (s) => s.resize(150, 30)],
+      ['size again', async (s) => s.resize(110, 32)],
+      ['detached', async (s) => s.git('checkout', '-q', '--detach', 'HEAD~3')],
+      ['read detached', 'R', 'HEAD'],
+      ['no commits', async (s) => s.git('checkout', '-q', '--orphan', 'fresh')],
+      ['read nothing', 'R', 'no commits'],
+      ['inspect nothing', '\r'],
+      ['broken', async (s) => s.breakGit('fatal: object file is empty')],
+      ['read broken', 'R', 'object file is empty'],
+      ['mended', async (s) => s.breakGit()],
+      ['no repository', async (s) => s.unrepo()],
+      ['read no repository', 'R', 'not a git repository'],
+      ['closed', 'q'],
+    ],
+  },
   gitmode: {
     prepare: (s) => s.fill(),
     steps: [
@@ -515,42 +585,6 @@ export const scenarios: Record<
       ['svg', '\x0e'],
       ['drawn', async () => Bun.sleep(1500)],
       ['left', ESC],
-    ],
-  },
-  plugins: {
-    alone: true,
-    prepare: (s) => {
-      s.write('aimux-projects.json', catalog)
-      s.plugins()
-    },
-    steps: [
-      start,
-      ['readouts', async () => Bun.sleep(800), 'turns today'],
-      ['note', '\x17y'],
-      ['gone wrong', '\x17Y', 'it went wrong'],
-      ['pane', '\x17o', 'log of test.kit'],
-      ['pane ended', 'x\r'],
-      ['settings', '\x1a\x17,', 'Search settings'],
-      ['search', '/loud'],
-      ['drawer', '\r'],
-      ['loud', ' '],
-      ['token', 'j\r'],
-      ['secret typed', 'hunter2'],
-      ['secret kept', '\r'],
-      ['key', 'j\r', 'Press a key'],
-      ['taken', '\x0e', 'Already bound'],
-      ['free', '\x7f\x17z'],
-      ['bound', '\r'],
-      ['closed', ESC],
-      ['new key', '\x17z'],
-      ['pane again', '\x17o', 'loud'],
-      [
-        'edited by hand',
-        async (s) => {
-          s.write('aimux.toml', '[[plugins]]\nid = "aimux-examples.turns"\nenabled = false\n')
-          await Bun.sleep(5500)
-        },
-      ],
     ],
   },
   programs: {

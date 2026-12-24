@@ -6,10 +6,6 @@ pub struct Settings {
     /// The selected row, counted through all sections.
     pub at: u64 = 0,
     pub all: Vec<aimux.settings.Section> = [],
-    /// Every row, those of folded plugins too: what the search looks through.
-    pub every: Vec<aimux.settings.Section> = [],
-    /// The plugins whose rows show.
-    pub open: Vec<str> = [],
     pub scroll: Scroll = Scroll {},
 }
 
@@ -35,16 +31,15 @@ pub fn Ui.read_settings(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
         version: u.version.clone(), theme: u.themes.id.clone(), is_dark: !u.themes.light, is_transparent: u.themes.transparent,
         tab_bar: u.app.tab_bar, left_bar: u.app.bars.left.visible, left_width: u.app.bars.left.width, right_bar: u.app.bars.right.visible,
         right_width: u.app.bars.right.width, list: u.git.mode.list, join_folders: u.git.mode.join, snippets: u.app.snippets.len(),
-        commands: u.app.custom_commands.clone(), projects: move projects, plugins: u.plugins.clone(), open_plugins: u.settings.open.clone(),
+        commands: u.app.custom_commands.clone(), projects: move projects,
     }
-    u.settings.every = aimux.settings.sections(u.config, live, true)
-    u.settings.all = aimux.settings.sections(u.config, live, false)
+    u.settings.all = aimux.settings.sections(u.config, live)
     let n = aimux.settings.count(u.settings.all)
     if u.settings.at >= n { u.settings.at = if n == 0 { 0 } else { n - 1 } }
 }
 
 priv fn Ui.setting(u: Ui, id: str) -> Option<aimux.settings.Row> {
-    aimux.settings.index_of(u.settings.every, id).and_then { move i => aimux.settings.row_at(u.settings.every, i) }
+    aimux.settings.index_of(u.settings.all, id).and_then { move i => aimux.settings.row_at(u.settings.all, i) }
 }
 
 // Doing ---------------------------------------------------------------------------------------------
@@ -92,15 +87,10 @@ priv fn Ui.type_setting(mut u: Ui, r: aimux.settings.Row, text: str) needs { Loc
 }
 
 fn Ui.confirm_setting_search(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
-    let hits = aimux.settings.search(u.settings.every, u.app.modal.text())
+    let hits = aimux.settings.search(u.settings.all, u.app.modal.text())
     let hit = hits.get_cloned(u.app.modal.selected)
     u.app.close_modal()
     let .Some(h) = hit else { return }
-    let .Some(r) = u.setting(h.id) else { return }
-    if r.plugin != "" && !u.settings.open.contains(r.plugin) {
-        u.settings.open.push(r.plugin.clone())
-        u.read_settings()
-    }
     if aimux.settings.index_of(u.settings.all, h.id) is .Some(at) { u.settings.at = at }
 }
 
@@ -111,9 +101,6 @@ fn Ui.do_setting(mut u: Ui, r: aimux.settings.Row, act: aimux.settings.Act) need
         .Ask { id, label, value } => u.app.open_modal(aimux.state.Modal {
             kind: .SettingText, fields: [aimux.state.field(value)], about: .Some(id.clone()), reason: label.trim().clone(),
         }),
-        .AskKey { id, label, mode } => u.app.open_modal(aimux.state.Modal {
-            kind: .SettingKey, about: .Some(id.clone()), reason: label.clone(), scope: .Some(mode.clone()),
-        }),
         .Run { id } => u.run_setting(id),
         .Tell { id, value } => u.tell_setting(id, value),
         .Write { value, .. } => {
@@ -123,10 +110,6 @@ fn Ui.do_setting(mut u: Ui, r: aimux.settings.Row, act: aimux.settings.Act) need
             // It went to disk on its own; the preferences held here must not undo it with their next save.
             let kept = aimux.json.get(aimux.catalog.load_prefs().raw, "settings")
             aimux.json.set(mut u.prefs.raw, "settings", kept)
-            if r.plugin != "" {
-                u.read_plugins()
-                u.send(.ReloadPlugins)
-            }
         }
     }
     u.read_settings()
@@ -142,11 +125,6 @@ priv fn Ui.run_setting(mut u: Ui, id: str) needs { Local } {
         },
         _ => if id.starts_with("setup.script.") {
             u.edit_setup(id["setup.script.".len()..id.len()])
-        } else if id.starts_with("plugins.") {
-            let plugin = id["plugins.".len()..id.len()].clone()
-            let was = u.settings.open.contains(plugin)
-            u.settings.open.retain({ x => x != plugin })
-            if !was { u.settings.open.push(plugin) }
         },
     }
 }
@@ -193,52 +171,6 @@ priv fn Ui.tell_setting(mut u: Ui, id: str, value: str) needs { Local } {
     }
 }
 
-/// A key pressed while the field that takes one is open. Any key can be bound, so no keymap has a say.
-pub fn Ui.capture_key(mut u: Ui, chord: str) needs { Local } {
-    match chord {
-        "escape" => u.app.close_modal(),
-        "return" => {
-            if u.app.modal.files.len() == 0 || u.app.modal.problem is .Some(_) { return }
-            let keys = aimux.chords.write(u.app.modal.files, u.config.keymaps.leader_chord())
-            u.bind_setting(keys)
-        }
-        "backspace" => {
-            let n = u.app.modal.files.len()
-            if n == 0 { u.bind_setting(""); return }
-            u.app.modal.files.truncate(n - 1)
-            u.app.modal.problem = .None
-        }
-        _ => {
-            u.app.modal.files.push(chord.clone())
-            u.app.modal.problem = u.bound_to(u.app.modal.files)
-        }
-    }
-}
-
-priv fn Ui.bind_setting(mut u: Ui, keys: str) needs { Local } {
-    let about = u.app.modal.about.clone() ?? ""
-    u.app.close_modal()
-    if u.setting(about) is .Some(r) { u.type_setting(r, keys) }
-}
-
-/// What already answers to `chords` in the mode of the row being bound, if that is not the row itself.
-priv fn Ui.bound_to(u: Ui, chords: Vec<str>) -> Option<str> {
-    let row = u.setting(u.app.modal.about.clone() ?? "")
-    let own = ""
-    if row is .Some(r) {
-        for p in u.plugins {
-            if p.id != r.plugin { continue }
-            for k in p.keys { if k.spec.id == r.setting { own = plugin_action(p.id, k.spec.action) } }
-        }
-    }
-    let .Some(m) = u.config.keymaps.mode(u.app.modal.scope.clone() ?? "") else { return .None }
-    for b in m.bindings {
-        if b.action == own || u.config.keymaps.chords(b) != chords { continue }
-        return .Some(if b.description != "" { b.description.clone() } else if b.group != "" { b.group.clone() } else { "existing binding" })
-    }
-    .None
-}
-
 // Drawing -------------------------------------------------------------------------------------------
 
 fn setting_text(r: aimux.settings.Row) -> str {
@@ -246,7 +178,6 @@ fn setting_text(r: aimux.settings.Row) -> str {
         .Toggle => if r.value == "true" { "● on" } else { "○ off" },
         .Select => "‹ ${r.value} ›",
         .Text => if r.value != "" { r.value.clone() } else if r.placeholder != "" { r.placeholder.clone() } else { "not set" },
-        .Key => if r.value == "" { "unbound" } else { r.value.clone() },
         .Number | .Action | .Info => r.value.clone(),
     }
 }
@@ -366,10 +297,9 @@ priv fn Ui.draw_setting_note(mut u: Ui, row: aimux.settings.Row, r: aimux.state.
             let o = row.options[i].clone()
             last.bits.push(if o == row.value { bit("[$o]", p.text) } else { bit(o, p.muted) })
         },
-        // Without bounds of its own a plugin's number has nothing to say here.
-        .Number => if row.plugin == "" { last.bits.push(bit("${row.min} – ${row.max}", p.muted)) },
+        .Number => last.bits.push(bit("${row.min} – ${row.max}", p.muted)),
         .Toggle => last.bits.push(bit("on · off", p.muted)),
-        .Text | .Key | .Action | .Info => last.bits.push(bit(row.value, p.muted)),
+        .Text | .Action | .Info => last.bits.push(bit(row.value, p.muted)),
     }
     let aside: Vec<str> = []
     if row.from_config { aside.push("set in aimux.toml — comes back on restart") } else if row.restart { aside.push("applies on restart") }
@@ -390,12 +320,12 @@ priv fn Ui.draw_setting_note(mut u: Ui, row: aimux.settings.Row, r: aimux.state.
 fn Ui.setting_search_lines(mut u: Ui, width: i64) -> Vec<Line> {
     let p = u.palette()
     let list = List {}
-    let hits = aimux.settings.search(u.settings.every, u.app.modal.text())
+    let hits = aimux.settings.search(u.settings.all, u.app.modal.text())
     u.app.modal.count = hits.len()
     let group = ""
     let note = ""
     for i in 0..hits.len() {
-        let s = u.settings.every[hits[i].section].clone()
+        let s = u.settings.all[hits[i].section].clone()
         if s.label != group {
             if i > 0 { list.lines.push(blank()) }
             list.lines.push(line(" ${s.label}", p.muted))
@@ -418,18 +348,5 @@ fn Ui.setting_search_lines(mut u: Ui, width: i64) -> Vec<Line> {
         out.push(l)
     }
     out.push(Line { fill })
-    out
-}
-
-fn Ui.setting_key_lines(u: Ui) -> Vec<Line> {
-    let p = u.palette()
-    let m = u.app.modal
-    let keys = aimux.input.show_keys(m.files, u.config.keymaps.leader_chord())
-    let out: Vec<Line> = [
-        line(m.reason, p.text), blank(),
-        if m.files.len() == 0 { line("Press a key combination…", p.muted) } else { line(keys, p.text) },
-        line("Esc cancels · Enter confirms · Backspace removes", p.muted),
-    ]
-    if m.problem is .Some(what) { out.push(line("Already bound to $what", p.warning)) }
     out
 }

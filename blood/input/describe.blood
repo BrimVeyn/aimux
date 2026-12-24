@@ -56,10 +56,11 @@ pub struct Described {
 }
 
 /// The heading the help gives each mode.
-const LABELS: [(str, str); 21] = [
+const LABELS: [(str, str); 22] = [
     ("navigation", "Navigation"),
     ("terminal-input", "Terminal input"),
     ("git-mode", "Git mode"),
+    ("git-log", "Git log"),
     ("settings", "Settings"),
     ("stats", "Stats"),
     ("modal.git-commit", "Git commit"),

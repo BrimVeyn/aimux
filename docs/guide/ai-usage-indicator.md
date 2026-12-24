@@ -9,14 +9,10 @@ description: Bottom-bar indicator showing live Claude Code and Codex session usa
 Codex) as a widget in the bottom status bar, clickable for the detail per
 provider.
 
-It is a plugin aimux ships (`aimux.ai-usage`), and it ships **off**: until you
-switch it on, nothing is spawned, no keychain is read, no network call happens
-and nothing is rendered.
-
-Being loaded is the whole switch. There is no separate settings row for it —
-there was one for a release, beside the plugin's own, and a feature with two
-switches is a feature you can turn on and watch do nothing. See
-[Plugins](plugins.md).
+It ships **off**: until you switch it on, nothing is spawned, no keychain is read,
+no network call happens and nothing is rendered. **AI usage**, under Status bar in the
+[settings](settings.md), is the switch, and so is `status_bar.ai_usage.enabled` in
+`aimux.toml`.
 
 ## What It Shows
 

@@ -31,7 +31,6 @@ pub fn Request.kind(r: Request) -> str {
         .AddWorkspace { .. } => "addWorkspaceRecord",
         .RemoveWorkspace { .. } => "removeWorkspaceRecord",
         .FollowEvents | .AskUi { .. } | .UiReply { .. } => "pluginRequest",
-        .ReloadPlugins => "reloadPlugins",
     }
 }
 
@@ -125,7 +124,6 @@ pub fn Request.to_json(r: Request, id: str) -> str {
             }
             p.raw("payload", body.finish())
         }
-        .ReloadPlugins => {}
     }
     envelope(id, r.kind(), p.finish())
 }
@@ -265,7 +263,6 @@ priv fn read_request(body: Body) -> Request fails { Bad } {
             if verb == CONTROL_REPLY && f.get("payload") is .Some(v) { return read_ui_reply(v)? }
             fail Bad { message: "this daemon runs no plugins: $plugin $verb" }
         }
-        "reloadPlugins" => .ReloadPlugins
         _ => fail Bad { message: "Unknown IPC request type: ${body.kind}" }
     }
 }
@@ -487,24 +484,9 @@ pub fn Event.to_json(e: Event) -> str {
             p.text("pluginId", CONTROL_ID)
             p.text("verb", verb)
         }
-        .Readouts { all } => {
-            kind = "pluginReadouts"
-            p.raw("readouts", json_list([readout_json(r) for r in all]))
-        }
         .Other { kind: other } => kind = other.clone()
     }
     envelope("", kind, p.finish())
-}
-
-priv fn readout_json(r: Readout) -> str {
-    let o = Obj.new()
-    o.opt_text("error", r.error)
-    o.text("id", r.id)
-    o.text("place", r.place)
-    o.text("pluginId", r.plugin)
-    o.text("text", r.text)
-    o.text("title", r.title)
-    o.finish()
 }
 
 /// Reads one frame from a daemon.
@@ -728,17 +710,6 @@ priv fn read_event(f: Fields) -> Event fails { Bad } {
             let payload = if body.get("payload") is .Some(inner) { raw_value(inner) } else { "null" }
             if is_ui_verb(verb) { return .UiAsked { call: body.text("__call")?, verb, payload } }
             .Daemon { at: body.text("at")?, name: body.text("event")?, payload }
-        }
-        "pluginReadouts" => {
-            let all: Vec<Readout> = []
-            let list = f.list("readouts")?
-            while next_object(mut list, "pluginReadouts.readouts")? is .Some(r) {
-                all.push(Readout {
-                    plugin: r.text("pluginId")?, id: r.text("id")?, place: r.text("place")?, title: r.text("title")?,
-                    text: r.text("text")?, error: r.opt_text("error")?,
-                })
-            }
-            .Readouts { all }
         }
         _ => .Other { kind: f.kind.to_owned() }
     }

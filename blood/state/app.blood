@@ -4,9 +4,9 @@ namespace aimux.state
 
 /// What the keyboard drives when no modal is open. The last three are full-screen views.
 @derive(Copy, Eq, Show)
-pub enum Focus { Navigation, Insert, Git, Settings, Stats }
+pub enum Focus { Navigation, Insert, Git, Log, Settings, Stats }
 
-pub fn Focus.is_view(f: Focus) -> bool { f is .Git | .Settings | .Stats }
+pub fn Focus.is_view(f: Focus) -> bool { f is .Git | .Log | .Settings | .Stats }
 
 /// The two answers a dead tab offers.
 @derive(Copy, Eq, Show)

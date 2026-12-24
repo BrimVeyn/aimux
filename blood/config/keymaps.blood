@@ -2,7 +2,7 @@
 namespace aimux.keymaps
 
 /// An action is its name and its arguments, separated by spaces: `resize-sidebar -2`. A name with a
-/// dot is a plugin's.
+/// dot is one a plugin of 1.x had.
 @derive(Eq, Show)
 pub struct Binding {
     /// As written, for showing; `chords` is the canonical form to match on.
@@ -92,7 +92,8 @@ pub fn overlay(mut k: Keymaps, table: toml.Value) -> Vec<(str, str)> {
 }
 
 priv fn known_mode(id: str) -> bool {
-    if id.starts_with("plugin.") || id == "modal.setting-keybind" { return true }
+    // Modes only plugins used: keys left over from 1.x are no mistake.
+    if id.starts_with("plugin.") || id == "modal.plugin-input" || id == "modal.setting-keybind" { return true }
     for d in DEFAULTS { if d.0 == id { return true } }
     false
 }
@@ -178,7 +179,7 @@ priv fn read_binding(keys: str, v: toml.Value) -> Result<Option<Binding>, str> {
         }
         _ => return .Err("must be an action name, a table with `action`, or false")
     }
-    if action_problem(b.action) is .Some(why) { return .Err(why) }
+    if !is_of_plugin(b.action) && action_problem(b.action) is .Some(why) { return .Err(why) }
     if b.description.len() == 0 { b.description = usual_description(b.action) }
     .Ok(.Some(b))
 }
@@ -191,13 +192,18 @@ priv fn usual_description(action: str) -> str {
     ""
 }
 
+/// `<plugin>/<id>`, left over from 1.x: bound, it is no mistake, but does nothing.
+pub fn is_of_plugin(action: str) -> bool {
+    let name = action.split_whitespace().get_cloned(0) ?? ""
+    name.contains(".") || name.contains("/")
+}
+
 /// Why a text is not an action, if it is not.
 pub fn action_problem(action: str) -> Option<str> {
     let words = action.split_whitespace()
     let name = words.get_cloned(0) ?? ""
     if name.len() == 0 { return .Some("names no action") }
-    // One of a plugin, `<plugin>/<id>`; the plugin may come later.
-    if name.contains(".") || name.contains("/") { return .None }
+    if is_of_plugin(name) { return .Some("names an action of a plugin, and aimux 2.0 has none") }
     for a in ACTIONS { if a.0 == name { return argument_problem(name, a.1, words) } }
     let best: str = ""
     let score: u64 = 5

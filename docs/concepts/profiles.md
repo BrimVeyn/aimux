@@ -10,7 +10,7 @@ Profiles isolate `aimux` environments on the same machine.
 Each profile has its own:
 
 - `aimux.toml`
-- preferences and plugins
+- preferences
 - project catalog
 - snippet catalog
 - daemon socket

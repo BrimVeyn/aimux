@@ -516,7 +516,7 @@ aimux workspace remove <id|path> [--force] [--project W]
 
 ### `aimux skill`
 
-Where the skills aimux ships actually live. An agent asked to author a plugin
+Where the skills aimux ships actually live. An agent asked to follow one
 needs the directory before it can read anything in it, and the path depends on
 how aimux was installed.
 
@@ -528,75 +528,6 @@ aimux skill path <id>
 -> { id, path, summary }
 ```
 
-### `aimux plugin`
-
-Manages [plugins](../guide/plugins.md). None of these needs a running aimux.
-
-```
-aimux plugin list
--> { plugins: [{ id, name, version, source, root, enabled, enabledFrom,
-                 hasConfigSchema, config }], issues: [string] }
-
-aimux plugin link <path> [--no-build]
--> { id, version, root, linked, build }
-
-aimux plugin unlink <id>
--> { id, root, unlinked }
-
-aimux plugin install <owner/repo[/subdir]> [--yes] [--dry-run]
-aimux plugin update [id] [--yes] [--force]
-aimux plugin uninstall <id> [--purge]
-
-aimux plugin enable <id>
-aimux plugin disable <id>
--> { id, enabled, source, storedIn, shadowedBy }
-
-aimux plugin show <id> [--lines N] [--level debug|info|warn|error]
--> { id, name, version, apiVersion, source, root, enabled, enabledFrom,
-     issues, config, extraKeys, paths, log }
-
-aimux plugin log <id> [--lines N] [--level debug|info|warn|error]
--> { id, path, entries }
-
-aimux plugin config <id>
--> { id, name, version, source, enabled, enabledFrom,
-     fields: [{ key, type, label, description?, required, secret,
-                default?, value?, isSet, origin }],
-     extraKeys }
-
-aimux plugin set <id> <key> <value> [--value-stdin]
--> { id, key, value, written, shadowedBy }
-
-aimux plugin unset <id> <key>
-
-aimux plugin keymaps <id>
--> { id, keymaps: [{ id, mode, action, key, default, origin, description? }] }
-
-aimux plugin bind <id> <binding-id> '<notation>'
-aimux plugin bind <id> <binding-id> --reset
-aimux plugin unbind <id> <binding-id>
--> { id, key, value, written, shadowedBy }
-
-aimux plugin commands
--> { commands: [{ pluginId, id, title, command, contexts? }] }
-
-aimux plugin exec <plugin-id> <command-id> [args...]
--> { pluginId, commandId, exitCode, stdout, stderr, timedOut }
-```
-
-`enabledFrom` is `default`, `registry` or `config`: a `disable` that `aimux.toml`
-overrules is not one. When `aimux.toml` wins over what you wrote, `shadowedBy` names
-it, the write still happens, and the exit code stays `0`.
-
-`set` converts the value to the type the manifest gives, and refuses a key the
-manifest does not have.
-
-`install` prints the manifest and the build steps on stderr, and refuses without
-`--yes` when there is nobody to ask. `--dry-run` prints them and stops. `unlink` and
-`uninstall` each refuse the other's plugins.
-
-Values marked `secret` are printed as `<secret>`.
-
 ### `aimux events`
 
 ```
@@ -605,8 +536,7 @@ aimux events follow [--filter NAME|PREFIX*] [--count N] [--timeout MS]
           { type: "event", event, at, payload, ts } …
 ```
 
-The daemon's events, those a plugin's [hooks](../developer/plugins.md#hooks) run
-on, as one JSON line each. `tab:added` is sent without the
+The daemon's events, as one JSON line each. `tab:added` is sent without the
 tab's scrollback and viewport. Exit 124 on `--timeout`.
 
 ### `aimux ui`, `aimux keymap`, `aimux action`
@@ -651,7 +581,7 @@ aimux profile list [--running]
 nothing asked and exactly one aimux is up, `default` otherwise. A shell that
 never exported the variable gets `default` — right for a person, whose shell
 and aimux share an environment, and wrong for an agent, whose shell has none
-of it: linking a plugin into a profile nobody is looking at succeeds and shows
+of it: a project created in a profile nobody is looking at succeeds and shows
 nothing.
 
 So when nothing was asked for and exactly one profile has a live daemon, every

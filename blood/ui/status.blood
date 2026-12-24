@@ -10,6 +10,7 @@ priv fn Ui.mode_name(u: Ui) -> str {
     match u.app.focus {
         .Insert => "INSERT",
         .Git => "GIT",
+        .Log => "LOG",
         .Settings => "SET",
         _ => "NORMAL",
     }
@@ -20,7 +21,7 @@ priv fn Ui.mode_ink(u: Ui) -> aimux.theme.Ink {
     if u.modal_focus() { return p.warning }
     match u.app.focus {
         .Insert => p.primary,
-        .Git => p.success,
+        .Git | .Log => p.success,
         .Settings => p.secondary,
         _ => p.text,
     }
@@ -62,7 +63,6 @@ pub fn Ui.draw_status(mut u: Ui, r: aimux.state.Rect) {
     let chips: Vec<Bit> = []
     let usage = if u.usage_on() { u.usage_text() } else { "" }
     if usage != "" { chips.push(Bit { text: " $usage ", ink: if usage == "…" { p.muted } else { p.text }, back: .Some(p.panel) }) }
-    for s in u.status_readouts() { chips.push(Bit { text: " $s ", ink: p.text, back: .Some(p.panel) }) }
     if chips.len() > 0 { chips.insert(0, Bit { text: left.clone(), ink: p.panel, back: if clear { .None } else { .Some(filler) } }) ?? () }
     // The program that talks most is cut first: the version stays, and the quotas with it.
     let most = std.num.max(0, r.w - width_of(bits) - 24)
@@ -132,7 +132,7 @@ priv fn Ui.hints(u: Ui) -> str {
         if shown.len() < HINTS && !(shown.any { s => s.ends_with(" ${d.description}") }) { shown.push("${d.keys} ${d.description}") }
     }
     let right = std.text.join(shown, "  ·  ")
-    if mode != "navigation" && mode != "git-mode" && mode != "settings" { return right }
+    if mode != "navigation" && mode != "git-mode" && mode != "git-log" && mode != "settings" { return right }
     if right == "" { help } else if help == "" { right } else { "$right  ·  $help" }
 }
 

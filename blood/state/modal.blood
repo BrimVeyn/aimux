@@ -29,8 +29,6 @@ pub enum ModalKind {
     SettingSearch,
     /// `about` is the setting's id and `reason` its name.
     SettingText,
-    /// The keys pressed so far are in `files`, what they already do in `problem`, their mode in `scope`.
-    SettingKey,
     Quotas,
 }
 
@@ -244,7 +242,7 @@ pub fn App.option_count(a: App) -> u64 {
         .WorkspaceMove => a.move_targets().len(),
         .UpdateAvailable => 2,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
-            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .SettingKey | .Quotas => 0,
+            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas => 0,
     }
 }
 
@@ -294,7 +292,7 @@ priv fn App.after_edit(mut a: App) {
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
             | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate | .GitFilter | .GitCommit
-            | .SettingText | .SettingKey | .Quotas => {}
+            | .SettingText | .Quotas => {}
     }
 }
 

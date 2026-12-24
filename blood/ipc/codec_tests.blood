@@ -41,7 +41,6 @@ test "requests survive the wire" {
         .AskUi { verb: "ui:state", payload: "{\"a\":1}" },
         .UiReply { call: "c", outcome: .Ok("{\"b\":2}") },
         .UiReply { call: "c", outcome: .Err("no") },
-        .ReloadPlugins,
     ]
     for r in requests {
         let json = r.to_json("7")
@@ -75,9 +74,6 @@ test "answers and events survive the wire" {
         .Event { event: .ProjectSwitched { project: "p" } },
         .Event { event: .WorkspaceAdded { project: "p", workspace: "{\"id\":\"w\"}" } },
         .Event { event: .Daemon { at: "2026", name: "tab:closed", payload: "{\"tabId\":\"t\"}" } },
-        .Event { event: .Readouts { all: [
-            Readout { plugin: "a.b", id: "load", text: "1.5 é" }, Readout { plugin: "a.b", id: "p", place: "panel", title: "P", error: .Some("no") },
-        ] } },
         .Event { event: .UiAsked { call: "c", verb: "ui:state", payload: "{}" } },
     ]
     for m in messages {
