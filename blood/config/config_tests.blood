@@ -1,0 +1,118 @@
+namespace aimux.config
+
+priv fn action_of(c: Config, mode: str, keys: str) -> str {
+    let found: str = "(unbound)"
+    if c.keymaps.mode(mode) is .Some(m) {
+        for b in m.bindings { if b.keys == keys { found = "${b.action}|${b.description}" } }
+    }
+    found
+}
+
+test "an empty file is the defaults" {
+    let c = parse("")
+    assert c.issues.len() == 0
+    assert c.keymaps == aimux.keymaps.defaults()
+    assert c.keymaps.leader_chord() == "C-w"
+    assert c.flag("autoRename.enabled") && !c.flag("autoCommit.enabled")
+    assert c.number("notifications.volume") == 35.0
+    assert c.commit_model("claude") == .Some("claude-haiku-4-5")
+    for r in ROWS { assert r.within(r.default_value()) == r.default_value() }
+}
+
+test "every default action and key is one a user could write" {
+    for d in aimux.keymaps.DEFAULTS {
+        assert aimux.keymaps.action_problem(d.2) is .None
+        assert aimux.chords.problem(d.1) is .None
+    }
+}
+
+const FULL: str = """
+snippet_trigger_char = ";"
+plugins = ["./mine", { id = "acme.x", enabled = false, config = { n = 1 }, keymaps = { open = "<leader>x", shut = false } }]
+
+[theme]
+initial_mode = "light"
+[theme.beta]
+experimental_syntax_highlight = true
+
+[auto_commit]
+enabled = true
+models.claude = "opus"
+models.other = "big"
+
+[backends.claude]
+command = "claude"
+args = ["--continue"]
+
+[[snippets]]
+name = "Branch"
+text = "on {{b}}"
+vars.b = { sh = "git branch --show-current", timeout = 500 }
+
+[keymaps]
+leader = "<C-a>"
+[keymaps.navigation]
+"dd" = false
+"<leader>B" = "toggle-stats"
+"x" = { action = "resize-sidebar  -4", desc = "Thin", repeat = true }
+[keymaps.modal.git-commit]
+"<C-s>" = "git-commit-submit"
+[keymaps.modal.git-commit.confirm]
+"y" = "git-commit-auto-accept"
+"""
+
+test "a full file is read, and wins over what the settings screen stored" {
+    let c = parse(FULL)
+    assert c.issues.len() == 0
+    assert c.text("snippets.triggerChar") == ";" && c.trigger_char() == ";"
+    assert c.plugins.len() == 2 && c.plugins[1].keymaps == [("open", Option.Some("<leader>x")), ("shut", .None)]
+    assert c.plugins[1].config.encode() == "{\"n\":1}"
+    assert c.theme_mode == .Some("light") && c.flag("theme.beta.experimentalSyntaxHighlight")
+    assert c.commit_model("claude") == .Some("opus") && c.commit_model("other") == .Some("big")
+    assert c.backends == [Backend { id: "claude", command: "claude", args: ["--continue"] }]
+    assert c.snippets[0].id == "config:Branch" && c.snippets[0].vars[0].timeout == .Some(500.0)
+    assert c.keymaps.leader == "<C-a>"
+    assert action_of(c, "navigation", "dd") == "(unbound)"
+    assert action_of(c, "navigation", "<Leader>B") == "(unbound)"
+    assert action_of(c, "navigation", "<leader>B") == "toggle-stats|Stats"
+    assert action_of(c, "navigation", "x") == "resize-sidebar -4|Thin"
+    assert action_of(c, "modal.git-commit", "<C-s>") == "git-commit-submit|Commit"
+    assert action_of(c, "modal.git-commit.confirm", "y") == "git-commit-auto-accept|Stage all + commit"
+
+    let prefs = aimux.catalog.Prefs { raw: std.json.Value.parse("{\"settings\":{\"autoCommit.enabled\":false,\"multiRepo.maxDepth\":99,\"statusBar.separator\":\"wavy\"}}")? }
+    c.use_stored(prefs)
+    assert c.flag("autoCommit.enabled")
+    assert c.number("multiRepo.maxDepth") == 5.0
+    assert c.text("statusBar.separator") == "arrow"
+    c.change(mut prefs, "multiRepo.maxDepth", .Some(aimux.json.int(2)))
+    assert c.number("multiRepo.maxDepth") == 2.0
+    c.change(mut prefs, "multiRepo.maxDepth", .None)
+    assert c.number("multiRepo.maxDepth") == 1.0 && !c.is_stored("multiRepo.maxDepth")
+}
+
+priv fn problems(text: str) -> Vec<str> { [i.format() for i in parse(text).issues] }
+
+test "problems name their line and the nearest thing that exists" {
+    assert problems("\n[auto_commit]\nenabeld = true\nenabled = \"yes\"\n") == [
+        "aimux.toml:3: auto_commit.enabeld is not a setting; did you mean `auto_commit.enabled`?",
+        "aimux.toml:4: auto_commit.enabled must be true or false (got \"yes\")",
+    ]
+    assert problems("[auto_rename]\nmax_attempts = 50\n") == ["aimux.toml:2: auto_rename.max_attempts must be from 1 to 10 (got 50)"]
+    assert problems("[status_bar]\nseparator = \"wavy\"\n") == ["aimux.toml:2: status_bar.separator must be one of arrow, round, slant, flame, none (got \"wavy\")"]
+    assert problems("[[snippets]]\nname = \"a\"\ntext = \"b\"\n[[snippets]]\nname = \"c\"\n") == ["aimux.toml:4: snippets[1] needs a `text`"]
+    assert problems("[keymaps.navigation]\n\"x\" = \"toggle-sidebr\"\n\"y\" = \"resize-sidebar\"\n\"<Q-x>\" = \"quit\"\n\"z\" = true\n") == [
+        "aimux.toml:2: keymaps.navigation.x names an unknown action `toggle-sidebr`; did you mean `toggle-sidebar`?",
+        "aimux.toml:3: keymaps.navigation.y gives `resize-sidebar` too few arguments: `resize-sidebar integer`",
+        "aimux.toml:4: keymaps.navigation.<Q-x> names an unknown modifier `Q` in <Q-x>",
+        "aimux.toml:5: keymaps.navigation.z must be an action, or false to unbind it",
+    ]
+    assert problems("[keymaps.navigatoin]\nx = \"quit\"\ny = \"quit\"\n") == ["aimux.toml:1: keymaps.navigatoin is not a mode; did you mean `navigation`?"]
+    assert problems("a = 1\nb = \n").len() == 1
+    assert problems("a = 1\nb = \n")[0].starts_with("aimux.toml:2: ")
+}
+
+test "keys are lowered to the bytes programs expect" {
+    assert aimux.chords.parse("<leader>dG<S-j><C-M-a><S-CR>é", .Some("C-w")) == ["C-w", "d", "G", "J", "C-M-a", "S-return", "é"]
+    assert aimux.chords.to_bytes("<C-c><Up>é<CR>")?.to_str()? == "\x03\x1b[Aé\r"
+    assert (try aimux.chords.to_bytes("<Home>")).is_err()
+}

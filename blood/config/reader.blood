@@ -1,0 +1,260 @@
+/// Reading `aimux.toml` member by member, remembering where each stands and which were asked for, so
+/// that every complaint names its line and nothing misspelt goes unnoticed.
+namespace aimux.config
+
+/// Something wrong in the file, and the line it is on.
+@derive(Eq, Show)
+pub struct Issue {
+    pub line: u64,
+    pub message: str,
+}
+
+/// `aimux.toml:12: message`.
+pub fn Issue.format(i: Issue) -> str { "aimux.toml:${i.line}: ${i.message}" }
+
+/// A file being read.
+pub struct Reader {
+    root: toml.Value,
+    /// The line of every key, by its dotted path; `#0` is the first element of an array.
+    lines: Map<str, u64>,
+    known: Vec<str>,
+    issues: Vec<Issue>,
+}
+
+pub fn Reader.open(text: str) -> Reader fails { toml.Error } {
+    let bytes = std.bytes.of_str(text)
+    let root = toml.parse(text)?
+    let doc = toml.parse_cst_bytes_with(bytes.view_of(), .V1_1)?
+    let starts: Vec<u64> = [0]
+    for i in 0..bytes.len() { if bytes[i] == '\n' { starts.push(i + 1) } }
+    let lines: Map<str, u64> = Map.new()
+    for s in doc.sections {
+        let prefix: str = ""
+        for a in s.addr {
+            prefix = child(prefix, a.key)
+            lines_put(mut lines, prefix, line_of(starts, s.header_line_span.start))
+            if a.aot_index is .Some(n) {
+                prefix = "$prefix.#$n"
+                lines_put(mut lines, prefix, line_of(starts, s.header_line_span.start))
+            }
+        }
+        for item in s.items {
+            if item is .Entry { entry } {
+                index_entry(mut lines, starts, prefix, entry.keys, entry.value)
+            }
+        }
+    }
+    Reader { root: move root, lines: move lines, known: [], issues: [] }
+}
+
+priv fn lines_put(mut lines: Map<str, u64>, path: str, line: u64) {
+    if !lines.contains(path) { lines.insert(path.clone(), line) }
+}
+
+priv fn index_entry(mut lines: Map<str, u64>, starts: Vec<u64>, prefix: str, keys: Vec<toml.KeySegment>, value: toml.CstValue) {
+    let path = prefix.clone()
+    for k in keys {
+        path = child(path, k.name)
+        lines_put(mut lines, path, line_of(starts, k.span.start))
+    }
+    index_value(mut lines, starts, path, value)
+}
+
+priv fn index_value(mut lines: Map<str, u64>, starts: Vec<u64>, path: str, value: toml.CstValue) {
+    match value {
+        .Scalar { .. } => {}
+        .Array { arr } => {
+            for i in 0..arr.items.len() {
+                let at = "$path.#$i"
+                lines_put(mut lines, at, line_of(starts, arr.items[i].value_span.start))
+                index_value(mut lines, starts, at, arr.items[i].value)
+            }
+        }
+        .InlineTable { table } => {
+            for e in table.entries { index_entry(mut lines, starts, path, e.keys, e.value) }
+        }
+    }
+}
+
+priv fn line_of(starts: Vec<u64>, offset: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = starts.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if starts[mid] <= offset { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn child(path: str, key: str) -> str { if path.len() == 0 { key.clone() } else { "$path.$key" } }
+
+/// The line of a path, or of the nearest table around it.
+pub fn Reader.line(r: Reader, path: str) -> u64 {
+    let at = path.clone()
+    loop {
+        if r.lines.get_cloned(at) is .Some(n) { return n }
+        let cut = at.rfind(".") ?? { return 1 }
+        at = at[0..cut].clone()
+    }
+}
+
+pub fn Reader.complain(mut r: Reader, path: str, message: str) {
+    let line = r.line(path)
+    r.issues.push(Issue { line, message: "${shown(path)} $message" })
+}
+
+/// `snippets.#1.text` as a person counts: `snippets[1].text`.
+priv fn shown(path: str) -> str {
+    let out: str = ""
+    for part in path.split(".") {
+        if part.starts_with("#") {
+            out.push("[")
+            out.push(part[1..part.len()])
+            out.push("]")
+        } else {
+            if out.len() > 0 { out.push(".") }
+            out.push(part)
+        }
+    }
+    out
+}
+
+/// The value at a path, marking the path as one this build knows.
+pub fn Reader.at(mut r: Reader, path: str) -> Option<toml.Value> {
+    r.known.push(path.clone())
+    lookup(r.root, path)
+}
+
+pub fn lookup(root: toml.Value, path: str) -> Option<toml.Value> {
+    let v = root.clone()
+    for part in path.split(".") {
+        let next: Option<toml.Value> = if part.starts_with("#") {
+            let i = std.num.parse_u64(part[1..part.len()].clone()) ?? 0
+            if v is .Array { items } { items.get_cloned(i) } else { .None }
+        } else {
+            v.get(part)
+        }
+        let .Some(found) = next else { return .None }
+        v = move found
+    }
+    .Some(v)
+}
+
+/// A value as the file spells it, for a complaint.
+priv fn spelled(v: toml.Value) -> str { toml.encode_json(v, false) }
+
+pub fn Reader.text(mut r: Reader, path: str) -> Option<str> {
+    let .Some(v) = r.at(path) else { return .None }
+    if v is .Str { v: s } { return .Some(s.clone()) }
+    r.complain(path, "must be a string (got ${spelled(v)})")
+    .None
+}
+
+/// Each of these reads one member: `None` when it is absent, or wrong and reported.
+pub fn Reader.flag(mut r: Reader, path: str) -> Option<bool> {
+    let .Some(v) = r.at(path) else { return .None }
+    if v is .Bool { v: b } { return .Some(b) }
+    r.complain(path, "must be true or false (got ${spelled(v)})")
+    .None
+}
+
+priv fn as_number(v: toml.Value) -> Option<f64> {
+    match v {
+        .Int { v: n } => .Some(n.to_f64())
+        .Float { v: x } => if std.f64.is_finite(x) { .Some(x) } else { .None }
+        _ => .None
+    }
+}
+
+/// A number from `min` to `max`; one outside is brought to the nearer end, and said so.
+pub fn Reader.number(mut r: Reader, path: str, min: f64, max: f64) -> Option<f64> {
+    let .Some(v) = r.at(path) else { return .None }
+    let .Some(n) = as_number(v) else {
+        r.complain(path, "must be a number (got ${spelled(v)})")
+        return .None
+    }
+    if n >= min && n <= max { return .Some(n) }
+    r.complain(path, "must be from ${aimux.json.num(min).encode()} to ${aimux.json.num(max).encode()} (got ${spelled(v)})")
+    .Some(if n < min { min } else { max })
+}
+
+pub fn Reader.choice(mut r: Reader, path: str, options: Vec<str>) -> Option<str> {
+    let .Some(s) = r.text(path) else { return .None }
+    if options.contains(s) { return .Some(s) }
+    r.complain(path, "must be one of ${std.text.join(options, ", ")} (got \"$s\")")
+    .None
+}
+
+pub fn Reader.texts(mut r: Reader, path: str) -> Option<Vec<str>> {
+    let .Some(v) = r.at(path) else { return .None }
+    let out: Vec<str> = []
+    let ok = v is .Array { .. }
+    if v is .Array { items } {
+        for item in items { if item is .Str { v: s } { out.push(s.clone()) } else { ok = false } }
+    }
+    if ok { return .Some(out) }
+    r.complain(path, "must be a list of strings (got ${spelled(v)})")
+    .None
+}
+
+/// The names in the table at `path`.
+pub fn Reader.names(mut r: Reader, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(v) = lookup(r.root, path) else { return out }
+    if v is .Table { entries } {
+        for e in entries { out.push(e.key.clone()) }
+    } else {
+        r.known.push(path.clone())
+        r.complain(path, "must be a table (got ${spelled(v)})")
+    }
+    out
+}
+
+/// How many elements the list at `path` has.
+pub fn Reader.count(mut r: Reader, path: str) -> u64 {
+    let .Some(v) = lookup(r.root, path) else { return 0 }
+    if v is .Array { items } { return items.len() }
+    r.known.push(path.clone())
+    r.complain(path, "must be a list (got ${spelled(v)})")
+    0
+}
+
+/// Reports every key nobody asked for, with the nearest one that exists.
+pub fn Reader.report_unknown(mut r: Reader) {
+    let root = r.root.clone()
+    r.walk_unknown("", root)
+}
+
+pub fn Reader.walk_unknown(mut r: Reader, path: str, v: toml.Value) {
+    if path.len() > 0 && r.known.contains(path) { return }
+    let within = "$path."
+    let on_the_way = path.len() == 0
+    for k in r.known { if k.starts_with(within) { on_the_way = true } }
+    if !on_the_way {
+        r.complain(path, "is not a setting${r.suggestion(path)}")
+        return
+    }
+    match v {
+        .Table { entries } => { for e in entries { r.walk_unknown(child(path, e.key), e.value) } }
+        .Array { items } => { for i in 0..items.len() { r.walk_unknown("$path.#$i", items[i]) } }
+        _ => r.complain(path, "must be a table (got ${spelled(v)})")
+    }
+}
+
+pub fn Reader.suggestion(r: Reader, path: str) -> str {
+    let cut = path.rfind(".") ?? 0
+    let prefix = if cut == 0 { "" } else { path[0..cut + 1].clone() }
+    let name = path[prefix.len()..path.len()].clone()
+    let best: str = ""
+    let score: u64 = 4
+    for k in r.known {
+        if !k.starts_with(prefix) { continue }
+        let tail: str = k[prefix.len()..k.len()].clone()
+        let rest: str = tail[0..tail.find(".") ?? tail.len()].clone()
+        if std.text.damerau_levenshtein(name, rest, 3) is .Some(d) && d < score && d < rest.len() {
+            score = d
+            best = rest.clone()
+        }
+    }
+    if best.len() == 0 { "" } else { "; did you mean `$prefix$best`?" }
+}

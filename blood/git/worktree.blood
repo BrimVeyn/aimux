@@ -2,7 +2,7 @@
 namespace aimux.git
 
 /// One entry of `git worktree list`. The repository's own checkout comes first.
-@derive(Eq, Show)
+@derive(std.Json, Eq, Show)
 pub struct Worktree {
     pub path: str,
     pub head: Option<str> = .None,

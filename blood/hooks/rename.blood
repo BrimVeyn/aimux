@@ -20,10 +20,20 @@ pub struct RenameConfig {
     pub models: Vec<(str, str)>,
 }
 
-pub fn RenameConfig.standard() -> RenameConfig {
+/// What `aimux.toml` and the settings screen say.
+pub fn RenameConfig.load() -> RenameConfig needs { std.sys.Env, std.sys.Fs } {
+    let c = aimux.config.load()
+    let models: Vec<(str, str)> = []
+    for assistant in ["claude", "codex", "opencode", "grok", "kimi"] {
+        if c.rename_model(assistant) is .Some(model) { models.push((assistant.clone(), model.clone())) }
+    }
     RenameConfig {
-        enabled: true, settle_ms: 2500, timeout_ms: 15000, max_attempts: 3, min_words: 3,
-        models: [("claude", "claude-haiku-4-5"), ("codex", "gpt-5-mini")],
+        enabled: c.flag("autoRename.enabled"),
+        settle_ms: c.number("autoRename.settleMs").to_u64(),
+        timeout_ms: c.number("autoRename.timeoutMs").to_u64(),
+        max_attempts: c.number("autoRename.maxAttempts").to_u64(),
+        min_words: c.number("autoRename.minPromptWords").to_u64(),
+        models: move models,
     }
 }
 
