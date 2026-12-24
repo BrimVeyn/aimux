@@ -153,6 +153,13 @@ const claudeScript = [
   "printf '\\033[2J\\033[H● Done.\\r\\n❯ \\r\\n'; read a",
 ].join('\n')
 
+/** A look that came before the program drew anything finds it idle, which is chance. */
+const fromFirstWork = (events: Message[]): Message[] =>
+  events.slice(events.findIndex((e) => JSON.stringify(e).includes('"working"')))
+
+const byTab = (a: Message, b: Message): number =>
+  `${String(a.payload.tabId)} ${a.type}`.localeCompare(`${String(b.payload.tabId)} ${b.type}`)
+
 async function scenario(command: string[]): Promise<Json> {
   const root = mkdtempSync('/tmp/axc-')
   const home = join(root, 'h')
@@ -160,12 +167,12 @@ async function scenario(command: string[]): Promise<Json> {
   const bin = join(root, 'bin')
   const work = join(root, 'w')
   for (const dir of [home, run, bin, work]) mkdirSync(dir)
-  // Naming a tab asks its assistant, which must not be the real one.
-  for (const name of ['claude', 'codex']) {
-    writeFileSync(join(bin, name), '#!/bin/sh\necho "**Title:** Cache Bug Hunt."\n', {
-      mode: 0o755,
-    })
-  }
+  // Naming a tab asks its assistant, which must not be the real one. This Codex always fails.
+  const asked = join(root, 'asked')
+  writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho "**Title:** Cache Bug Hunt."\n', {
+    mode: 0o755,
+  })
+  writeFileSync(join(bin, 'codex'), `#!/bin/sh\necho x >> ${asked}\nexit 1\n`, { mode: 0o755 })
   // A program of its own: a tab whose command is a shell is never seen working.
   writeFileSync(join(work, 'agent'), `#!/bin/sh\n${claudeScript}\n`, { mode: 0o755 })
   const env = {
@@ -368,9 +375,12 @@ async function scenario(command: string[]): Promise<Json> {
     w.push(await ui.ask('scroll', { deltaLines: -3, tabId: 'bee' }))
     w.push(await ui.ask('scrollToBottom', { tabId: 'bee' }))
     w.push(await ui.ask('resizeClient', { cols: 100, rows: 25 }))
+    // The screens are looked at twice a second; everything below waits for its tab's first look.
+    await until('a look', () => ui.has('tabStatus', { tabId: 'bee' }))
     seen.list = await ui.ask('listTabs', { projectId: one })
     seen.listOther = await ui.ask('listTabs', { projectId: 'other' })
     w.push(await ui.ask('createTab', tab('exits', 'read a; exit 3')))
+    await until('a look', () => ui.has('tabStatus', { tabId: 'exits' }))
     w.push(await ui.ask('write', { data: '\r', tabId: 'exits' }))
     await until('exit', () => ui.has('tabExit', { tabId: 'exits' }))
 
@@ -386,6 +396,23 @@ async function scenario(command: string[]): Promise<Json> {
     await until('the title', () => ui.has('tabMetadataUpdated', { tabId: 'name' }), 9000)
     w.push(await ui.ask('closeTab', { tabId: 'name' }))
 
+    const failing = tab('fails', 'exec cat', { assistant: 'codex', autoRenameCandidate: true })
+    w.push(await ui.ask('createTab', failing))
+    for (const [i, prompt] of [
+      'can you rework the parser',
+      'and the lexer too',
+      'then ship the whole thing',
+    ].entries()) {
+      w.push(await ui.ask('write', { data: `${prompt}\r`, tabId: 'fails' }))
+      await until(
+        'a question',
+        () => existsSync(asked) && readFileSync(asked, 'utf8').length > i * 2
+      )
+      await Bun.sleep(200)
+    }
+    await until('the plain title', () => ui.has('tabMetadataUpdated', { tabId: 'fails' }))
+    w.push(await ui.ask('closeTab', { tabId: 'fails' }))
+
     // Relays
     const relays: Message[] = []
     relays.push(
@@ -397,7 +424,7 @@ async function scenario(command: string[]): Promise<Json> {
     relays.push(await thin.ask('addWorkspaceRecord', { projectId: one, workspace }))
     relays.push(await thin.ask('removeWorkspaceRecord', { projectId: one, workspaceId: 'ws1' }))
     relays.push(await ui.ask('announceProjectSwitched', { projectId: one }))
-    const asked = thin.ask('pluginRequest', {
+    const reply = thin.ask('pluginRequest', {
       payload: { q: 1 },
       pluginId: 'aimux',
       verb: 'action:run',
@@ -412,7 +439,7 @@ async function scenario(command: string[]): Promise<Json> {
         verb: '__reply',
       })
     )
-    relays.push(await asked)
+    relays.push(await reply)
     seen.relays = relays
     seen.catalogRelayed = catalog()
 
@@ -421,8 +448,11 @@ async function scenario(command: string[]): Promise<Json> {
       .filter(isStatus)
       .filter(
         (e) =>
-          e.payload.tabId !== 'old' && e.payload.tabId !== undefined && e.payload.tabId !== 'name'
+          e.payload.tabId !== 'old' &&
+          e.payload.tabId !== undefined &&
+          !['name', 'fails'].includes(e.payload.tabId as string)
       )
+      .toSorted(byTab)
     const from = ui.events.length
     const followedFrom = follower.events.length
     w.push(
@@ -486,8 +516,8 @@ async function scenario(command: string[]): Promise<Json> {
     await until('the end', () => ui.has('tabExit', { tabId: 'agent' }))
     await Bun.sleep(600)
     seen.doors = doors
-    seen.assistant = ui.events.slice(from).filter(isStatus)
-    seen.followedAssistant = follower.events.slice(followedFrom).filter(isStatus)
+    seen.assistant = fromFirstWork(ui.events.slice(from).filter(isStatus))
+    seen.followedAssistant = fromFirstWork(follower.events.slice(followedFrom).filter(isStatus))
     seen.ui = w
     seen.uiEvents = quiet(ui.events).filter((e) => !isStatus(e))
     seen.followed = follower.events.filter((e) => !isStatus(e))
