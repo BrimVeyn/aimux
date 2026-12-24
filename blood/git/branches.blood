@@ -50,8 +50,10 @@ pub fn delete_branch(repo: str, branch: str) -> bool needs { std.sys.Process, st
     run(repo, ["branch", "-D", branch.clone()]).ok()
 }
 
+/// The `--` says that it is a branch: git would else take a name that is none for a path, and bring
+/// that back to what was committed.
 pub fn checkout(cwd: str, branch: str) needs { std.sys.Process, std.sys.Env } fails { Failed } {
-    let _ = must(cwd, ["checkout", branch.clone()], "failed to check out $branch")?
+    let _ = must(cwd, ["checkout", branch.clone(), "--"], "failed to check out $branch")?
 }
 
 pub fn prune_worktrees(repo: str) needs { std.sys.Process, std.sys.Env } { let _ = run(repo, ["worktree", "prune"]) }
@@ -66,11 +68,20 @@ pub fn prune_orphans(repo: str) -> u64 needs { std.sys.Process, std.sys.Env } {
 
 /// What to fork from so that `main` means the one the team pushed: origin's, just fetched, when it has
 /// one, else the ref as given. The refspec is spelled out because a remote may have none configured,
-/// and the fetch would then leave a stale `origin/main` in place.
+/// and the fetch would then leave a stale `origin/main` in place. Only a branch has a counterpart
+/// there: `HEAD`, `main~2` or a commit mean what they are here.
 pub fn fresh_base(repo: str, base: str) -> str needs { std.sys.Process, std.sys.Env } {
+    if !is_branch_name(repo, base) { return base.clone() }
     let remote = "origin/$base"
     let _ = run(repo, ["fetch", "origin", "+$base:refs/remotes/$remote"])
     if resolve(repo, remote) is .Some(_) { remote } else { base.clone() }
+}
+
+priv fn is_branch_name(repo: str, name: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    if name == "HEAD" || name == "@" || !run(repo, ["check-ref-format", "refs/heads/$name"]).ok() { return false }
+    if resolve(repo, "refs/heads/$name") is .Some(_) { return true }
+    // Not the start of a commit's own name.
+    !(resolve(repo, name) is .Some(sha) && sha.starts_with(name))
 }
 
 /// Makes a worktree at `path` on a new branch, and answers the ref it forked from. `refresh` fetches

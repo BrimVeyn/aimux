@@ -83,7 +83,7 @@ priv fn encoded(bytes: Option<std.bytes.Bytes>) -> Option<str> {
 
 /// git says so by counting a binary file's lines as dashes.
 priv fn is_binary(cwd: str, ref: str, path: str) -> bool needs { std.sys.Process, std.sys.Env } {
-    let tracked = run(cwd, ["diff", ref.clone(), "--numstat", "--", path.clone()])
+    let tracked = run(cwd, [LITERAL, "diff", ref.clone(), "--numstat", "--", path.clone()])
     if tracked.ok() && tracked.stdout.trim().len() > 0 { return tracked.stdout.trim().starts_with("-\t-\t") }
     // `git diff REF` does not mention a file git does not track: compare it with nothing.
     run(cwd, ["diff", "--no-index", "--numstat", "/dev/null", "--", path.clone()]).stdout.trim().starts_with("-\t-\t")
@@ -124,13 +124,13 @@ pub fn diff(cwd: str, file: FileChange, head_offset: i64, compare_ref: str) -> D
     d.size_before = 0
     d.size_after = 0
     if kind == .New {
-        let tracked = run(cwd, ["diff", ref, "--no-color", "--no-textconv", "--", file.path.clone()])
+        let tracked = run(cwd, [LITERAL, "diff", ref, "--no-color", "--no-textconv", "--", file.path.clone()])
         d.text = if tracked.ok() && tracked.stdout.len() > 0 { tracked.stdout } else {
             run(cwd, ["diff", "--no-index", "--no-color", "--no-textconv", "/dev/null", "--", file.path.clone()]).stdout
         }
         return d
     }
-    let whole = run(cwd, ["diff", ref, "--unified=99999", "--no-color", "--no-textconv", "--", file.path.clone()])
+    let whole = run(cwd, [LITERAL, "diff", ref, "--unified=99999", "--no-color", "--no-textconv", "--", file.path.clone()])
     if whole.ok() { d.text = whole.stdout }
     d
 }
@@ -222,7 +222,7 @@ pub struct RepoFile {
 
 /// What has changed under `path`, by paths from `cwd`, which may be inside the repository.
 priv fn changes_under(cwd: str, path: str) -> Vec<FileChange> needs { std.sys.Process, std.sys.Env } {
-    let out = run(cwd, ["-c", "core.quotePath=false", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path.clone()])
+    let out = run(cwd, [LITERAL, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path.clone()])
     let prefix = run(cwd, ["rev-parse", "--show-prefix"])
     if !out.ok() || !prefix.ok() { return [] }
     let top = prefix.stdout.trim()

@@ -11,7 +11,9 @@ priv fn with_paths(args: Vec<str>, paths: Vec<str>) -> Vec<str> fails { Failed }
 }
 
 priv fn act(cwd: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { Failed } {
-    must(cwd, args, "git ${args[0]} failed")?
+    let named: Vec<str> = [LITERAL]
+    for a in args { named.push(a.clone()) }
+    must(cwd, named, "git ${args[0]} failed")?
 }
 
 pub fn stage(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env } fails { Failed } {
@@ -26,7 +28,7 @@ pub fn unstage(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env }
 
 /// Brings files back to the index; deletes those git does not track.
 pub fn discard(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env } fails { Failed } {
-    let tracked = lines_of(act(cwd, with_paths(["-c", "core.quotePath=false", "ls-files"], paths)?)?)
+    let tracked = act(cwd, with_paths(["ls-files", "-z"], paths)?)?.split("\0")
     let back: Vec<str> = []
     let gone: Vec<str> = []
     for p in paths {
