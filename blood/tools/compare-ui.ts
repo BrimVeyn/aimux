@@ -68,11 +68,30 @@ class Side {
     for (const name of ['claude', 'codex', 'opencode']) {
       writeFileSync(
         join(this.root, 'bin', name),
-        `#!/bin/sh\necho "I am ${name}"\nwhile read line; do echo "you said $line"; done\n`,
+        `#!/bin/sh
+echo "I am ${name}"
+while read line; do
+  case "$line" in
+    work) printf '\\033[2J\\033[H✱ Thinking… (esc to interrupt)\\r\\n' ;;
+    ask) printf '\\033[2J\\033[HDo you want to edit foo.ts?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n' ;;
+    done) printf '\\033[2J\\033[H● Done.\\r\\n❯ \\r\\n' ;;
+    *) echo "you said $line" ;;
+  esac
+done
+`,
         { mode: 0o755 }
       )
     }
-    writeFileSync(join(this.root, 'bin', 'afplay'), '#!/bin/sh\n', { mode: 0o755 })
+    writeFileSync(
+      join(this.root, 'bin', 'afplay'),
+      `#!/bin/sh\necho "$1 $2 $(basename "$3")" >> ${this.root}/played\n`,
+      { mode: 0o755 }
+    )
+    writeFileSync(
+      join(this.root, 'bin', 'edit'),
+      `#!/bin/sh\nprintf '\\033[2J\\033[Hediting %s\\r\\n' "$(basename "$1")"; read a\n`,
+      { mode: 0o755 }
+    )
     writeFileSync(join(this.root, 'bin', 'pbcopy'), `#!/bin/sh\ncat > ${this.root}/copied\n`, {
       mode: 0o755,
     })
@@ -103,6 +122,7 @@ class Side {
       AIMUX_PROFILE: 'cmp',
       AIMUX_TM_IDLE_EXIT_MS: '1500',
       COLORTERM: 'truecolor',
+      EDITOR: 'edit',
       HOME: join(this.root, 'h'),
       LANG: 'en_US.UTF-8',
       PATH: `${join(this.root, 'bin')}:${join(process.execPath, '..')}:/usr/bin:/bin:/usr/sbin`,
@@ -216,6 +236,18 @@ class Side {
       writeFileSync(join(root, d, 'file.txt'), 'one\nthree\nfour\n')
   }
 
+  /** Runs an aimux command beside the UI. */
+  async cli(...words: string[]): Promise<void> {
+    const child = Bun.spawn([...this.command, ...words], {
+      cwd: join(this.root, 'w'),
+      env: this.env(),
+      stderr: 'pipe',
+      stdout: 'pipe',
+    })
+    if ((await child.exited) !== 0)
+      say(`      ${this.name}: ${words.join(' ')}: ${await new Response(child.stderr).text()}`)
+  }
+
   /** Asks the UI to quit, and waits for it. */
   async quit(): Promise<void> {
     this.keys('\x03')
@@ -264,13 +296,13 @@ class Side {
   }
 
   pids(): number[] {
-    const dir = join(this.root, 'r')
-    const found: number[] = []
-    for (const f of existsSync(dir) ? readdirSync(dir, { recursive: true }) : []) {
-      if (String(f).endsWith('.pid'))
-        found.push(Number(readFileSync(join(dir, String(f)), 'utf8').trim()))
-    }
-    return found.filter((n) => n > 1)
+    const run = `XDG_RUNTIME_DIR=${join(this.root, 'r')}`
+    const list = Bun.spawnSync(['ps', 'axeww', '-o', 'pid=,command=']).stdout.toString()
+    return list
+      .split('\n')
+      .filter((line) => line.split(' ').includes(run))
+      .map((line) => Number.parseInt(line, 10))
+      .filter((pid) => pid > 1 && pid !== process.pid)
   }
 
   async stop(): Promise<void> {
@@ -359,6 +391,25 @@ const scenarios: Record<
   string,
   { files?: Record<string, unknown>; bars?: string[]; steps: Step[] }
 > = {
+  activity: {
+    steps: [
+      start,
+      ['new tab', '\x0e'],
+      ['claude', '\r', 'I am claude'],
+      ['asking in view', 'ask\r'],
+      ['answered in view', 'done\r'],
+      ['navigation', '\x1a'],
+      ['other tab', '\x0e'],
+      ['other tab open', '\r', 'I am claude'],
+      ['back', '\x1a'],
+      ['first', 'h'],
+      ['typing', 'i'],
+      ['asks later', '(sleep 1; echo) &\r'],
+      ['switch', '\x1a'],
+      ['beta', 'jj'],
+      ['alpha', 'kk'],
+    ],
+  },
   bars: {
     steps: [
       start,
@@ -377,6 +428,19 @@ const scenarios: Record<
       ['kept', '\r'],
       ['tab', '\x0e'],
       ['tab open', '\r', 'I am claude'],
+    ],
+  },
+  editor: {
+    steps: [
+      start,
+      ...terminalTab,
+      ['navigation', '\x1a'],
+      ['snippets', '\x13'],
+      ['editing', '\x0f', 'editing'],
+      ['back', '\r', 'Snippets'],
+      ['closed', ESC],
+      ['still typing', 'i'],
+      ['typed', 'echo ok\r'],
     ],
   },
   empty: { files: {}, steps: [start, ['type name', 'zz'], ['escape', ESC], ['help', '?']] },
@@ -454,6 +518,30 @@ const scenarios: Record<
       ['edge', '\x1b[<0;28;12M\x1b[<32;34;12M\x1b[<0;34;12m'],
     ],
   },
+  naming: {
+    // The same configuration, in the form each reads.
+    files: {
+      'aimux-projects.json': catalog,
+      'aimux.config.ts': `export default {
+        snippets: [{ name: 'V', text: 'on {{branch}} {{who}} $| end', trigger: 'v', vars: { who: { sh: 'echo dyn' } } }],
+        theme: { initialId: 'dracula' },
+      }\n`,
+      'aimux.toml':
+        '[[snippets]]\nname = "V"\ntext = "on {{branch}} {{who}} $| end"\ntrigger = "v"\nvars.who = { sh = "echo dyn" }\n[theme]\ninitial_id = "dracula"\n',
+    },
+    steps: [
+      start,
+      ['create', '\x10', 'dev|main'],
+      ['prompt', 'Fix the login bug'],
+      ['created', '\r', 'Created workspace'],
+      ['launched', '\r', 'I am claude'],
+      ['prompted', async () => Bun.sleep(5000)],
+      ['trigger', ':'],
+      ['its name', 'v'],
+      ['snippet', ' ', 'dyn'],
+      ['at the caret', 'X'],
+    ],
+  },
   programs: {
     steps: [
       start,
@@ -499,6 +587,22 @@ const scenarios: Record<
       ['back to picker', '\x07'],
       ['deleted', click(77, 17)],
       ['closed', ESC],
+    ],
+  },
+  remote: {
+    steps: [
+      start,
+      ['project made', async (s) => s.cli('project', 'create', 'gamma', '--switch')],
+      ['tab made', async (s) => s.cli('tab', 'create', '--assistant', 'claude', '--project', 'p1')],
+      ['tabs shown', 'k'],
+      ['switched', async (s) => s.cli('project', 'switch', 'p2')],
+      ['switched back', async (s) => s.cli('project', 'switch', 'p1')],
+      [
+        'workspace made',
+        async (s) => s.cli('workspace', 'create', '--project', 'p1', '--name', 'side'),
+      ],
+      ['closed', async (s) => s.cli('project', 'close', 'p2')],
+      ['settled', async () => Bun.sleep(4500)],
     ],
   },
   restart: {
@@ -580,6 +684,15 @@ const scenarios: Record<
       ['jump cancelled', ESC],
       ['close', 'dd'],
       ['restart', '\x12'],
+    ],
+  },
+  themes: {
+    steps: [
+      start,
+      ['picker', '\x14'],
+      ...Array.from({ length: 33 }, (_, i): Step => [`dark ${i + 1}`, '\x1b[B']),
+      ['light', '\x0c'],
+      ...Array.from({ length: 33 }, (_, i): Step => [`light ${i + 1}`, '\x1b[B']),
     ],
   },
   workspaces: {
@@ -700,15 +813,20 @@ try {
           differences += compare(`${name}/${step}`, sides[0] as Side, sides[1] as Side)
       }
       // What was copied and which links were opened.
-      const [a, b] = ['copied', 'opened'].map((f) =>
+      const [a, b, c] = ['copied', 'opened', 'played'].map((f) =>
         sides.map((x) =>
           existsSync(join(x.root, f)) ? readFileSync(join(x.root, f), 'utf8') : '(nothing)'
         )
-      ) as [string[], string[]]
-      if (new Set(a).size > 1 || new Set(b).size > 1) {
+      ) as [string[], string[], string[]]
+      if (new Set(a).size > 1 || new Set(b).size > 1 || new Set(c).size > 1) {
         differences++
-        say(`DIFF  ${name}: copied ${JSON.stringify(a)}, opened ${JSON.stringify(b)}`)
-      } else say(`      ${name}: copied ${JSON.stringify(a[0])}, opened ${JSON.stringify(b[0])}`)
+        say(
+          `DIFF  ${name}: copied ${JSON.stringify(a)}, opened ${JSON.stringify(b)}, played ${JSON.stringify(c)}`
+        )
+      } else
+        say(
+          `      ${name}: copied ${JSON.stringify(a[0])}, opened ${JSON.stringify(b[0])}, played ${JSON.stringify(c[0])}`
+        )
     } finally {
       for (const x of sides) await x.stop()
     }
