@@ -77,9 +77,22 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .Settings => u.app.focus = .Settings,
         .Stats => u.app.focus = if u.app.focus is .Stats { .Navigation } else { .Stats },
         .Setup { action } => u.setup(action),
+        .Link { url } => if url != "" { u.start(.Run { argv: opener(url), cwd: "", about: "link" }) },
+        .GitTab { pane } => u.git.mode.pane = pane,
+        .GitList => u.toggle_list(),
+        .GitRow { key } => { let _ = u.git.mode.select(key) }
+        .GitFold { key } => { let _ = u.git.mode.select(key); let _ = u.git.mode.toggle_folder(key) }
+        .PullAsk => u.git.confirming = true,
+        .PullNo => u.git.confirming = false,
+        .PullYes => u.confirm_pull(),
+        .Body => u.git.whole_body = !u.git.whole_body,
+        .SwitchAccount => u.switch_account(),
+        .ExitGit => { u.app.focus = .Navigation; u.leave_git() }
+        .DiffFold { hunk, part, top, bottom } => u.press_fold(hunk, part, top, bottom),
+        .PageFold { run } => u.open_page_fold(run),
         .Restart { tab, choice } => u.answer_restart(tab, choice),
         .Pane { tab } => u.press_pane(m, tab),
-        .Blocked | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } => {}
+        .Blocked | .Diff | .GitFiles | .AutoCommit | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } => {}
     }
 }
 
@@ -102,6 +115,7 @@ priv fn Ui.press_right(mut u: Ui, m: aimux.input.Mouse, spot: Spot) {
 priv fn Ui.press_modal(mut u: Ui, spot: Spot) needs { Local } {
     let kind = u.app.modal.kind
     match spot {
+        .AutoCommit => u.press_auto_commit(),
         .EditOption { index } => match kind {
             .NewTab => u.edit_command(index),
             .SnippetPicker => { u.app.select(index); u.run("edit-selected-snippet") }
@@ -315,7 +329,9 @@ priv fn Ui.wheel(mut u: Ui, m: aimux.input.Mouse) {
     let .Some(hit) = u.canvas.under(m.x, m.y) else { return }
     match hit.spot {
         .Project { .. } | .Workspace { .. } | .Fold { .. } | .AddWorkspace { .. } => u.project_scroll.top += by,
-        .Widget { id, .. } => if id == "projects" { u.project_scroll.top += by },
+        .Widget { id, .. } => if id == "projects" { u.project_scroll.top += by } else if id == "git" { u.wheel_git(by) },
+        .GitRow { .. } | .GitFold { .. } | .GitFiles | .Link { .. } | .Body => u.wheel_git(by),
+        .Diff | .DiffFold { .. } | .PageFold { .. } => u.scroll_diff(by),
         .Entry { .. } | .CloseEntry { .. } | .NewTab => u.entry_scroll.top += by,
         .Pane { tab } => {
             if !(u.app.focus is .Insert) || u.app.active != .Some(tab.clone()) { return }

@@ -66,6 +66,12 @@ priv fn load(version: str) -> Ui needs { Local } {
         app: move app, themes: move themes, host: aimux.theme.HostColors.new(), config: move config, prefs: move prefs,
         version: version.clone(), home: aimux.env.home(), worktrees: aimux.worktrees.root(), canvas: canvas(80, 24), now: aimux.ids.now_ms(),
     }
+    u.media.find_out()
+    let pane = u.prefs.git_pane()
+    u.git.mode.list = if aimux.json.get_text(pane, "fileListMode") == .Some("flat") { .Flat } else { .Tree }
+    u.git.mode.join = aimux.json.get_bool(pane, "treeCompaction") ?? true
+    let share = aimux.json.get_num(pane, "diffModeRatio") ?? u.git.mode.ratio
+    if share >= aimux.diff.MIN_RATIO && share <= aimux.diff.MAX_RATIO { u.git.mode.ratio = share }
     for i in issues { u.toast(.Error, "theme $i") }
     for i in u.config.issues.clone() { u.toast(.Error, "aimux.toml:${i.line}: ${i.message}") }
     if catalog.issue is .Some(why) { u.toast(.Error, why) }
@@ -277,6 +283,8 @@ priv fn turn_until_done(
                 out.clear()
                 let _ = terminal.diff(mut u.canvas.grid, mut encoder, mut out)
                 if out.len() > 0 { let _ = h.write(out.view_of()) }
+                let pictures = u.media.changes(u.modal_focus() || u.app.modal.kind is .Help)
+                if pictures != "" { let _ = h.write(std.bytes.of_str(pictures)) }
                 let want = u.cursor_shape()
                 if want != shape { let _ = h.set_cursor_shape(want); shape = want }
             }
@@ -336,10 +344,14 @@ priv fn Ui.take_todo(mut u: Ui) -> Vec<Todo> {
 
 /// Follows the terminal's size.
 priv fn Ui.fit(mut u: Ui, s: terminal.Winsize) {
+    if s.ws_xpixel > 0 && s.ws_ypixel > 0 && s.ws_col > 0 && s.ws_row > 0 {
+        u.media.cell = (s.ws_xpixel.to_f64() / s.ws_col.to_f64(), s.ws_ypixel.to_f64() / s.ws_row.to_f64())
+    }
     let cols = std.num.max(1, s.ws_col.to_u64())
     let rows = std.num.max(1, s.ws_row.to_u64())
     if cols.to_i64() == u.canvas.cols() && rows.to_i64() == u.canvas.rows() { return }
     terminal.resize(mut u.canvas.grid, cols, rows)
+    u.media.wiped()
 }
 
 fn Ui.on_input(mut u: Ui, i: aimux.input.Input) needs { Local } {
@@ -390,6 +402,8 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
         if url.starts_with("http://") || url.starts_with("https://") { u.start(.Run { argv: opener(url), cwd: "", about: "link" }) }
     }
     if u.waits.len() > 0 { u.look_at_waits() }
+    u.look_at_git()
+    if u.suggest_at is .Some(t) && now >= t { u.suggest_at = .None; u.suggest(false) }
     u.scroll_edge()
     if u.save_at is .Some(t) && now >= t { u.write_out(); changed = changed || u.toasts.len() > 0 }
     if now >= u.poll_at { u.poll_at = now + POLL_MS; if u.look_around() { changed = true } }
@@ -415,6 +429,8 @@ priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
     if u.search_at is .Some(t) { due = std.num.min(due, t) }
     if u.open_at is .Some((t, _)) { due = std.num.min(due, t) }
     if u.save_at is .Some(t) { due = std.num.min(due, t) }
+    if u.suggest_at is .Some(t) { due = std.num.min(due, t) }
+    due = std.num.min(due, u.git_due())
     for w in u.waits { due = std.num.min(due, w.at) }
     if u.edge_scroll != 0 && !u.edge_busy { due = std.num.min(due, u.edge_at) }
     due

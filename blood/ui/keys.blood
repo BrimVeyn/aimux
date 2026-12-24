@@ -40,6 +40,12 @@ pub fn Ui.mode(u: Ui) -> str {
         .FlashJump => "modal.flash-jump",
         .UpdateAvailable => "modal.update-available",
         .BreakingUpdate => "",
+        .GitFilter => "modal.git-file-filter",
+        .GitCommit => match u.app.modal.stage {
+            "confirm" => "modal.git-commit.confirm",
+            "generating" => "modal.git-commit.generating",
+            _ => "modal.git-commit",
+        },
     }
 }
 
@@ -102,6 +108,7 @@ priv fn Ui.unbound(mut u: Ui, mode: str, k: aimux.input.Key) needs { Local } {
 /// A folder is searched for once the typing pauses.
 priv fn Ui.after_typing(mut u: Ui) {
     if u.app.modal.kind is .CreateProject && u.app.modal.part == 0 { u.search_at = .Some(u.now + 200) }
+    if u.app.modal.kind is .GitFilter { u.git.mode.type_filter(u.app.modal.text()) }
 }
 
 pub fn Ui.on_paste(mut u: Ui, text: str) {
@@ -193,11 +200,10 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
         "swap-pane" => { u.app.swap_pane(direction(first)); u.save() }
         "resize-pane" => { u.app.resize_pane(n, if second == "horizontal" { .Horizontal } else { .Vertical }); u.save() }
 
-        "enter-git-mode" => u.app.focus = .Git,
         "enter-settings" => u.app.focus = .Settings,
         "enter-stats" => u.app.focus = .Stats,
         "toggle-stats" => u.app.focus = if u.app.focus is .Stats { .Navigation } else { .Stats },
-        "exit-git-mode" | "escape-git-mode" | "exit-settings" | "exit-stats" => u.app.focus = .Navigation,
+        "exit-settings" | "exit-stats" => u.app.focus = .Navigation,
 
         "close-modal" | "close-overlay-modal" | "cancel-new-tab-modal" | "create-workspace-escape" => u.app.close_modal(),
         "project-picker-escape" => if u.app.current is .Some(_) { u.app.close_modal() },
@@ -252,8 +258,7 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
             u.save()
         }
         "confirm-update-selection" => u.confirm_update(),
-        // The rest belongs to the git, settings and stats views.
-        _ => {}
+        _ => { let _ = u.run_git(name, first) }
     }
 }
 

@@ -1,0 +1,598 @@
+// One UI under comparison: a program in a terminal with a throwaway home, and what a test can do to it.
+import { Terminal } from '@xterm/headless'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+
+export const say = (line: string): boolean => process.stdout.write(`${line}\n`)
+
+const README_OLD = `# Title
+
+Some *text* with **weight** and \`code\`.
+
+- one
+- two
+- three
+
+| Name | Size |
+| ---- | ---- |
+| a    | 1    |
+| b    | 2    |
+
+\`\`\`ts
+const a = 1
+const b = 2
+\`\`\`
+
+> A quote that stays.
+
+Last words.
+`
+const README_NEW = `# Title changed
+
+Some *text* with **more weight** and \`code\`, and a [link](https://example.com) that makes it a long line to wrap.
+
+- one
+- two and a half
+- three
+- four
+
+| Name | Size |
+| ---- | ---- |
+| a    | 1    |
+| c    | 3    |
+
+\`\`\`ts
+const a = 1
+const b = 3
+\`\`\`
+
+> A quote that stays.
+
+![drawing](docs/drawing.png)
+
+---
+
+Last words.
+`
+
+export interface Cell {
+  text: string
+  look: string
+}
+
+/** As hex; a palette colour is the grey `answer` gives for its index. */
+function colour(n = 0, rgb = false, none = true): string {
+  if (none) return '-'
+  return rgb ? n.toString(16).padStart(6, '0') : n.toString(16).padStart(2, '0').repeat(3)
+}
+
+/** One UI in one terminal, answering what a real terminal is asked. */
+/** The smallest PDF with a page for each text. */
+function pdf(texts: string[]): string {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Count ${texts.length} /Kids [${texts.map((_, i) => `${4 + i * 2} 0 R`).join(' ')}] >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ...texts.flatMap((text, i) => {
+      const drawn = `BT /F1 48 Tf 40 100 Td (${text}) Tj ET`
+      return [
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents ${5 + i * 2} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`,
+        `<< /Length ${drawn.length} >>\nstream\n${drawn}\nendstream`,
+      ]
+    }),
+  ]
+  let out = '%PDF-1.4\n'
+  const at = objects.map((o, i) => {
+    const start = out.length
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`
+    return start
+  })
+  const start = out.length
+  const table = at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')
+  return `${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`
+}
+
+export class Side {
+  readonly root: string
+  private measured = false
+  private readonly term: Terminal
+  private child: Bun.Subprocess | undefined
+  private last = Date.now()
+  private asked = ''
+  private at = '?'
+  private cut = ''
+  private readonly shown = new Map<string, string>()
+  output = 0
+  exited = false
+  leaving = false
+
+  constructor(
+    readonly name: string,
+    private readonly command: string[],
+    base: string,
+    private readonly cols: number,
+    private readonly rows: number
+  ) {
+    this.term = new Terminal({ allowProposedApi: true, cols, rows, scrollback: 0 })
+    // Emoji are as wide here as in the terminals people use.
+    const width = (code: number): 0 | 1 | 2 =>
+      Math.min(2, code < 32 ? 0 : Bun.stringWidth(String.fromCodePoint(code))) as 0 | 1 | 2
+    this.term.unicode.register({
+      charProperties: (code, before) => {
+        // The bits: whether it joins the cell before, then the width of the two.
+        const [own, held] = [width(code), (before >> 1) & 3]
+        const joins = own === 0 && held > 0
+        return ((joins ? Math.max(own, held) : own) << 1) | (joins ? 1 : 0)
+      },
+      version: 'aimux',
+      wcwidth: width,
+    })
+    this.term.unicode.activeVersion = 'aimux'
+    this.root = join(base, name)
+    for (const dir of ['h', 'r', 'bin', 'w', 'x'])
+      mkdirSync(join(this.root, dir), { recursive: true })
+    // Assistants that say where they are and wait. Never the real ones.
+    for (const name of ['claude', 'codex', 'opencode']) {
+      writeFileSync(
+        join(this.root, 'bin', name),
+        `#!/bin/sh
+case "$*" in
+  *TITLE:*)
+    echo "$*" > ${this.root}/prompted
+    sleep 1.5
+    printf 'TITLE: the fake title\\nBODY:\\nIts body.\\n'
+    exit ;;
+esac
+echo "I am ${name}"
+while read line; do
+  case "$line" in
+    work) printf '\\033[2J\\033[H✱ Thinking… (esc to interrupt)\\r\\n' ;;
+    ask) printf '\\033[2J\\033[HDo you want to edit foo.ts?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n' ;;
+    done) printf '\\033[2J\\033[H● Done.\\r\\n❯ \\r\\n' ;;
+    *) echo "you said $line" ;;
+  esac
+done
+`,
+        { mode: 0o755 }
+      )
+    }
+    writeFileSync(
+      join(this.root, 'bin', 'afplay'),
+      `#!/bin/sh\necho "$1 $2 $(basename "$3")" >> ${this.root}/played\n`,
+      { mode: 0o755 }
+    )
+    writeFileSync(
+      join(this.root, 'bin', 'edit'),
+      `#!/bin/sh\nprintf '\\033[2J\\033[Hediting %s\\r\\n' "$(basename "$1")"; read a\n`,
+      { mode: 0o755 }
+    )
+    writeFileSync(join(this.root, 'bin', 'pbcopy'), `#!/bin/sh\ncat > ${this.root}/copied\n`, {
+      mode: 0o755,
+    })
+    writeFileSync(join(this.root, 'bin', 'open'), `#!/bin/sh\necho "$1" >> ${this.root}/opened\n`, {
+      mode: 0o755,
+    })
+    // One repository for each project.
+    for (const repo of ['w', 'x']) {
+      const git = (...a: string[]): void => {
+        const date = '2026-01-01T00:00:00Z'
+        const env = { ...this.env(), GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
+        const done = Bun.spawnSync(['git', ...a], { cwd: join(this.root, repo), env })
+        if (done.exitCode !== 0) throw new Error(`git ${a.join(' ')}: ${done.stderr.toString()}`)
+      }
+      git('init', '-q', '-b', 'main')
+      git('config', 'user.email', 'a@b.c')
+      git('config', 'user.name', 'A')
+      writeFileSync(join(this.root, repo, 'file.txt'), 'one\ntwo\n')
+      git('add', '.')
+      git('commit', '-qm', 'first')
+      git('branch', 'dev')
+    }
+  }
+
+  env(): Record<string, string> {
+    return {
+      AIMUX_DISABLE_UPDATE_CHECK: '1',
+      AIMUX_PROFILE: 'cmp',
+      AIMUX_TM_IDLE_EXIT_MS: '1500',
+      COLORTERM: 'truecolor',
+      EDITOR: 'edit',
+      HOME: join(this.root, 'h'),
+      LANG: 'en_US.UTF-8',
+      PATH: `${join(this.root, 'bin')}:${join(process.execPath, '..')}:/usr/bin:/bin:/usr/sbin`,
+      PS1: '$ ',
+      SHELL: '/bin/sh',
+      TERM: 'xterm-256color',
+      TERM_PROGRAM: 'ghostty',
+      XDG_RUNTIME_DIR: join(this.root, 'r'),
+    }
+  }
+
+  get config(): string {
+    return join(this.root, 'h', '.config', 'aimux', 'cmp')
+  }
+
+  write(file: string, value: unknown): void {
+    mkdirSync(this.config, { recursive: true })
+    mkdirSync(join(this.config, file, '..'), { recursive: true })
+    const text = (typeof value === 'string' ? value : JSON.stringify(value, null, 2)).replaceAll(
+      '@',
+      `${this.root}/`
+    )
+    writeFileSync(join(this.config, file), text)
+  }
+
+  read(file: string): string {
+    const path = join(this.config, file)
+    return existsSync(path) ? readFileSync(path, 'utf8') : ''
+  }
+
+  start(): void {
+    this.exited = false
+    this.leaving = false
+    this.output = 0
+    this.term.reset()
+    const child = Bun.spawn(
+      ['/bin/sh', '-c', 'exec "$@" 2>>"$0"', join(this.root, 'stderr'), ...this.command],
+      {
+        cwd: join(this.root, 'w'),
+        env: this.env(),
+        terminal: {
+          cols: this.cols,
+          data: (_t: unknown, data: Uint8Array) => {
+            this.last = Date.now()
+            this.output += data.length
+            const text = Buffer.from(data).toString('latin1')
+            this.answer(text)
+            this.track(text)
+            this.term.write(data)
+          },
+          rows: this.rows,
+        },
+      } as unknown as Parameters<typeof Bun.spawn>[1]
+    )
+    this.child = child
+    void (async () => {
+      await child.exited
+      this.exited = true
+    })()
+  }
+
+  /** Follows the pictures the terminal was told to show: where each starts and the cells it takes. */
+  private track(text: string): void {
+    const all = this.cut + text
+    // eslint-disable-next-line no-control-regex
+    const re = /\x1b\[(\d+);(\d+)H|\x1b_G([^;\x1b]*)(?:;[^\x1b]*)?\x1b\\/g
+    let end = 0
+    for (const m of all.matchAll(re)) {
+      end = m.index + m[0].length
+      if (m[3] === undefined) {
+        this.at = `${m[2]},${m[1]}`
+        continue
+      }
+      const f = new Map(m[3].split(',').map((kv) => kv.split('=') as [string, string]))
+      const id = f.get('i') ?? ''
+      if (f.get('a') === 'd') this.shown.delete(id)
+      if (f.get('a') === 'p' && !f.has('U'))
+        this.shown.set(id, `${this.at} ${f.get('c') ?? '-'}x${f.get('r') ?? '-'}`)
+    }
+    this.cut = all.slice(Math.max(end, all.lastIndexOf('\x1b'))).slice(-9000)
+  }
+
+  /** The pictures on the screen now. */
+  pictures(): string {
+    return [...this.shown.values()].toSorted().join(' | ')
+  }
+
+  /** Answers the questions in what the program wrote, the way Ghostty does. */
+  private answer(text: string): void {
+    const all = this.asked + text
+    const re =
+      // eslint-disable-next-line no-control-regex
+      /\x1b\[>0?q|\x1b\[c|\x1b\[6n|\x1b\[\?u|\x1b\[14t|\x1b\[16t|\x1b_Gi=(\d+)[^;]*a=q[^\x1b]*\x1b\\|\x1b\[\?(\d+)\$p|\x1b\]4;(\d+);\?(?:\x07|\x1b\\)|\x1b\]1([012]);\?(?:\x07|\x1b\\)/g
+    let end = 0
+    for (const m of all.matchAll(re)) {
+      end = m.index + m[0].length
+      const q = m[0]
+      if (m[1] !== undefined) this.keys(`\x1b_Gi=${m[1]};OK\x1b\\`)
+      else if (q.includes('q')) this.keys('\x1bP>|ghostty 1.2.3\x1b\\')
+      else if (q === '\x1b[c') this.keys('\x1b[?62;22;52c')
+      else if (q === '\x1b[6n') this.keys('\x1b[1;1R')
+      else if (q === '\x1b[?u') this.keys('\x1b[?0u')
+      else if (q === '\x1b[14t' && !this.measured) {
+        // Asked again after a resize, where the old UI lets the answer through to the program.
+        this.measured = true
+        this.keys(`\x1b[4;${this.rows * 20};${this.cols * 10}t`)
+      } else if (q === '\x1b[16t') this.keys('\x1b[6;20;10t')
+      else if (m[2] !== undefined) this.keys(`\x1b[?${m[2]};2$y`)
+      else if (m[3] !== undefined) {
+        const v = Number(m[3]).toString(16).padStart(2, '0')
+        this.keys(`\x1b]4;${m[3]};rgb:${v}${v}/${v}${v}/${v}${v}\x1b\\`)
+      } else if (m[4] !== undefined)
+        this.keys(`\x1b]1${m[4]};rgb:${m[4] === '1' ? '1010/2020/3030' : 'd0d0/d0d0/d0d0'}\x1b\\`)
+    }
+    this.asked = all.slice(Math.max(end, all.length - 24))
+  }
+
+  keys(text: string): void {
+    ;(this.child as unknown as { terminal?: { write: (s: string) => void } })?.terminal?.write(text)
+  }
+
+  /** Waits until nothing was drawn for `quiet` ms. */
+  async settle(quiet = 350, limit = 6000): Promise<void> {
+    const end = Date.now() + limit
+    await Bun.sleep(120)
+    while (Date.now() - this.last < quiet && Date.now() < end) await Bun.sleep(20)
+    await new Promise<void>((done) => this.term.write('', done))
+  }
+
+  async until(ok: () => boolean, limit = 8000): Promise<boolean> {
+    const end = Date.now() + limit
+    while (!ok()) {
+      if (Date.now() > end) return false
+      await Bun.sleep(30)
+    }
+    return true
+  }
+
+  /** Presses one key after the other, as a person does. */
+  async tap(all: string): Promise<void> {
+    for (const key of all) {
+      this.keys(key)
+      await Bun.sleep(60)
+    }
+  }
+
+  /** Runs git in the first project's repository. */
+  git(...a: string[]): void {
+    const date = '2026-01-02T00:00:00Z'
+    const env = { ...this.env(), GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
+    const done = Bun.spawnSync(['git', ...a], { cwd: join(this.root, 'w'), env })
+    if (done.exitCode !== 0) throw new Error(`git ${a.join(' ')}: ${done.stderr.toString()}`)
+  }
+
+  put(file: string, text: string | Uint8Array): void {
+    mkdirSync(join(this.root, 'w', file, '..'), { recursive: true })
+    writeFileSync(join(this.root, 'w', file), text)
+  }
+
+  /** Changes of every kind in the first project: two commits ahead, staged, unstaged and new files. */
+  fill(): void {
+    const code = Array.from({ length: 90 }, (_, i) => `export const n${i} = ${i} // number ${i}`)
+    this.put('src/lib/code.ts', `${code.join('\n')}\n`)
+    this.put('src/lib/deep/only/here.ts', 'const a = 1\n')
+    this.put('src/gone.ts', 'const gone = true\n')
+    this.put('src/old-name.ts', 'const one = 1\nconst two = 2\nconst three = 3\nconst four = 4\n')
+    this.put('README.md', README_OLD)
+    this.put('data.bin', new Uint8Array([0, 1, 2, 3, 0, 255]))
+    this.git('add', '.')
+    this.git('commit', '-qm', 'second')
+    this.git('update-ref', 'refs/remotes/origin/main', 'HEAD~1')
+    this.git('config', 'branch.main.remote', 'origin')
+    this.git('config', 'branch.main.merge', 'refs/heads/main')
+    this.git('config', 'remote.origin.url', join(this.root, 'nowhere'))
+    this.git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+    code[4] = "export const n4 = 'a string that is changed' // number four"
+    code.splice(40, 3, 'export function added(x: number): string {', '\treturn `${x}`', '}')
+    code.push('// the end')
+    this.put('src/lib/code.ts', `${code.join('\n')}\n`)
+    this.put('README.md', README_NEW)
+    this.put('data.bin', new Uint8Array([0, 9, 9, 9, 0, 255, 7]))
+    this.git('mv', 'src/old-name.ts', 'src/new-name.ts')
+    this.git('rm', '-q', 'src/gone.ts')
+    this.put('src/lib/deep/only/here.ts', 'const a = 2\nconst b = 3\n')
+    this.git('add', 'src/lib/deep')
+    this.put('src/fresh.ts', `const long = '${'wide '.repeat(40)}'\nexport default long\n`)
+    this.put('notes/todo.txt', 'écrire à 日本語\n')
+  }
+
+  /** A repository of pictures: changed, new and deleted ones, a PDF, and a page that shows one. */
+  paint(): void {
+    const own = join(import.meta.dir, '..', '..', 'assets', 'demo-images')
+    const file = (name: string): Uint8Array => readFileSync(join(own, name))
+    for (const tool of ['pdftoppm', 'pdfinfo', 'pdftotext']) {
+      const path = Bun.which(tool)
+      if (path !== null) symlinkSync(path, join(this.root, 'bin', tool))
+    }
+    this.put('a.png', file('square-red.png'))
+    this.put('gone.jpg', file('square-blue.jpg'))
+    this.put('paper.pdf', pdf(['one', 'two', 'three', 'four']))
+    this.put('page.md', '# Page\n')
+    this.git('add', '.')
+    this.git('commit', '-qm', 'pictures')
+    this.put(
+      'a.png',
+      readFileSync(join(own, '..', '..', 'src/ui/terminal-graphics/sprites/working@150/1.png'))
+    )
+    this.git('rm', '-q', 'gone.jpg')
+    this.put('new.jpg', file('square-blue.jpg'))
+    this.put('vector.svg', file('vector.svg'))
+    this.put('broken.png', 'this is no image')
+    this.put('paper.pdf', pdf(['one', 'zwei', 'drei', 'four', 'five']))
+    this.put('page.md', '# Page\n\nBefore.\n\n![a square](a.png)\n\nAfter.\n')
+  }
+
+  /** Puts a `gh` that knows one pull request in reach. */
+  hub(state: 'broken' | 'merged' | 'open'): void {
+    const checks = [
+      ['build', 'CI', 'COMPLETED', 'SUCCESS'],
+      ['lint', 'CI', 'COMPLETED', 'FAILURE'],
+      ['deploy', 'Release', 'COMPLETED', 'SKIPPED'],
+    ].map(([name, workflowName, status, conclusion]) => ({
+      __typename: 'CheckRun',
+      completedAt: '2026-01-01T00:01:12Z',
+      conclusion,
+      detailsUrl: `https://example.com/${name}`,
+      name,
+      startedAt: '2026-01-01T00:00:00Z',
+      status,
+      workflowName,
+    }))
+    const pr = {
+      additions: 12,
+      baseRefName: 'dev',
+      body: 'Adds the thing.\n\n- one\n- two\n- three\n- four\n- five\n- six\n',
+      changedFiles: 3,
+      deletions: 4,
+      headRefName: 'main',
+      isDraft: false,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'UNSTABLE',
+      number: 42,
+      reviewDecision: '',
+      state: state === 'merged' ? 'MERGED' : 'OPEN',
+      statusCheckRollup: checks,
+      title: 'Add the thing that everyone has been waiting for',
+      url: 'https://example.com/pull/42',
+    }
+    writeFileSync(
+      join(this.root, 'bin', 'gh'),
+      `#!/bin/sh
+echo "$*" >> ${this.root}/asked
+case "$1 $2" in
+  "pr view") ${state === 'broken' ? 'echo "HTTP 401: Bad credentials" >&2; exit 1' : `cat ${this.root}/pr.json`} ;;
+  "repo view") echo '{"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":true}' ;;
+  "auth status") printf 'github.com\\n  ✓ Logged in to github.com account ada (keyring)\\n  - Active account: true\\n\\n  ✓ Logged in to github.com account bob (keyring)\\n  - Active account: false\\n' ;;
+esac
+`,
+      { mode: 0o755 }
+    )
+    writeFileSync(join(this.root, 'pr.json'), JSON.stringify(pr))
+  }
+
+  /** Changes a file in the workspace aimux made. */
+  dirty(): void {
+    const root = join(this.root, 'h', '.local', 'share', 'aimux', 'worktrees', 'alpha')
+    for (const d of readdirSync(root).filter((name) => !name.startsWith('.')))
+      writeFileSync(join(root, d, 'file.txt'), 'one\nthree\nfour\n')
+  }
+
+  /** Runs an aimux command beside the UI. */
+  async cli(...words: string[]): Promise<void> {
+    const child = Bun.spawn([...this.command, ...words], {
+      cwd: join(this.root, 'w'),
+      env: this.env(),
+      stderr: 'pipe',
+      stdout: 'pipe',
+    })
+    if ((await child.exited) !== 0)
+      say(`      ${this.name}: ${words.join(' ')}: ${await new Response(child.stderr).text()}`)
+  }
+
+  resize(width: number, height: number): void {
+    this.term.resize(width, height)
+    ;(
+      this.child as unknown as { terminal?: { resize: (c: number, r: number) => void } }
+    ).terminal?.resize(width, height)
+  }
+
+  /** Ends the daemon under the UI, which has to notice and start another. */
+  loseDaemon(): void {
+    const dir = join(this.root, 'r')
+    const file = readdirSync(dir, { recursive: true }).find((f) => String(f).endsWith('daemon.pid'))
+    if (file === undefined) throw new Error('no daemon.pid')
+    const pid = Number(readFileSync(join(dir, String(file)), 'utf8'))
+    if (!this.pids().includes(pid)) throw new Error(`${pid} is not ours`)
+    process.kill(pid, 'SIGTERM')
+  }
+
+  /** Leaves a daemon of an older version running, which speaks another protocol. */
+  oldDaemon(): void {
+    const dir = join(this.root, 'r', 'aimux-cmp')
+    mkdirSync(dir, { mode: 0o700, recursive: true })
+    const file = join(this.root, 'old-daemon.ts')
+    writeFileSync(
+      file,
+      `import { chmodSync } from 'node:fs'
+const path = process.argv[2]
+Bun.listen({ unix: path, socket: { data(s, data) {
+  const id = /"id":"([^"]*)"/.exec(data.toString())?.[1]
+  const text = JSON.stringify({ id, payload: { message: 'unsupported protocol' }, type: 'error' })
+  s.write(text.length + '\\n' + text)
+} } })
+chmodSync(path, 0o600)
+`
+    )
+    Bun.spawn([process.execPath, file, join(dir, 'daemon.sock')], {
+      env: this.env(),
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+  }
+
+  /** Asks the UI to quit, and waits for it. */
+  async quit(): Promise<void> {
+    this.keys('\x03')
+    await this.until(() => this.exited)
+    this.leaving = true
+  }
+
+  screen(): Cell[][] {
+    const buffer = this.term.buffer.active
+    const out: Cell[][] = []
+    for (let y = 0; y < this.term.rows; y++) {
+      const line = buffer.getLine(buffer.baseY + y)
+      const row: Cell[] = []
+      for (let x = 0; x < this.cols; x++) {
+        const c = line?.getCell(x)
+        const text = c?.getChars() ?? ''
+        const bg = colour(c?.getBgColor(), c?.isBgRGB(), c?.isBgDefault())
+        // The old scroll bar's thumb depends on what the list showed before, so it is left out.
+        const blank = text === '' || bg === '252527'
+        row.push({
+          look: `${colour(c?.getFgColor(), c?.isFgRGB(), c?.isFgDefault())}/${bg}`,
+          text: blank && c?.getWidth() !== 0 ? ' ' : text,
+        })
+      }
+      out.push(row)
+    }
+    return out
+  }
+
+  text(): string[] {
+    return this.screen().map((r) =>
+      r
+        .map((c) => c.text)
+        .join('')
+        .trimEnd()
+        .replaceAll(`/${this.name}/`, '/S/')
+        // Worktrees are named after a colour drawn at random.
+        .replace(/aimux\/[a-z]+/, 'aimux/COLOUR')
+        // Each has a version of its own.
+        .replace(/[\s\ue0b2]*v\d+\.\d+\.\d+$/, '')
+    )
+  }
+
+  has(text: string): boolean {
+    return this.text().some((l) => l.includes(text))
+  }
+
+  pids(): number[] {
+    const run = `XDG_RUNTIME_DIR=${join(this.root, 'r')}`
+    const list = Bun.spawnSync(['ps', 'axeww', '-o', 'pid=,command=']).stdout.toString()
+    return list
+      .split('\n')
+      .filter((line) => line.split(' ').includes(run))
+      .map((line) => Number.parseInt(line, 10))
+      .filter((pid) => pid > 1 && pid !== process.pid)
+  }
+
+  async stop(): Promise<void> {
+    const pids = this.pids()
+    this.child?.kill('SIGKILL')
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGTERM')
+      } catch {
+        // Already gone.
+      }
+    }
+    await Bun.sleep(100)
+  }
+}

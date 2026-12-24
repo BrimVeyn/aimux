@@ -29,6 +29,13 @@ pub enum Job {
     Connect { replace: bool },
     /// What a start of aimux leaves on the machine: its shell completion and, when asked for, Claude's hooks.
     Settle { claude_hooks: bool },
+    /// Asks git, or tells it to do something.
+    Git { path: str, about: About, request: aimux.git.Request },
+    Draw { name: str, source: Source },
+    /// Counts the pages of the two sides of a PDF and compares them.
+    ReadPdf { key: str, before: Option<str>, after: Option<str> },
+    /// Has an assistant write the commit message for the changes `mark` names.
+    Suggest { path: str, mark: str, assistant: str, model: Option<str>, staged: bool, tail: str, timeout_ms: u64 },
     /// Plays a sound with whichever player there is.
     Play { path: str, volume: f64 },
     Measure { of: Vec<Measure> },
@@ -54,6 +61,10 @@ pub enum Answer {
     Connected { client: aimux.ipc.Client },
     /// The daemon that runs is not one this version can use.
     Outdated,
+    Git { path: str, about: About, said: aimux.git.Answer },
+    Drawn { name: str, drawing: Drawing },
+    Pages { pages: Pages },
+    Suggested { mark: str, message: Option<(str, str)> },
     Unreachable { message: str, replacing: bool },
     Measured { asked: Vec<str>, drift: Vec<(str, Drift)> },
     Bases { project: str, branches: Vec<str>, preferred: Option<str> },
@@ -75,12 +86,26 @@ pub enum Answer {
 }
 
 /// Whether it changes a repository. Those run one at a time, in order.
-pub fn Job.changes_git(j: Job) -> bool { j is .Create { .. } | .Remove { .. } | .Move { .. } | .PruneBranches { .. } }
+pub fn Job.changes_git(j: Job) -> bool {
+    if j is .Git { about, .. } { return about is .Change { .. } | .Commit { .. } | .AutoCommit { .. } | .Push | .Checkout }
+    j is .Create { .. } | .Remove { .. } | .Move { .. } | .PruneBranches { .. }
+}
 
 pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
     match job {
         // The dialler has it; see `dial`.
         .Connect { .. } => .Nothing,
+        .Git { path, about, request } => .Git { path: path.clone(), about: about.clone(), said: aimux.git.answer(request) },
+        .Draw { name, source } => .Drawn { name: name.clone(), drawing: draw_source(source) },
+        .ReadPdf { key, before, after } => .Pages { pages: compare_pdf(key, before, after) },
+        .Suggest { path, mark, assistant, model, staged, tail, timeout_ms } => {
+            let message: Option<(str, str)> = .None
+            if commit_prompt(path, staged, tail) is .Some(prompt) && aimux.hooks.one_shot(assistant, prompt, model) is .Some(argv) {
+                let said = aimux.proc.run_spec(aimux.proc.Spec { argv: argv.clone(), cwd: path.clone(), timeout_ms })
+                if said.ok() { message = read_commit(said.stdout) }
+            }
+            .Suggested { mark: mark.clone(), message }
+        }
         .Settle { claude_hooks } => {
             aimux.cli.install_completion_once()
             if claude_hooks && !aimux.hooks.install_claude_hooks() {

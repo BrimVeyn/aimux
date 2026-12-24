@@ -51,3 +51,22 @@ test "each player is told the volume its own way" {
     assert player_args("/usr/bin/mpv", "/s/a.wav", 50.0).contains("--volume=50")
     assert player_args("/usr/bin/aplay", "/s/a.wav", 50.0) == ["/usr/bin/aplay", "/s/a.wav"]
 }
+
+test "a commit message is read whatever comes around it" {
+    let (title, body) = read_commit("Sure:\nTITLE: fix the thing\nBODY:\n\none\ntwo\n") ?? ("", "")
+    assert title == "fix the thing"
+    assert body == "one\ntwo"
+    assert read_commit("BODY:\nno title") is .None
+    assert (read_commit("TITLE: alone") ?? ("", "x")).1 == ""
+}
+
+test "pages are listed in runs and compared one by one" {
+    assert runs_of([2, 3, 4, 7]) == "2–4, 7"
+    assert runs_of([]) == ""
+    assert differing(["a", "b"], ["a", "c", "d"]) == [2u64, 3]
+}
+
+test "sizes read like sizes" {
+    assert show_bytes(12) == "12 B"
+    assert show_bytes(1536) == "1.5 KB"
+}

@@ -21,6 +21,7 @@ priv fn Ui.draw_widget(mut u: Ui, id: str, r: aimux.state.Rect) {
     match id {
         "projects" => u.draw_projects(r),
         "setup" => u.draw_setup(r),
+        "git" => u.draw_git(r),
         _ => { let _ = u.canvas.text(r.x + 1, r.y, r.w - 2, widget_label(id), u.themes.palette.text, PLAIN) },
     }
 }

@@ -67,6 +67,10 @@ pub fn Ui.draw_status(mut u: Ui, r: aimux.state.Rect) {
         let shown = u.colors_of(path) ?? u.short_path(path)
         about.push(Bit { text: "  ·  $shown", ink: p.muted, back: .Some(tile) })
     }
+    if u.app.focus is .Git && !u.modal_focus() {
+        if u.git.mode.head_offset > 0 { about.push(Bit { text: "  ·  HEAD~${u.git.mode.head_offset}", ink: p.muted, back: .Some(tile) }) }
+        if u.git.mode.against_base { about.push(Bit { text: "  ·  vs base", ink: p.muted, back: .Some(tile) }) }
+    }
     about.push(Bit { text: " ", ink: p.muted, back: .Some(tile) })
     // What does not fit is cut, never the version.
     let room = std.num.max(0, r.w - used - tail - std.text.str_width(right).to_i64())
@@ -89,6 +93,14 @@ priv fn Ui.colors_of(u: Ui, path: str) -> Option<str> {
 priv const HINTS: u64 = 6
 
 /// The first few keys of the mode, then the one for help.
+const STAGING: [str; 4] = ["Stage", "Unstage/delete", "Commit", "Push"]
+const OBVIOUS: [str; 4] = ["Sections", "Settings of the section", "Next", "Prev"]
+
+priv fn is_one_of(word: str, words: [str; 4]) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
 priv fn Ui.hints(u: Ui) -> str {
     let mode = u.hint_mode()
     if mode == "" { return "" }
@@ -100,6 +112,9 @@ priv fn Ui.hints(u: Ui) -> str {
             if help == "" { help = "${d.keys} Help" }
             continue
         }
+        // What was committed cannot be staged, and what is on the settings screen says itself.
+        if mode == "git-mode" && u.git.mode.head_offset > 0 && is_one_of(d.description, STAGING) { continue }
+        if mode == "settings" && is_one_of(d.description, OBVIOUS) { continue }
         if shown.len() < HINTS && !(shown.any { s => s.ends_with(" ${d.description}") }) { shown.push("${d.keys} ${d.description}") }
     }
     let right = std.text.join(shown, "  ·  ")

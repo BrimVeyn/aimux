@@ -1,0 +1,499 @@
+/// A Markdown document drawn as one, with what changed in it.
+namespace aimux.ui
+
+/// A row of the page. With the sides next to each other `other` is the new one.
+pub struct PageRow {
+    pub line: Line,
+    pub other: Option<Line> = .None,
+}
+
+/// Tall enough to make out a screenshot, short enough that a page is not mostly pictures.
+const PICTURE_ROWS: u64 = 12
+
+const NOT_MADE: (i64, bool, bool) = (0, false, false)
+
+pub struct Page {
+    /// The document it was made from; empty when it has to be made again.
+    pub key: str = "",
+    pub entries: Vec<aimux.diff.Entry> = [],
+    /// The long unchanged runs opened, by where they start.
+    pub opened: Vec<u64> = [],
+    pub rows: Vec<PageRow> = [],
+    /// The pictures: their row, on the new side or not, and their address.
+    pub art: Vec<(u64, bool, str)> = [],
+    pub first: i64 = 0,
+    /// The width, side by side or not, everything opened or not.
+    pub made_for: (i64, bool, bool) = NOT_MADE,
+    /// The theme the rows are in.
+    pub theme: str = "",
+}
+
+@derive(Copy, Eq, Show)
+enum Half { Both, Old, New }
+
+@derive(Copy, Eq, Show)
+enum Mark { Same, Added, Removed, Changed }
+
+const ITALIC: terminal.Attr = terminal.ATTR_ITALIC
+const STRIKE: terminal.Attr = terminal.ATTR_STRIKE
+const UNDERLINE: terminal.Attr = terminal.ATTR_UNDERLINE
+const RULE_CELLS: i64 = 40
+const MOST_COLUMN: i64 = 32
+
+priv fn Half.keeps(h: Half, op: aimux.diff.Op) -> bool {
+    match h {
+        .Both => true,
+        .Old => op != .Add,
+        .New => op != .Del,
+    }
+}
+
+/// Styled text cut into lines between words.
+fn wrap_bits(bits: Vec<Bit>, width: i64) -> Vec<Vec<Bit>> {
+    let text = ""
+    for b in bits { text.push(b.text) }
+    let out: Vec<Vec<Bit>> = []
+    for (from, to) in wrap_ranges(text, width) {
+        let line: Vec<Bit> = []
+        let at: u64 = 0
+        for b in bits {
+            let a = std.num.max(from, at)
+            let z = std.num.min(to, at + b.text.len())
+            if a < z { line.push(Bit { text: b.text[a - at..z - at].clone(), ink: b.ink, attr: b.attr, back: b.back }) }
+            at += b.text.len()
+        }
+        out.push(line)
+    }
+    out
+}
+
+struct PageInks {
+    code: DiffInks,
+    panel: aimux.theme.Ink,
+    text: aimux.theme.Ink,
+    heading: aimux.theme.Ink,
+    link: aimux.theme.Ink,
+    inline: aimux.theme.Ink,
+    quote: aimux.theme.Ink,
+    em: aimux.theme.Ink,
+    strong: aimux.theme.Ink,
+    rule: aimux.theme.Ink,
+    item: aimux.theme.Ink,
+    number: aimux.theme.Ink,
+    /// Pictures that can be shown.
+    ready: Vec<str> = [],
+    image: aimux.theme.Ink,
+    image_text: aimux.theme.Ink,
+    block: aimux.theme.Ink,
+    mark_added: aimux.theme.Ink,
+    mark_removed: aimux.theme.Ink,
+}
+
+priv fn Ui.page_inks(u: Ui) -> PageInks {
+    let t = u.themes
+    PageInks {
+        code: u.diff_inks(), panel: t.palette.panel, text: t.token("markdownText"), heading: t.token("markdownHeading"),
+        link: t.token("markdownLink"), inline: t.token("markdownCode"), quote: t.token("markdownBlockQuote"),
+        em: t.token("markdownEmph"), strong: t.token("markdownStrong"), rule: t.token("markdownHorizontalRule"),
+        item: t.token("markdownListItem"), number: t.token("markdownListEnumeration"), image: t.token("markdownImage"),
+        image_text: t.token("markdownImageText"), block: t.token("markdownCodeBlock"),
+        mark_added: t.token("diffHighlightAdded"), mark_removed: t.token("diffHighlightRemoved"),
+    }
+}
+
+priv fn PageInks.mark(i: PageInks, op: aimux.diff.Op) -> Option<aimux.theme.Ink> {
+    match op {
+        .Add => .Some(i.mark_added),
+        .Del => .Some(i.mark_removed),
+        .Same => .None,
+    }
+}
+
+priv fn PageInks.styled(i: PageInks, pieces: Vec<aimux.diff.Piece>, ink: aimux.theme.Ink, attr: terminal.Attr, half: Half) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for p in pieces {
+        if !half.keeps(p.op) { continue }
+        let s = p.style
+        let how = attr
+        if s.strong { how = terminal.attr_with(how, BOLD) }
+        if s.em { how = terminal.attr_with(how, ITALIC) }
+        if s.del || p.op == .Del { how = terminal.attr_with(how, STRIKE) }
+        if s.link { how = terminal.attr_with(how, UNDERLINE) }
+        let colour = if s.code { i.inline } else if s.link { i.link } else if s.strong { i.strong } else if s.em { i.em } else { ink }
+        out.push(Bit { text: p.text.clone(), ink: colour, attr: how, back: i.mark(p.op) })
+    }
+    out
+}
+
+priv fn kept(spans: Vec<aimux.diff.Span>) -> Vec<aimux.diff.Piece> {
+    let out: Vec<aimux.diff.Piece> = []
+    for s in spans { out.push(aimux.diff.Piece { op: .Same, style: s.style, text: s.text.clone() }) }
+    out
+}
+
+/// `lead` before the first line, and as much space before the others.
+priv fn hang(lead: Vec<Bit>, lines: Vec<Vec<Bit>>) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    let pad = ""
+    for _ in 0..width_of(lead) { pad.push(" ") }
+    for l in lines {
+        let row: Vec<Bit> = if out.len() == 0 { lead.clone() } else { [bit(pad, aimux.theme.CLEAR)] }
+        for b in l { row.push(b.clone()) }
+        out.push(row)
+    }
+    out
+}
+
+/// The lines of a unit. With `next`, `one` turned into it and both are told apart.
+priv fn PageInks.unit(i: PageInks, one: aimux.diff.Unit, next: Option<aimux.diff.Unit>, half: Half, width: i64) -> Vec<Vec<Bit>> {
+    let shown = if next is .Some(n) && half != .Old { n.clone() } else { one.clone() }
+    match shown.kind {
+        .Heading | .Paragraph | .Item => {
+            let ink = if shown.quote { i.quote } else { i.text }
+            let pieces = if next is .Some(n) { aimux.diff.compare_spans(one.spans, n.spans) } else { kept(shown.spans) }
+            let attr = if shown.quote { ITALIC } else { PLAIN }
+            if shown.kind == .Heading {
+                let marks = ""
+                for _ in 0..shown.level { marks.push("#") }
+                let lead: Vec<Bit> = [bit("$marks ", i.code.muted)]
+                return hang(lead, wrap_bits(i.styled(pieces, i.heading, BOLD, half), width - width_of(lead)))
+            }
+            if shown.kind == .Paragraph { return wrap_bits(i.styled(pieces, ink, attr, half), width) }
+            let first = if shown.marker.len() > 0 { shown.marker.byte(0) } else { ' ' }
+            let colour = if first >= '0' && first <= '9' { i.number } else { i.item }
+            let lead: Vec<Bit> = []
+            if next is .Some(n) && n.marker != one.marker {
+                if half != .New { lead.push(Bit { text: one.marker.clone(), ink: colour, attr: STRIKE, back: .Some(i.mark_removed) }) }
+                if half != .Old { lead.push(Bit { text: n.marker.clone(), ink: colour, back: .Some(i.mark_added) }) }
+            } else {
+                lead.push(bit(shown.marker, colour))
+            }
+            lead.push(bit(" ", colour))
+            return hang(lead, wrap_bits(i.styled(pieces, ink, attr, half), width - width_of(lead)))
+        }
+        .Code => return i.block_lines(one, next, shown.lang, half, width)
+        .Table => return i.table(one, next, half)
+        .Image => {
+            let alt = shown.lines.get_cloned(0) ?? ""
+            let label: Vec<Bit> = [bit(if alt == "" { "image" } else { alt }, i.image_text), bit(" ${shown.src}", i.code.muted)]
+            let out: Vec<Vec<Bit>> = []
+            if i.ready.any({ s => s == shown.src }) { for _ in 0..PICTURE_ROWS { out.push([]) } }
+            out.push(label)
+            return out
+        }
+        .Html => {
+            let out: Vec<Vec<Bit>> = []
+            for l in wrap_text(std.text.join(shown.lines, "\n"), width) { out.push([bit(l, i.code.muted)]) }
+            return out
+        }
+        .Rule => {
+            let text = ""
+            for _ in 0..std.num.min(width, RULE_CELLS) { text.push("─") }
+            return [[bit(text, i.rule)]]
+        }
+    }
+}
+
+/// Fills a line of bits up to `width` with `back`, which also goes under those without a surface.
+priv fn filled(bits: Vec<Bit>, width: i64, back: aimux.theme.Ink) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for b in bits { out.push(Bit { text: b.text.clone(), ink: b.ink, attr: b.attr, back: if b.back is .None { .Some(back) } else { b.back } }) }
+    let rest = ""
+    for _ in 0..width - width_of(bits) { rest.push(" ") }
+    if rest != "" { out.push(Bit { text: rest, ink: back, back: .Some(back) }) }
+    out
+}
+
+priv fn PageInks.block_lines(i: PageInks, one: aimux.diff.Unit, next: Option<aimux.diff.Unit>, lang: str, half: Half, width: i64) -> Vec<Vec<Bit>> {
+    let lines: Vec<(aimux.diff.Op, str)> = []
+    if next is .Some(n) {
+        for s in aimux.diff.script(one.lines, n.lines) {
+            if half.keeps(s.op) { lines.push((s.op, if s.op == .Del { one.lines[s.a].clone() } else { n.lines[s.b].clone() })) }
+        }
+    } else {
+        for l in one.lines { lines.push((.Same, l.clone())) }
+    }
+    let out: Vec<Vec<Bit>> = []
+    if lang != "" { out.push(filled([bit(" $lang", i.code.muted)], width, i.panel)) }
+    let lexer = syntax.start(aimux.diff.language("x.$lang"))
+    let spans: Vec<syntax.Span> = []
+    for (op, text) in lines {
+        let row: Vec<Bit> = []
+        if lang == "" {
+            row.push(bit(text, i.block))
+        } else {
+            syntax.lex_line(mut lexer, text, mut spans)
+            for s in spans { row.push(bit(text[s.start..s.end].clone(), i.code.of(s.tone))) }
+        }
+        for b in mut row { b.text = b.text.replace("\t", aimux.diff.TAB) }
+        let back = match op {
+            .Add => i.code.added_back,
+            .Del => i.code.removed_back,
+            .Same => i.panel,
+        }
+        // One cell of the panel on each side.
+        let whole: Vec<Bit> = [Bit { text: " ", ink: i.panel, back: .Some(i.panel) }]
+        for b in filled(clip_bits(row, width - 2), width - 2, back) { whole.push(b.clone()) }
+        out.push(filled(whole, width, i.panel))
+    }
+    out
+}
+
+fn clip_bits(bits: Vec<Bit>, max: i64) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    let left = max
+    for b in bits {
+        if left <= 0 { break }
+        let text = prefix(b.text, left)
+        left -= std.text.str_width(text).to_i64()
+        out.push(Bit { text, ink: b.ink, attr: b.attr, back: b.back })
+    }
+    out
+}
+
+priv fn row_key(cells: Vec<Vec<aimux.diff.Span>>) -> str {
+    let out = ""
+    for c in cells { for s in c { out.push(s.text) }; out.push("\u{0}") }
+    out
+}
+
+priv fn cell_width(cell: Vec<aimux.diff.Span>) -> i64 {
+    let text = ""
+    for s in cell { text.push(s.text) }
+    let most: i64 = 0
+    for l in text.split("\n") { most = std.num.max(most, std.text.str_width(l).to_i64()) }
+    most
+}
+
+priv fn PageInks.table(i: PageInks, one: aimux.diff.Unit, next: Option<aimux.diff.Unit>, half: Half) -> Vec<Vec<Bit>> {
+    let shown = if next is .Some(n) && half != .Old { n.clone() } else { one.clone() }
+    if shown.rows.len() == 0 { return [] }
+    let rows: Vec<(aimux.diff.Op, Vec<Vec<aimux.diff.Span>>)> = [(.Same, shown.rows[0].clone())]
+    if next is .Some(n) {
+        let a: Vec<str> = []
+        let b: Vec<str> = []
+        for r in 1..one.rows.len() { a.push(row_key(one.rows[r])) }
+        for r in 1..n.rows.len() { b.push(row_key(n.rows[r])) }
+        for s in aimux.diff.script(a, b) {
+            if half.keeps(s.op) { rows.push((s.op, if s.op == .Del { one.rows[s.a + 1].clone() } else { n.rows[s.b + 1].clone() })) }
+        }
+    } else {
+        for r in 1..shown.rows.len() { rows.push((.Same, shown.rows[r].clone())) }
+    }
+    let widths: Vec<i64> = []
+    for (_, cells) in rows {
+        for c in 0..cells.len() {
+            let w = std.num.clamp(cell_width(cells[c]), 3, MOST_COLUMN)
+            if c < widths.len() { widths[c] = std.num.max(widths[c], w) } else { widths.push(w) }
+        }
+    }
+    let out: Vec<Vec<Bit>> = []
+    for r in 0..rows.len() {
+        let op = rows[r].0
+        let attr = terminal.attr_with(if r == 0 { BOLD } else { PLAIN }, if op == .Del { STRIKE } else { PLAIN })
+        let cells: Vec<Vec<Vec<Bit>>> = []
+        let tall: u64 = 1
+        for c in 0..widths.len() {
+            let text: Vec<Vec<Bit>> = if c < rows[r].1.len() { wrap_bits(i.styled(kept(rows[r].1[c]), i.text, attr, .Both), widths[c]) } else { [] }
+            tall = std.num.max(tall, text.len())
+            cells.push(text)
+        }
+        let back: Option<aimux.theme.Ink> = if r == 0 { .Some(i.panel) } else {
+            match op { .Add => .Some(i.code.added_back), .Del => .Some(i.code.removed_back), .Same => .None }
+        }
+        for y in 0..tall {
+            let line: Vec<Bit> = [bit(" ", i.text)]
+            for c in 0..widths.len() {
+                if c > 0 { line.push(bit("  ", i.text)) }
+                let used: i64 = 0
+                if y < cells[c].len() { for b in cells[c][y] { used += std.text.str_width(b.text).to_i64(); line.push(b.clone()) } }
+                let pad = ""
+                for _ in 0..widths[c] - used { pad.push(" ") }
+                line.push(bit(pad, i.text))
+            }
+            line.push(bit(" ", i.text))
+            out.push(if back is .Some(ink) { filled(line, 0, ink) } else { line })
+        }
+    }
+    out
+}
+
+/// A unit on its side of the page, with the sign of what happened to it.
+priv fn PageInks.block(i: PageInks, one: aimux.diff.Unit, next: Option<aimux.diff.Unit>, half: Half, tone: Mark, width: i64) -> Vec<Line> {
+    let (sign, ink) = match tone {
+        .Added => ("+ ", i.code.added),
+        .Removed => ("- ", i.code.removed),
+        .Changed => ("~ ", i.code.muted),
+        .Same => ("  ", i.code.muted),
+    }
+    let fill: Option<aimux.theme.Ink> = match tone {
+        .Added => .Some(i.code.added_back),
+        .Removed => .Some(i.code.removed_back),
+        _ => .None,
+    }
+    let indent = one.indent.to_i64() * 2 + if one.quote { 2 } else { 0 }
+    let pad = ""
+    for _ in 0..indent { pad.push(" ") }
+    let out: Vec<Line> = []
+    for bits in i.unit(one, next, half, std.num.max(1, width - 2 - indent)) {
+        let l = Line { bits: [bit(if out.len() == 0 { sign } else { "  " }, ink), bit(pad, ink)], fill }
+        for b in bits { l.bits.push(b.clone()) }
+        out.push(l)
+    }
+    out
+}
+
+/// Both versions of it can be shown in one place.
+priv fn edits_in_place(k: aimux.diff.UnitKind) -> bool { k is .Heading | .Item | .Paragraph | .Code | .Table }
+
+priv fn PageInks.entry(i: PageInks, e: aimux.diff.Entry, half: Half, width: i64) -> Vec<Line> {
+    let old = e.old.clone() ?? aimux.diff.Unit { kind: .Rule }
+    let new = e.new.clone() ?? old.clone()
+    match e.change {
+        .Same => i.block(if half == .Old { old } else { new }, .None, half, .Same, width),
+        .Added => if half == .Old { [] } else { i.block(new, .None, half, .Added, width) },
+        .Removed => if half == .New { [] } else { i.block(old, .None, half, .Removed, width) },
+        .Modified => {
+            if edits_in_place(old.kind) { return i.block(old, .Some(new), half, .Changed, width) }
+            let out: Vec<Line> = []
+            if half != .New { for l in i.block(old, .None, half, .Removed, width) { out.push(l.clone()) } }
+            if half != .Old { for l in i.block(new, .None, half, .Added, width) { out.push(l.clone()) } }
+            out
+        }
+    }
+}
+
+priv fn kind_of(e: aimux.diff.Entry) -> aimux.diff.UnitKind {
+    let u = if e.change == .Removed { e.old.clone() } else { e.new.clone() }
+    (u.map { move x => x.kind }) ?? .Rule
+}
+
+priv fn page_rows(i: PageInks, entries: Vec<aimux.diff.Entry>, opened: Vec<u64>, all: bool, split: bool, width: i64) -> (Vec<PageRow>, i64, Vec<(u64, bool, str)>) {
+    let rows: Vec<PageRow> = []
+    let art: Vec<(u64, bool, str)> = []
+    let first: i64 = -1
+    let before: Option<aimux.diff.UnitKind> = .None
+    let left = if split { (width - 1 + 1) / 2 } else { width }
+    let right = width - 1 - left
+    for s in aimux.diff.fold_entries(entries, opened, all) {
+        let kind: Option<aimux.diff.UnitKind> = if s.hidden > 0 { .None } else { .Some(kind_of(entries[s.at])) }
+        let tight = before == .Some(.Item) && kind == .Some(.Item)
+        if rows.len() > 0 && !tight { rows.push(PageRow { line: blank() }) }
+        before = kind
+        if s.hidden > 0 {
+            rows.push(PageRow { line: Line {
+                bits: [bit("  ··· ${s.hidden} unchanged blocks ", i.code.muted), bit("expand", i.code.primary)],
+                fill: .Some(i.code.strip), spot: .Some(.PageFold { run: s.run }),
+            } })
+            continue
+        }
+        let e = entries[s.at]
+        if first < 0 && e.change != .Same { first = rows.len().to_i64() }
+        let at = rows.len()
+        for (one, new) in [(e.old.clone(), false), (e.new.clone(), true)] {
+            let .Some(shown) = one else { continue }
+            if shown.kind != .Image || !(i.ready.any { s => s == shown.src }) { continue }
+            if !split && e.change == .Same && !new { continue }
+            let below = if !split && e.change == .Modified && new { PICTURE_ROWS + 1 } else { 0 }
+            art.push((at + below, new && split, shown.src.clone()))
+        }
+        if !split {
+            for l in i.entry(e, .Both, width) { rows.push(PageRow { line: l.clone() }) }
+            continue
+        }
+        let a = i.entry(e, .Old, left)
+        let b = i.entry(e, .New, right)
+        for y in 0..std.num.max(a.len(), b.len()) {
+            rows.push(PageRow { line: a.get_cloned(y) ?? blank(), other: .Some(b.get_cloned(y) ?? blank()) })
+        }
+    }
+    (rows, std.num.max(0, first - 2), art)
+}
+
+fn Ui.draw_page(mut u: Ui, r: aimux.state.Rect, key: str, path: str) {
+    let split = u.git.mode.shape == .Split
+    if u.git.page.key != key {
+        let entries: Vec<aimux.diff.Entry> = []
+        if u.git.mode.docs.get_view_str(key) is .Some(d) { if d.patch is .Some(p) { entries = aimux.diff.compare_markdown(p) } }
+        u.git.page = Page { key: key.clone(), entries: move entries }
+        u.want_page_pictures(path)
+    }
+    let changes: u64 = 0
+    for e in u.git.page.entries { if e.change != .Same { changes += 1 } }
+    let summary = if changes == 0 { "no changes in the rendered document" } else if changes == 1 { "1 block changed" } else { "$changes blocks changed" }
+    let i = u.page_inks()
+    i.ready = u.ready_pictures()
+    u.canvas.line(r.x + 1, r.y, r.w - 2, Line { bits: [bit("rendered · $summary · ", i.code.muted), bit("r", i.code.primary), bit(" source", i.code.muted)] })
+
+    let room = r.h - 1
+    let all = u.git.mode.unfolded.contains_str(key)
+    let look = "${u.themes.id} ${u.themes.light}"
+    // Its bar takes a column once the page is longer than the room.
+    for bar in [true, false] {
+        let wide = r.w - if bar { 1 } else { 0 }
+        let made = (wide, split, all)
+        if u.git.page.made_for != made || u.git.page.theme != look {
+            let (rows, first, art) = page_rows(i, u.git.page.entries, u.git.page.opened, all, split, wide)
+            u.git.page.rows = rows
+            u.git.page.first = first
+            u.git.page.art = art
+            u.git.page.made_for = made
+            u.git.page.theme = look.clone()
+        }
+        if u.git.page.rows.len().to_i64() > room { break }
+    }
+    let total = u.git.page.rows.len().to_i64()
+    u.git.last = std.num.max(0, total - room)
+    let name = "$key page"
+    if u.git.shown != name { u.git.shown = name; u.git.top = u.git.page.first }
+    u.git.top = std.num.clamp(u.git.top, 0, u.git.last)
+    let wide = r.w - if total > room { 1 } else { 0 }
+    let left = (wide - 1 + 1) / 2
+    for y in 0..std.num.min(room, total - u.git.top) {
+        let row = (u.git.top + y).to_u64()
+        let l = u.git.page.rows[row].line.clone()
+        if u.git.page.rows[row].other.clone() is .Some(other) {
+            u.canvas.line(r.x, r.y + 1 + y, left, l)
+            u.canvas.line(r.x + left + 1, r.y + 1 + y, wide - left - 1, other)
+        } else { u.canvas.line(r.x, r.y + 1 + y, wide, l) }
+    }
+    for (row, new, src) in u.git.page.art.clone() {
+        let y = row.to_i64() - u.git.top
+        // The terminal draws over the cells and clips nothing: one that sticks out is left out.
+        if y < 0 || y + PICTURE_ROWS.to_i64() > room { continue }
+        let x = if new { left + 1 } else { 0 } + 2
+        let w = (if new { wide - left - 1 } else if split { left } else { wide }) - 2
+        u.place_picture("page|$src", area(r.x + x, r.y + 1 + y, w, PICTURE_ROWS.to_i64()), true)
+    }
+    if total > room {
+        let pieces = scroll_bar(room, total, u.git.top)
+        for y in 0..pieces.len() { u.canvas.track(r.x + r.w - 1, r.y + 1 + y.to_i64(), pieces[y]) }
+    }
+}
+
+priv fn Ui.want_page_pictures(mut u: Ui, path: str) {
+    let all: Vec<str> = []
+    for e in u.git.page.entries {
+        for one in [e.old.clone(), e.new.clone()] {
+            if one is .Some(shown) && shown.kind == .Image { all.push(shown.src.clone()) }
+        }
+    }
+    for src in all {
+        let .Some(file) = aimux.diff.image_path(u.git.path, path, src) else { continue }
+        u.want_picture("page|$src", .File { path: file.clone() })
+    }
+}
+
+/// The addresses of the pictures that were drawn.
+priv fn Ui.ready_pictures(u: Ui) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in u.media.pictures {
+        if p.name.starts_with("page|") && p.drawing is .Some(d) && d is .Ready { .. } { out.push(p.name[5..p.name.len()].clone()) }
+    }
+    out
+}
+
+pub fn Ui.open_page_fold(mut u: Ui, run: u64) {
+    u.git.page.opened.push(run)
+    u.git.page.made_for = NOT_MADE
+}

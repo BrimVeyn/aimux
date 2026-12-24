@@ -102,15 +102,15 @@ priv fn Ui.draw_toast(mut u: Ui, i: u64, y: i64, away: f64, p: aimux.theme.Palet
     let title = u.toasts[i].title.clone()
     let text = u.toasts[i].text.clone()
     let lines: Vec<Line> = []
-    if title != "" { for l in wrap_text(title, w - 5) { lines.push(Line { bits: [Bit { text: l.clone(), ink: p.text, attr: BOLD }] }) } }
-    if text != "" { for l in wrap_text(text, w - 5) { lines.push(line(l, if title == "" { p.text } else { p.muted })) } }
+    if title != "" { for l in wrap_text(title, w - 4) { lines.push(Line { bits: [Bit { text: l.clone(), ink: p.text, attr: BOLD }] }) } }
+    if text != "" { for l in wrap_text(text, w - 4) { lines.push(line(l, if title == "" { p.text } else { p.muted })) } }
     let h = lines.len().to_i64() + 2
     let base = p.element.over(u.canvas.page)
     let r = area(x, y, w, h)
     u.canvas.fill(r, aimux.theme.solid(mix(base, ink.rgb(), 0.08)))
     for n in 0..h { let _ = u.canvas.text(x, y + n, 1, "▌", ink, PLAIN) }
     let _ = u.canvas.text(x + 2, y + 1, 1, icon, p.muted, PLAIN)
-    for n in 0..lines.len() { u.canvas.line(x + 4, y + 1 + n.to_i64(), w - 5, lines[n]) }
+    for n in 0..lines.len() { u.canvas.line(x + 4, y + 1 + n.to_i64(), w - 4, lines[n]) }
     u.canvas.spot(r, .Blocked)
     h
 }

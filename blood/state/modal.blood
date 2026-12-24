@@ -23,6 +23,9 @@ pub enum ModalKind {
     UpdateAvailable,
     /// The running terminal manager is too old and has to restart.
     BreakingUpdate,
+    /// Typed in place, over the list of changed files.
+    GitFilter,
+    GitCommit,
 }
 
 /// Where a flash-jump label leads.
@@ -106,6 +109,8 @@ pub struct Modal {
     pub labels: Vec<Label> = [],
     pub version: str = "",
     pub latest: str = "",
+    /// GitCommit: `edit`, `confirm` or `generating`.
+    pub stage: str = "",
 }
 
 pub fn Modal.is_open(m: Modal) -> bool { m.kind != .None }
@@ -117,13 +122,13 @@ pub fn Modal.text(m: Modal) -> str { if m.part < m.fields.len() { m.fields[m.par
 pub fn Modal.takes_text(m: Modal) -> bool { m.fields.len() > 0 || m.kind is .FlashJump }
 
 /// It is drawn over a view that keeps its place, instead of returning to the panes.
-pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump }
+pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump | .GitFilter }
 
 /// The status bar calls the ones without a text field `MODAL`.
 pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate }
 
 pub fn App.open_modal(mut a: App, move m: Modal) {
-    if !m.kind.is_overlay() { m.back = if a.focus is .Settings { .Settings } else { .Navigation } }
+    if !m.kind.is_overlay() { m.back = if a.focus is .Settings | .Git { a.focus } else { .Navigation } }
     a.modal = move m
 }
 
@@ -235,7 +240,7 @@ pub fn App.option_count(a: App) -> u64 {
         .WorkspaceMove => a.move_targets().len(),
         .UpdateAvailable => 2,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
-            | .BreakingUpdate => 0,
+            | .BreakingUpdate | .GitFilter | .GitCommit => 0,
     }
 }
 
@@ -284,7 +289,7 @@ priv fn App.after_edit(mut a: App) {
             }
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
-            | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate => {}
+            | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate | .GitFilter | .GitCommit => {}
     }
 }
 

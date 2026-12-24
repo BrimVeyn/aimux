@@ -35,6 +35,27 @@ pub enum Spot {
     DropOption { index: u64 },
     MenuItem { index: u64 },
     Restart { tab: str, choice: aimux.state.Restart },
+    /// A page in the browser.
+    Link { url: str },
+    GitTab { pane: aimux.diff.Pane },
+    /// Tree or flat.
+    GitList,
+    /// The list in git mode, for the wheel.
+    GitFiles,
+    GitRow { key: str },
+    GitFold { key: str },
+    PullAsk,
+    PullYes,
+    PullNo,
+    /// The whole text of the pull request, or its start.
+    Body,
+    SwitchAccount,
+    ExitGit,
+    Diff,
+    /// Opens a fold of the diff by `top` and `bottom` more lines.
+    DiffFold { hunk: u64, part: u64, top: i64, bottom: i64 },
+    PageFold { run: u64 },
+    AutoCommit,
 }
 
 pub struct Hit {
@@ -129,7 +150,7 @@ pub fn cut(text: str, max: i64) -> str {
 }
 
 /// The longest start of `text` that takes at most `max` cells.
-priv fn prefix(text: str, max: i64) -> str {
+pub fn prefix(text: str, max: i64) -> str {
     let at: u64 = 0
     let used: i64 = 0
     while at < text.len() {

@@ -55,9 +55,9 @@ pub fn Ui.draw(mut u: Ui) {
 
 /// The full-screen views: git, settings and stats. A later stage draws them here.
 priv fn Ui.draw_view(mut u: Ui, r: aimux.state.Rect) {
+    if u.app.focus is .Git { u.draw_git_view(r); return }
     let p = u.palette()
     let name = match u.app.focus {
-        .Git => "Git mode",
         .Settings => "Settings",
         _ => "Stats",
     }

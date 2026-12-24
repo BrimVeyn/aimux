@@ -290,6 +290,10 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
             if u.prefs.skipped_update() == .Some(latest.clone()) || u.app.modal.is_open() { return }
             u.app.open_modal(aimux.state.Modal { kind: .UpdateAvailable, version: u.version.clone(), latest: latest.clone() })
         }
+        .Git { path, about, said } => u.hear_git(path, about, said),
+        .Drawn { name, drawing } => u.hear_picture(name, drawing),
+        .Pages { pages } => u.hear_pages(pages),
+        .Suggested { mark, message } => u.hear_suggestion(mark, message),
         .Failed { message } => u.toast(.Error, message),
         .Connected { .. } | .Outdated | .Unreachable { .. } | .Nothing => {}
     }
