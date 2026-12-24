@@ -70,6 +70,7 @@ pub fn doctor() -> u8 needs { System } {
 }
 
 pub fn restart_daemon() -> u8 needs { System } {
+    let _ = aimux.usage.record_once(aimux.usage.DAEMON_RESTARTS, 1, aimux.usage.now_ms())
     let socket = aimux.ipc.daemon_socket()
     if aimux.ipc.socket_owner(socket) is .Some(pid) {
         say("Stopping IPC daemon (pid $pid)...")

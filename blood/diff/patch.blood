@@ -1,0 +1,294 @@
+/// One file's change, read from a unified diff into lines a screen can draw: which were kept, removed
+/// and added, on both sides. The text is kept once; a line is a range of it.
+namespace aimux.diff
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ChangeKind { Changed, Added, Deleted, Renamed, Moved }
+
+/// A stretch of a hunk: `keep` unchanged lines, or `removed` lines replaced by `added` ones.
+@derive(Copy, Eq, Show)
+pub struct Part {
+    /// Where it starts in `Patch.old` and `Patch.new`.
+    pub old_at: u64,
+    pub new_at: u64,
+    pub keep: u64 = 0,
+    pub removed: u64 = 0,
+    pub added: u64 = 0,
+}
+
+pub fn Part.is_change(p: Part) -> bool { p.removed + p.added > 0 }
+
+@derive(Eq, Show)
+pub struct Hunk {
+    /// The first line's number on each side, and how many lines the header announces.
+    pub old_start: u64,
+    pub old_count: u64,
+    pub new_start: u64,
+    pub new_count: u64,
+    /// What git writes after the second `@@`: the function the hunk is in.
+    pub context: str = "",
+    /// Where its lines start in `Patch.old` and `Patch.new`.
+    pub old_at: u64,
+    pub new_at: u64,
+    pub parts: Vec<Part> = [],
+}
+
+pub fn Hunk.header(h: Hunk) -> str { "@@ -${h.old_start},${h.old_count} +${h.new_start},${h.new_count} @@" }
+
+@derive(Copy)
+pub struct Range { pub start: u64, pub end: u64 }
+
+pub struct Patch {
+    pub name: str = "",
+    /// Set for a rename only.
+    pub old_name: Option<str> = .None,
+    pub kind: ChangeKind = .Changed,
+    pub hunks: Vec<Hunk> = [],
+    pub text: str = "",
+    /// Every line of each side that the diff shows, without its line ending.
+    pub old: Vec<Range> = [],
+    pub new: Vec<Range> = [],
+}
+
+pub fn Patch.old_line(p: Patch, i: u64) -> view str { p.text[p.old[i].start..p.old[i].end] }
+
+pub fn Patch.new_line(p: Patch, i: u64) -> view str { p.text[p.new[i].start..p.new[i].end] }
+
+priv fn digits(s: str, mut at: u64) -> Option<u64> {
+    let from = at
+    let n: u64 = 0
+    while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' && at - from < 12 {
+        n = n * 10 + (s.byte(at) - 48).to_u64()
+        at += 1
+    }
+    if at == from { .None } else { .Some(n) }
+}
+
+/// `12,3` or `12`, which stands for one line.
+priv fn span(s: str, mut at: u64) -> Option<(u64, u64)> {
+    let .Some(start) = digits(s, mut at) else { return .None }
+    if at >= s.len() || s.byte(at) != ',' { return .Some((start, 1)) }
+    at += 1
+    let .Some(count) = digits(s, mut at) else { return .None }
+    .Some((start, count))
+}
+
+priv fn hunk_header(line: str) -> Option<Hunk> {
+    if !line.starts_with("@@ -") { return .None }
+    let at: u64 = 4
+    let .Some(old) = span(line, mut at) else { return .None }
+    if !line[at..line.len()].starts_with(" +") { return .None }
+    at += 2
+    let .Some(new) = span(line, mut at) else { return .None }
+    if !line[at..line.len()].starts_with(" @@") { return .None }
+    at += 3
+    let context = if at < line.len() && line.byte(at) == ' ' { line[at + 1..line.len()].clone() } else { "" }
+    .Some(Hunk { old_start: old.0, old_count: old.1, new_start: new.0, new_count: new.1, context, old_at: 0, new_at: 0 })
+}
+
+/// The name in `--- a/NAME` and `+++ b/NAME`, `None` for `/dev/null`.
+priv fn side_name(line: str, git: bool) -> Option<str> {
+    let s = line[3..line.len()].trim_start()
+    let tab = std.bytes.find_byte(s, 0, s.len(), '\t')
+    let name = s[0..tab]
+    if name.len() == 0 || name == "/dev/null" { return .None }
+    if !git { return .Some(name.trim().clone()) }
+    if name.starts_with("a/") || name.starts_with("b/") { .Some(name[2..name.len()].trim().clone()) } else { .None }
+}
+
+priv fn unquoted(s: str) -> str {
+    if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") { s[1..s.len() - 1].clone() } else { s.clone() }
+}
+
+/// Both names of `diff --git a/X b/Y`, quoted or not.
+priv fn git_names(line: str) -> Option<(str, str)> {
+    let rest = line["diff --git ".len()..line.len()].trim()
+    let split = if rest.starts_with("\"a/") { 1 + (rest.find("\" ") ?? { return .None }) } else {
+        // A name with ` b/` inside is told apart by both halves being the same.
+        let half = rest.len() / 2
+        if rest.len() % 2 == 1 && rest.byte(half) == ' ' && rest[half..rest.len()].starts_with(" b/") { half } else {
+            rest.find(" \"b/") ?? (rest.find(" b/") ?? { return .None })
+        }
+    }
+    let old = unquoted(rest[0..split].clone())
+    let new = unquoted(rest[split + 1..rest.len()].clone())
+    if old.len() < 3 || new.len() < 3 { return .None }
+    .Some((old[2..old.len()].clone(), new[2..new.len()].clone()))
+}
+
+/// A line of a file's header.
+priv fn read_header(mut p: Patch, line: str, git: bool) {
+    if git && line.starts_with("diff --git ") {
+        if git_names(line) is .Some(names) {
+            if names.0 != names.1 { p.old_name = .Some(names.0) }
+            p.name = names.1
+        }
+    } else if line.starts_with("--- ") {
+        if side_name(line, git) is .Some(n) {
+            p.old_name = .Some(n.clone())
+            p.name = n
+        }
+    } else if line.starts_with("+++ ") {
+        if side_name(line, git) is .Some(n) { p.name = n }
+    } else if git {
+        if line.starts_with("new file mode") { p.kind = .Added }
+        if line.starts_with("deleted file mode") { p.kind = .Deleted }
+        if line.starts_with("similarity index") { p.kind = if line.starts_with("similarity index 100%") { .Moved } else { .Renamed } }
+        if line.starts_with("rename from ") { p.old_name = .Some(line["rename from ".len()..line.len()].trim().clone()) }
+        if line.starts_with("rename to ") { p.name = line["rename to ".len()..line.len()].trim().clone() }
+    }
+}
+
+/// Reads the diff of one file. `None` when it holds no file, or several.
+pub fn parse(text: str) -> Option<Patch> {
+    let git = text.starts_with("diff --git ") || text.contains("\ndiff --git ")
+    let p = Patch { text: text.clone() }
+    let started = false
+    let in_header = true
+    // What the open hunk still announces, so a removed `-- x` is not read as a file's header.
+    let old_left: u64 = 0
+    let new_left: u64 = 0
+    let n = text.len()
+    let at: u64 = 0
+    while at < n {
+        let nl = std.bytes.find_byte(text, at, n, '\n')
+        let end = if nl > at && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        let start = at
+        at = nl + 1
+        if end == start { continue }
+        let first = text.byte(start)
+        if first == '@' {
+            if hunk_header(text[start..end]) is .Some(h) {
+                if !started { return .None }
+                h.old_at = p.old.len()
+                h.new_at = p.new.len()
+                old_left = h.old_count
+                new_left = h.new_count
+                p.hunks.push(h)
+                in_header = false
+                continue
+            }
+        }
+        let opens = if git { first == 'd' && text[start..end].starts_with("diff --git ") } else {
+            first == '-' && old_left == 0 && text[start..end].starts_with("--- ")
+        }
+        if opens {
+            if started { return .None }
+            started = true
+            in_header = true
+        }
+        if in_header {
+            if started { read_header(mut p, text[start..end], git) }
+            continue
+        }
+        if first != ' ' && first != '-' && first != '+' { continue }
+        let line = Range { start: start + 1, end }
+        let h = p.hunks.len() - 1
+        let parts = p.hunks[h].parts.len()
+        let joins = parts > 0 && p.hunks[h].parts[parts - 1].is_change() == (first != ' ')
+        if !joins {
+            p.hunks[h].parts.push(Part { old_at: p.old.len(), new_at: p.new.len() })
+            parts += 1
+        }
+        if first == ' ' {
+            p.hunks[h].parts[parts - 1].keep += 1
+        } else if first == '-' {
+            p.hunks[h].parts[parts - 1].removed += 1
+        } else {
+            p.hunks[h].parts[parts - 1].added += 1
+        }
+        if first != '+' {
+            p.old.push(line)
+            old_left = std.u64.saturating_sub(old_left, 1)
+        }
+        if first != '-' {
+            p.new.push(line)
+            new_left = std.u64.saturating_sub(new_left, 1)
+        }
+    }
+    if !started { return .None }
+    if !git && p.old_name is .Some(old) {
+        if old != p.name { p.kind = if p.hunks.len() > 0 { .Renamed } else { .Moved } }
+    }
+    if p.kind != .Renamed && p.kind != .Moved { p.old_name = .None }
+    .Some(p)
+}
+
+/// A file shown as it is: every line kept, read by `parse` like any diff. Empty for an empty file.
+pub fn whole_file(path: str, content: str) -> str {
+    if content.len() == 0 { return "" }
+    let body = if content.ends_with("\n") { content[0..content.len() - 1] } else { content[0..content.len()] }
+    let count: u64 = 1
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_byte(body, at, body.len(), '\n')
+        if at >= body.len() { break }
+        count += 1
+        at += 1
+    }
+    let out = std.text.Builder.with_capacity(content.len() + count + path.len() * 2 + 64)
+    out.push_str("--- a/$path\n+++ b/$path\n@@ -1,$count +1,$count @@\n")
+    let from: u64 = 0
+    while from <= body.len() {
+        let nl = std.bytes.find_byte(body, from, body.len(), '\n')
+        out.push_str(" ")
+        out.push_str(body[from..nl])
+        out.push_str("\n")
+        from = nl + 1
+    }
+    out.finish()
+}
+
+/// The widest line number, in digits, two at least.
+pub fn Patch.gutter(p: Patch) -> u64 {
+    let most: u64 = 1
+    for h in p.hunks {
+        most = std.num.max(most, std.num.max(h.old_start + h.old_count, h.new_start + h.new_count))
+    }
+    std.num.max(2, "${std.num.max(1, most - 1)}".len())
+}
+
+/// A run of changed lines with no kept line inside: what a reviewer calls a change.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Block {
+    pub hunk: u64,
+    pub part: u64,
+    pub removed: u64,
+    pub added: u64,
+    /// The first line of each side, by number and by place in `Patch.old` and `Patch.new`.
+    pub old_line: u64,
+    pub new_line: u64,
+    pub old_at: u64,
+    pub new_at: u64,
+}
+
+pub fn Patch.blocks(p: Patch) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for h in 0..p.hunks.len() {
+        for i in 0..p.hunks[h].parts.len() {
+            let part = p.hunks[h].parts[i]
+            if !part.is_change() { continue }
+            out.push(Block {
+                hunk: h, part: i, removed: part.removed, added: part.added, old_at: part.old_at, new_at: part.new_at,
+                old_line: p.hunks[h].old_start + (part.old_at - p.hunks[h].old_at),
+                new_line: p.hunks[h].new_start + (part.new_at - p.hunks[h].new_at),
+            })
+        }
+    }
+    out
+}
+
+priv fn line_range(start: u64, count: u64) -> str { if count <= 1 { "$start" } else { "$start-${start + count - 1}" } }
+
+/// A change as one would paste it into a prompt: where it is, then its lines in a diff fence. The
+/// place names the new lines, or the old ones when nothing was added.
+pub fn Patch.quote(p: Patch, b: Block, path: str) -> str {
+    let body = std.text.Builder.new()
+    for i in 0..b.removed { body.push_str("-${p.old_line(b.old_at + i)}\n") }
+    for i in 0..b.added { body.push_str("+${p.new_line(b.new_at + i)}\n") }
+    let lines = body.finish()
+    let fence = "```"
+    while lines.contains(fence) { fence = "$fence`" }
+    let place = if b.added > 0 { "$path:${line_range(b.new_line, b.added)}" } else { "$path:${line_range(b.old_line, b.removed)} (deleted)" }
+    "$place\n${fence}diff\n$lines$fence\n"
+}

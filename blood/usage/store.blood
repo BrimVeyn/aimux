@@ -1,0 +1,280 @@
+/// AI usage per local day, kept for good.
+///
+/// Claude Code prunes its transcripts after about a month, so `usage-history.json` is not a cache of
+/// something that can be worked out again: once a day is pruned it is the only place its numbers
+/// exist. Hence the refusal to write over anything that cannot be read whole.
+namespace aimux.usage
+
+pub const HISTORY_VERSION: i64 = 2
+/// A file that is there and cannot be read. Below every real version, so nothing writes over it.
+pub const UNREADABLE: i64 = -1
+priv const ROLLUP_EVERY_MS: i64 = 72000000
+
+@derive(Copy, Eq, Show)
+pub struct Tokens {
+    pub cache_read: i64 = 0,
+    pub cache_write: i64 = 0,
+    pub input: i64 = 0,
+    pub output: i64 = 0,
+    pub total: i64 = 0,
+}
+
+/// A running sum and its largest sample: enough for an average and a record, not for a median.
+@derive(Copy, Eq, Show)
+pub struct Mean {
+    pub count: i64 = 0,
+    pub max: i64 = 0,
+    pub sum: i64 = 0,
+}
+
+pub fn Mean.add(mut m: Mean, n: i64) {
+    m.count += 1
+    m.sum += n
+    m.max = std.num.max(m.max, n)
+}
+
+pub fn Mean.average(m: Mean) -> f64 {
+    if m.count == 0 { 0.0 } else { m.sum.to_f64() / m.count.to_f64() }
+}
+
+/// From the first prompt to the last, in milliseconds since the epoch.
+@derive(Copy, Eq, Show)
+pub struct Session {
+    pub first: i64 = 0,
+    pub last: i64 = 0,
+    pub prompts: i64 = 0,
+}
+
+/// One day; the days of a tool are a `Map` from `YYYY-MM-DD` to these. What an old rollup did not record is empty, which is not the same as zero: look at a
+/// `count` before showing a measurement.
+pub struct Day {
+    /// Tokens by git branch. Claude only, and only for days whose transcripts were still there.
+    pub branches: Map<str, i64>,
+    /// Prompts per local hour.
+    pub hours: Vec<i64>,
+    /// Tokens by model.
+    pub models: Map<str, i64>,
+    /// Prompts by project directory.
+    pub projects: Map<str, i64>,
+    /// Characters per prompt.
+    pub prompt_chars: Mean,
+    pub prompts: i64,
+    pub sessions: Map<str, Session>,
+    pub tokens: Tokens,
+    /// Milliseconds between consecutive answers.
+    pub turn_ms: Mean,
+}
+
+pub fn Day.new() -> Day {
+    Day {
+        branches: Map.new(), hours: std.Vec.filled(HOURS, 0), models: Map.new(), projects: Map.new(),
+        prompt_chars: Mean {}, prompts: 0, sessions: Map.new(), tokens: Tokens {}, turn_ms: Mean {},
+    }
+}
+
+/// What `usage-history.json` holds. `tools` is keyed `claude` and `codex`.
+pub struct History {
+    pub tools: Map<str, Map<str, Day>>,
+    pub version: i64,
+}
+
+pub fn bump(mut counts: Map<str, i64>, key: str, by: i64) {
+    let at = counts.ensure_str(key, 0)
+    let all = counts.values_view_mut()
+    all[at] += by
+}
+
+pub fn history_path() -> str needs { std.sys.Env } { "${aimux.env.home()}/.config/aimux/usage-history.json" }
+
+// ---- Reading
+
+priv fn whole(v: std.json.Value, key: str) -> i64 { (aimux.json.get_num(v, key) ?? 0.0).to_i64() }
+
+priv fn read_counts(v: std.json.Value) -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { out.insert(keys[i].clone(), (values[i].as_f64() ?? 0.0).to_i64()) }
+    }
+    out
+}
+
+priv fn read_mean(v: std.json.Value) -> Mean {
+    Mean { count: whole(v, "count"), max: whole(v, "max"), sum: whole(v, "sum") }
+}
+
+priv fn read_day(v: std.json.Value) -> Day {
+    let hours: Vec<i64> = []
+    for n in aimux.json.items(aimux.json.get(v, "hours")) { hours.push((n.as_f64() ?? 0.0).to_i64()) }
+    if hours.len() != HOURS { hours = std.Vec.filled(HOURS, 0) }
+    let sessions: Map<str, Session> = Map.new()
+    if aimux.json.get(v, "sessions") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let s = values[i].clone()
+            sessions.insert(keys[i].clone(), Session { first: whole(s, "first"), last: whole(s, "last"), prompts: whole(s, "prompts") })
+        }
+    }
+    let t = aimux.json.get(v, "tokens")
+    Day {
+        branches: read_counts(aimux.json.get(v, "branches")),
+        hours,
+        models: read_counts(aimux.json.get(v, "models")),
+        projects: read_counts(aimux.json.get(v, "projects")),
+        prompt_chars: read_mean(aimux.json.get(v, "promptChars")),
+        prompts: whole(v, "prompts"),
+        sessions,
+        tokens: Tokens {
+            cache_read: whole(t, "cacheRead"), cache_write: whole(t, "cacheWrite"), input: whole(t, "input"),
+            output: whole(t, "output"), total: whole(t, "total"),
+        },
+        turn_ms: read_mean(aimux.json.get(v, "turnMs")),
+    }
+}
+
+pub fn read_days(v: std.json.Value) -> Map<str, Day> {
+    let out: Map<str, Day> = Map.new()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { out.insert(keys[i].clone(), read_day(values[i])) }
+    }
+    out
+}
+
+/// The file as it stands and its version: `UNREADABLE` when there is one that makes no sense, this
+/// build's own when there is none yet. `member` is what it keeps its days under.
+priv fn read_versioned(path: str, member: str, fresh: i64) -> (std.json.Value, i64) needs { std.sys.Fs } {
+    if !aimux.files.exists(path) { return (aimux.json.obj(), fresh) }
+    let .Ok(v) = aimux.json.read_file(path) else { return (.Null, UNREADABLE) }
+    let version = aimux.json.get_num(v, "version") ?? { return (.Null, UNREADABLE) }
+    if !(aimux.json.get(v, member) is .Object { .. }) { return (.Null, UNREADABLE) }
+    (v, version.to_i64())
+}
+
+pub fn read_history() -> History needs { std.sys.Fs, std.sys.Env } {
+    let (v, version) = read_versioned(history_path(), "tools", HISTORY_VERSION)
+    let tools: Map<str, Map<str, Day>> = Map.new()
+    if aimux.json.get(v, "tools") is .Object { keys, values } {
+        for i in 0..keys.len() { tools.insert(keys[i].clone(), read_days(values[i])) }
+    }
+    History { tools, version }
+}
+
+/// The days of one tool, empty when it has none.
+pub fn History.days(h: History, tool: str) -> Map<str, Day> { h.tools.lookup(tool) ?? Map.new() }
+
+// ---- Writing
+
+priv fn counts_json(m: Map<str, i64>) -> std.json.Value {
+    let o = std.json.object()
+    for i in 0..m.len() { o.push(m.keys_view()[i], aimux.json.int(m.values_view()[i])) }
+    o.finish()
+}
+
+priv fn mean_json(m: Mean) -> std.json.Value {
+    aimux.json.from_members([
+        ("count", aimux.json.int(m.count)), ("max", aimux.json.int(m.max)), ("sum", aimux.json.int(m.sum)),
+    ])
+}
+
+pub fn day_json(d: Day) -> std.json.Value {
+    let hours: Vec<std.json.Value> = []
+    for n in d.hours { hours.push(aimux.json.int(n)) }
+    let sessions = std.json.object()
+    for i in 0..d.sessions.len() {
+        let s = d.sessions.values_view()[i]
+        sessions.push(d.sessions.keys_view()[i], aimux.json.from_members([
+            ("first", aimux.json.int(s.first)), ("last", aimux.json.int(s.last)), ("prompts", aimux.json.int(s.prompts)),
+        ]))
+    }
+    let t = d.tokens
+    let tokens = aimux.json.from_members([
+        ("cacheRead", aimux.json.int(t.cache_read)), ("cacheWrite", aimux.json.int(t.cache_write)),
+        ("input", aimux.json.int(t.input)), ("output", aimux.json.int(t.output)), ("total", aimux.json.int(t.total)),
+    ])
+    aimux.json.from_members([
+        ("branches", counts_json(d.branches)), ("hours", aimux.json.list(move hours)),
+        ("models", counts_json(d.models)), ("projects", counts_json(d.projects)),
+        ("promptChars", mean_json(d.prompt_chars)), ("prompts", aimux.json.int(d.prompts)),
+        ("sessions", sessions.finish()), ("tokens", tokens), ("turnMs", mean_json(d.turn_ms)),
+    ])
+}
+
+/// The richer of two records of one day, part by part. Pruning only removes, so fewer tokens means
+/// the older record is the fuller one; what comes from the prompt log follows the prompt count.
+pub fn merge_day(stored: Day, fresh: Day) -> Day {
+    let tokens = if fresh.tokens.total >= stored.tokens.total { fresh.clone() } else { stored.clone() }
+    let prompts = if fresh.prompts >= stored.prompts { fresh.clone() } else { stored.clone() }
+    Day {
+        branches: tokens.branches.clone(), models: tokens.models.clone(), tokens: tokens.tokens, turn_ms: tokens.turn_ms,
+        hours: prompts.hours.clone(), projects: prompts.projects.clone(), prompt_chars: prompts.prompt_chars,
+        prompts: prompts.prompts, sessions: prompts.sessions.clone(),
+    }
+}
+
+/// Folds what a rollup found into the file: a day is replaced by the richer record of it, never
+/// added to. `false` when nothing was written, which leaves the file's age as it was so that the
+/// next start tries again.
+pub fn save_history(fresh: Map<str, Map<str, Day>>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = history_path()
+    let (file, version) = read_versioned(path, "tools", HISTORY_VERSION)
+    // A newer aimux owns a shape this one does not know, and an unreadable file may hold years.
+    if version > HISTORY_VERSION || version < 1 { return false }
+    let tools = aimux.json.get(file, "tools")
+    if !(tools is .Object { .. }) { tools = aimux.json.obj() }
+    // Map<str, Day> the file holds and the rollup no longer sees are kept, with the fields they lack.
+    for m in aimux.json.into_members(tools.clone()) {
+        let days: Vec<(str, std.json.Value)> = []
+        for d in aimux.json.into_members(m.1.clone()) { days.push((d.0.clone(), completed(d.1.clone()))) }
+        aimux.json.set(mut tools, m.0, aimux.json.from_members(days))
+    }
+    for t in 0..fresh.len() {
+        let tool = fresh.keys_view()[t]
+        let stored = aimux.json.get(tools, tool)
+        let days: Map<str, std.json.Value> = Map.new()
+        for d in aimux.json.into_members(stored) { days.insert(d.0.clone(), d.1.clone()) }
+        let found = fresh.values_view()[t]
+        for i in 0..found.len() {
+            let key = found.keys_view()[i]
+            let merged = if days.get_view_str(key) is .Some(old) {
+                day_json(merge_day(read_day(old), found.values_view()[i]))
+            } else {
+                day_json(found.values_view()[i])
+            }
+            days.insert(key.clone(), merged)
+        }
+        let o = std.json.object()
+        for i in 0..days.len() { o.push(days.keys_view()[i], days.values_view()[i].clone()) }
+        aimux.json.set(mut tools, tool, o.finish())
+    }
+    aimux.json.set(mut file, "tools", tools)
+    aimux.json.set(mut file, "version", aimux.json.int(HISTORY_VERSION))
+    try { aimux.files.write(path, aimux.json.pretty(file))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// A day with every field this version has, in the place it had them.
+priv fn completed(move day: std.json.Value) -> std.json.Value {
+    let empty = day_json(Day.new())
+    if aimux.json.items(aimux.json.get(day, "hours")).len() != HOURS {
+        aimux.json.set(mut day, "hours", aimux.json.get(empty, "hours"))
+    }
+    for key in ["projects", "promptChars", "sessions", "turnMs"] {
+        if aimux.json.get(day, key) is .Null { aimux.json.set(mut day, key, aimux.json.get(empty, key)) }
+    }
+    day
+}
+
+/// Whether the history is due for a rollup: never made, made more than twenty hours ago, or made by
+/// an older version. `AIMUX_NO_USAGE_ROLLUP=1` turns it off.
+pub fn rollup_due(now: i64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("AIMUX_NO_USAGE_ROLLUP") is .Some(off) && off == "1" { return false }
+    let path = history_path()
+    let made: i64 = try { std.sys.Fs.stat(path)?.modified.ns / 1000000 } catch { std.sys.IoError { .. } => 0 }
+    if now - made >= ROLLUP_EVERY_MS { return true }
+    let .Ok(v) = aimux.json.read_file(path) else { return false }
+    (aimux.json.get_num(v, "version") ?? HISTORY_VERSION.to_f64()) < HISTORY_VERSION.to_f64()
+}
+
+/// Starts `aimux usage-rollup` by itself when it is due: it reads hundreds of megabytes, so it is
+/// neither waited for nor stopped with whoever started it.
+pub fn start_rollup_if_due(now: i64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if !rollup_due(now) { return false }
+    aimux.ipc.start_detached("usage-rollup")
+}

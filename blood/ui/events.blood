@@ -52,7 +52,8 @@ pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
             let outcome = u.answer(verb, payload)
             u.send(.UiReply { call: call.clone(), outcome })
         }
-        .TabQuestion { .. } | .ProjectSwitched { .. } | .Daemon { .. } | .Other { .. } => {}
+        // Readouts wait for the bars and panels they are shown in.
+        .TabQuestion { .. } | .ProjectSwitched { .. } | .Daemon { .. } | .Readouts { .. } | .Other { .. } => {}
     }
 }
 

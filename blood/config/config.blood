@@ -51,6 +51,9 @@ pub struct Config {
     pub declared: Vec<(str, std.json.Value)> = [],
     /// What the settings screen stored, by row id.
     pub stored: Vec<(str, std.json.Value)> = [],
+    /// What was changed on that screen since the start: it holds until the program ends, even over a
+    /// value of `aimux.toml`.
+    pub edited: Vec<(str, std.json.Value)> = [],
     pub issues: Vec<Issue> = [],
 }
 
@@ -86,10 +89,11 @@ priv fn find(list: Vec<(str, std.json.Value)>, id: str) -> Option<std.json.Value
     .None
 }
 
-/// The value in force: the config file's, else the settings screen's, else the default.
+/// The value in force: one just changed, else the config file's, else the settings screen's, else the
+/// default.
 pub fn Config.value(c: Config, id: str) -> std.json.Value {
     let .Some(r) = row(id) else { return .Null }
-    r.within(find(c.declared, id) ?? (find(c.stored, id) ?? r.default_value()))
+    r.within(find(c.edited, id) ?? (find(c.declared, id) ?? (find(c.stored, id) ?? r.default_value())))
 }
 
 /// What the setting would be had the settings screen never touched it.
@@ -111,6 +115,10 @@ pub fn Config.text(c: Config, id: str) -> str { c.value(id).as_str() ?? "" }
 /// Puts a value in force for this run and into `prefs`, as the settings screen does; `None` goes
 /// back to the baseline. The caller saves `prefs`.
 pub fn Config.change(mut c: Config, mut prefs: aimux.catalog.Prefs, id: str, value: Option<std.json.Value>) {
+    let edited: Vec<(str, std.json.Value)> = []
+    for e in c.edited { if e.0 != id { edited.push(e.clone()) } }
+    if value is .Some(v) { edited.push((id.clone(), v.clone())) }
+    c.edited = edited
     prefs.set_setting(id, value)
     c.use_stored(prefs)
 }

@@ -1,0 +1,191 @@
+namespace aimux.diff
+
+const HEAD: str = "diff --git a/x.ts b/x.ts\nindex 1..2 100644\n--- a/x.ts\n+++ b/x.ts\n"
+
+/// Ten kept lines, one changed, eight kept, two removed.
+priv fn sample() -> Patch {
+    let text = "${HEAD}@@ -1,21 +1,19 @@ fn main\n"
+    for i in 1..11 { text.push(" line $i\n") }
+    text.push("-old\n+new\n")
+    for i in 12..20 { text.push(" line $i\n") }
+    text.push("-gone 1\n-gone 2\n")
+    parse(text) ?? Patch {}
+}
+
+test "a diff is read into the parts of its hunks" {
+    let p = sample()
+    assert p.name == "x.ts"
+    assert p.hunks[0].context == "fn main"
+    assert p.hunks[0].parts.len() == 4
+    assert p.old.len() == 21 && p.new.len() == 19
+    assert p.gutter() == 2
+    let b = p.blocks()
+    assert b.len() == 2
+    assert b[1].old_line == 20 && b[1].new_line == 20 && b[1].removed == 2
+}
+
+test "a removed line that looks like a file header stays a line" {
+    let p = parse("--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1 @@\n--- a comment\n select 1\n") ?? Patch {}
+    assert p.name == "b/q.sql"
+    assert p.old.len() == 2
+    assert p.old_line(0) == "-- a comment"
+}
+
+test "nothing, prose and two files are not one diff" {
+    assert parse("") is .None
+    assert parse("hello\n") is .None
+    assert parse("${HEAD}@@ -1 +1 @@\n-a\n+b\n${HEAD}@@ -1 +1 @@\n-a\n+b\n") is .None
+}
+
+test "side by side, a long run is folded and changes are found again" {
+    let p = sample()
+    let l = lay_out(p, .Split, Folds {}, Widths { left: 80, right: 80 })
+    // The header, a fold of 7 and the 3 lines above the change.
+    assert l.rows[1].kind == .Fold && l.rows[1].hidden == 7
+    assert l.block_tops() == [5, 14]
+    assert l.first_change() == .Some(3)
+    assert l.step(0, 1) == .Some((0, 3))
+    assert l.step(3, 1) == .Some((1, 12))
+    assert l.step(12, 1) is .None
+    assert l.step(12, -1) == .Some((0, 3))
+    assert l.current(4) == 0
+    assert lay_out(p, .Stacked, Folds {}, Widths {}).block_tops() == [5, 15]
+}
+
+test "a fold opens by steps, and all of them at once" {
+    let p = sample()
+    let f = Folds {}
+    f.adjust(0, 0, true, 5)
+    assert lay_out(p, .Split, f, Widths {}).rows.len() == lay_out(p, .Split, Folds {}, Widths {}).rows.len() + 5
+    f.adjust(0, 0, true, -9)
+    assert f.is_empty()
+    f.toggle_all(p)
+    assert lay_out(p, .Split, f, Widths {}).height == 22
+    f.toggle_all(p)
+    assert f.is_empty()
+}
+
+test "a line takes the rows it is cut into" {
+    assert wrapped("", 10) == 1
+    assert wrapped("12345678901", 10) == 2
+    assert wrapped("\tab", 5) == 2
+    assert wrapped("漢字漢字", 4) == 2
+    // A wide character does not start in the last column.
+    assert wrapped("漢字漢字", 3) == 4
+    assert wrapped("anything", 0) == 1
+}
+
+test "a change is quoted in a fence longer than any inside" {
+    let p = parse("${HEAD}@@ -1 +1 @@\n-old\n+const s = \"```\"\n") ?? Patch {}
+    assert p.quote(p.blocks()[0], "a.md") == "a.md:1\n````diff\n-old\n+const s = \"```\"\n````\n"
+    let q = sample()
+    assert q.quote(q.blocks()[1], "x.ts") == "x.ts:20-21 (deleted)\n```diff\n-gone 1\n-gone 2\n```\n"
+}
+
+test "a comment opened far above still colours a line" {
+    let text = "/* open\n"
+    for _ in 0..200 { text.push("const a = 1\n") }
+    text.push("*/ const b = 2\n")
+    let p = parse(whole_file("a.ts", text)) ?? Patch {}
+    let l = lay_out(p, .Whole, Folds {}, Widths {})
+    let c = Paint.new("a.ts")
+    assert c.new_line(150).len() == 0
+    c.cover(p, l, 149, 151)
+    assert c.new_line(150)[0].tone == .Comment
+    c.cover(p, l, 0, l.rows.len())
+    assert c.new_line(201)[c.new_line(201).len() - 1].tone == .Number
+}
+
+test "languages by name and extension" {
+    assert language("src/a.TSX") == "tsx"
+    assert language("Dockerfile.dev") == "sh"
+    assert syntax.lang_from_name(language("main.go")) != .Plain
+    assert language("notes") == ""
+    assert language("README.md") == ""
+}
+
+test "the words that changed in a line, and none when the line is another one" {
+    let (gone, come) = changed_words("let total = a + b", "let total = a + count")
+    assert gone.len() == 1 && gone[0].start == 16 && gone[0].end == 17
+    assert come.len() == 1 && come[0].start == 16 && come[0].end == 21
+    let (x, y) = changed_words("return nothing", "import other")
+    assert x.len() == 0 && y.len() == 0
+}
+
+test "an edited paragraph is one modification, a replaced one is not" {
+    let edited = compare_units(units("# T\n\nThe quick brown fox jumps.\n"), units("# T\n\nThe quick red fox jumps.\n"))
+    assert edited.len() == 2 && edited[1].change == .Modified
+    let other = compare_units(units("Completely different text here.\n"), units("Nothing in common at all.\n"))
+    assert other.len() == 2 && other[0].change == .Removed && other[1].change == .Added
+}
+
+test "a task keeps its box out of its text, in a loose list too" {
+    let u = units("- [ ] one\n\n- [x] two\n")
+    assert u.len() == 2
+    assert u[0].marker == "☐" && plain_text(u[0].spans) == "one"
+    assert u[1].marker == "☑"
+}
+
+test "an image of a document is looked for inside the repository" {
+    assert image_path("/repo", "docs/guide.md", "../assets/demo.png") == .Some("/repo/assets/demo.png")
+    assert image_path("/repo", "docs/guide.md", "./a%20b.png?raw=1") == .Some("/repo/docs/a b.png")
+    assert image_path("/repo", "docs/guide.md", "/assets/a.png") == .Some("/repo/assets/a.png")
+    assert image_path("/repo", "README.md", "https://x.y/a.svg") is .None
+    assert image_path("/repo", "README.md", "../../etc/p.png") is .None
+    assert image_path("/repo", "README.md", "notes.txt") is .None
+}
+
+priv fn changed(path: str) -> aimux.git.FileChange {
+    aimux.git.FileChange { path: path.clone(), status: "M", section: "unstaged", added: .Some(1), removed: .Some(0) }
+}
+
+priv fn opened(paths: Vec<str>) -> GitMode {
+    let m = GitMode {}
+    let files: Vec<aimux.git.FileChange> = []
+    for p in paths { files.push(changed(p)) }
+    m.refresh(aimux.git.Status { files })
+    m.enter()
+    m
+}
+
+test "a file that goes hands the selection to its neighbour" {
+    let m = opened(["a.ts", "b.ts", "c.ts"])
+    assert m.select("unstaged:b.ts")
+    m.refresh(aimux.git.Status { files: [changed("a.ts"), changed("c.ts")] })
+    assert m.selected == "unstaged:c.ts"
+    assert m.move_file("c.ts", "unstaged", "")
+    assert m.selected == "unstaged:a.ts"
+}
+
+test "closing a folder around the selection selects the folder" {
+    let m = opened(["src/ui/a.ts", "src/b.ts", "z.ts"])
+    assert m.select("unstaged:src/ui/a.ts")
+    assert m.toggle_folder("unstaged:dir:src")
+    assert m.selected == "unstaged:dir:src"
+    assert m.expand()
+    assert m.rows.len() == 5
+}
+
+test "a review mark holds until the file moves" {
+    let m = opened(["a.ts", "b.ts"])
+    assert m.toggle_reviewed()
+    assert m.is_reviewed(changed("a.ts"))
+    let more = changed("a.ts")
+    more.added = .Some(9)
+    assert !m.is_reviewed(more)
+    m.toggle_hide_reviewed()
+    assert m.rows.len() == 1 && m.selected == "unstaged:b.ts"
+}
+
+test "a diff is kept until its file changes" {
+    let m = opened(["a.ts", "b.ts"])
+    m.set_diff("unstaged:a.ts", aimux.git.Diff { path: "a.ts", kind: .Modified, text: "${HEAD}@@ -1 +1 @@\n-a\n+b\n" })
+    assert (m.layout("unstaged:a.ts", Widths {})) is .Some(_)
+    assert (m.layout("unstaged:b.ts", Widths {})) is .None
+    m.refresh(aimux.git.Status { files: [changed("a.ts")] })
+    assert m.docs.len() == 1
+    let more = changed("a.ts")
+    more.added = .Some(9)
+    m.refresh(aimux.git.Status { files: [more] })
+    assert m.docs.len() == 0
+}

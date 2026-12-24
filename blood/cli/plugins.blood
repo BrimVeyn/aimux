@@ -4,6 +4,24 @@ namespace aimux.cli
 const SECRET: str = "<secret>"
 
 pub fn plugin_command(verb: str, a: Args) -> u8 needs { System } fails { Fail } {
+    let code = run_plugin_verb(verb, a)?
+    for v in ["link", "unlink", "install", "update", "uninstall", "enable", "disable", "set", "unset", "bind", "unbind"] {
+        if v == verb && code == OK { tell_daemon() }
+    }
+    code
+}
+
+/// Has a running daemon read the plugins again; without one, or with an older one, nothing is lost.
+priv fn tell_daemon() needs { System } {
+    if !aimux.ipc.answers(aimux.ipc.daemon_socket()) { return }
+    try {
+        let d = aimux.ipc.Client.connect(aimux.ipc.daemon_socket())?
+        if d.has("pluginPrograms") { d.expect_ok(.ReloadPlugins)? }
+        d.close()
+    } catch { _ => {} }
+}
+
+priv fn run_plugin_verb(verb: str, a: Args) -> u8 needs { System } fails { Fail } {
     let id = a.word(0)
     match verb {
         "list" => plugin_list()
@@ -202,6 +220,7 @@ priv fn plugin_list() -> u8 needs { System } {
         o.text("name", p.manifest.name ?? p.id.clone())
         o.text("root", p.root)
         o.text("source", p.source)
+        if p.manifest.unsupported.len() > 0 { o.texts("unsupported", p.manifest.unsupported) }
         o.text("version", p.manifest.version)
         rows.push(o.finish())
     }
@@ -234,6 +253,7 @@ priv fn plugin_show(id: str, a: Args) -> u8 needs { System } fails { Fail } {
     o.raw("paths", paths.finish())
     o.text("root", p.root)
     o.text("source", p.source)
+    if p.manifest.unsupported.len() > 0 { o.texts("unsupported", p.manifest.unsupported) }
     o.text("version", p.manifest.version)
     say(o.finish())
     OK

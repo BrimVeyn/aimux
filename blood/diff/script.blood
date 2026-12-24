@@ -1,0 +1,121 @@
+/// What turns one sequence into another, by longest common subsequence.
+namespace aimux.diff
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Op { Same, Del, Add }
+
+/// `a` and `b` are places in the two sequences; only one of them counts for `Del` and `Add`.
+@derive(Copy, Eq, Show)
+pub struct Step { pub op: Op, pub a: u64 = 0, pub b: u64 = 0 }
+
+/// Past this many pairs to compare, the changed middle is told as removed and added whole. The table
+/// is 16 MB at that size.
+const MAX_PAIRS: u64 = 4000000
+
+/// Deletions come before additions within a changed run. The common start and end are set aside first:
+/// an edit touches a few places in the middle, and only those pay for the table.
+pub fn script(a: Vec<str>, b: Vec<str>) -> Vec<Step> {
+    let start: u64 = 0
+    while start < a.len() && start < b.len() && a[start] == b[start] { start += 1 }
+    let end_a = a.len()
+    let end_b = b.len()
+    while end_a > start && end_b > start && a[end_a - 1] == b[end_b - 1] {
+        end_a -= 1
+        end_b -= 1
+    }
+    let out: Vec<Step> = []
+    for i in 0..start { out.push(Step { op: .Same, a: i, b: i }) }
+    let n = end_a - start
+    let m = end_b - start
+    if n * m > MAX_PAIRS {
+        for i in 0..n { out.push(Step { op: .Del, a: start + i }) }
+        for j in 0..m { out.push(Step { op: .Add, b: start + j }) }
+    } else {
+        let width = m + 1
+        let lengths: Vec<u32> = Vec.filled((n + 1) * width, 0)
+        let i = n
+        while i > 0 {
+            i -= 1
+            let j = m
+            while j > 0 {
+                j -= 1
+                lengths[i * width + j] = if a[start + i] == b[start + j] { lengths[(i + 1) * width + j + 1] + 1 } else {
+                    std.num.max(lengths[(i + 1) * width + j], lengths[i * width + j + 1])
+                }
+            }
+        }
+        let x: u64 = 0
+        let y: u64 = 0
+        let adds: Vec<Step> = []
+        while x < n || y < m {
+            if x < n && y < m && a[start + x] == b[start + y] {
+                out.append_copy(adds)
+                adds.clear()
+                out.push(Step { op: .Same, a: start + x, b: start + y })
+                x += 1
+                y += 1
+            } else if y >= m || x < n && lengths[(x + 1) * width + y] >= lengths[x * width + y + 1] {
+                out.push(Step { op: .Del, a: start + x })
+                x += 1
+            } else {
+                adds.push(Step { op: .Add, b: start + y })
+                y += 1
+            }
+        }
+        out.append_copy(adds)
+    }
+    for k in 0..a.len() - end_a { out.push(Step { op: .Same, a: end_a + k, b: end_b + k }) }
+    out
+}
+
+/// Text cut where a change may start: words, runs of blanks, and marks one by one, so that an added
+/// comma is a comma and not the word it hangs off.
+pub fn pieces(text: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let i: u64 = 0
+    let last: u8 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let next = i + d.len
+        let c = d.c
+        let class: u8 = if std.text.is_whitespace(c) { 1 } else if c == '_' || std.text.is_alphanumeric(c) { 2 } else { 3 }
+        if class == last && class != 3 { out[out.len() - 1].end = next } else { out.push(Range { start: i, end: next }) }
+        last = class
+        i = next
+    }
+    out
+}
+
+priv fn cut(text: str, at: Vec<Range>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in at { out.push(text[r.start..r.end].clone()) }
+    out
+}
+
+/// Longer lines are not compared word by word.
+const MAX_WORD_LINE: u64 = 2000
+
+/// The bytes that changed between a removed line and the added one across from it, for a stronger
+/// background. Nothing when the two have too little in common to be the same line edited.
+pub fn changed_words(old: str, new: str) -> (Vec<Range>, Vec<Range>) {
+    let gone: Vec<Range> = []
+    let come: Vec<Range> = []
+    if old.len() > MAX_WORD_LINE || new.len() > MAX_WORD_LINE { return (gone, come) }
+    let a = pieces(old)
+    let b = pieces(new)
+    let kept: u64 = 0
+    for s in script(cut(old, a), cut(new, b)) {
+        match s.op {
+            .Same => { kept += a[s.a].end - a[s.a].start }
+            .Del => push_joined(mut gone, a[s.a])
+            .Add => push_joined(mut come, b[s.b])
+        }
+    }
+    if kept * 3 < std.num.max(old.trim().len(), new.trim().len()) { return ([], []) }
+    (gone, come)
+}
+
+priv fn push_joined(mut out: Vec<Range>, r: Range) {
+    let n = out.len()
+    if n > 0 && out[n - 1].end == r.start { out[n - 1].end = r.end } else { out.push(r) }
+}

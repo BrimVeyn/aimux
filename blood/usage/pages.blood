@@ -1,0 +1,573 @@
+/// The three pages of the stats screen, worked out from what is on disk.
+namespace aimux.usage
+
+@derive(std.Json)
+pub struct PageName {
+    pub glyph: str,
+    pub id: str,
+    pub label: str,
+}
+
+/// In the order of the tabs.
+pub fn page_names() -> Vec<PageName> {
+    [
+        PageName { glyph: "◔", id: "usage", label: "Usage" },
+        PageName { glyph: "☲", id: "projects", label: "Projects" },
+        PageName { glyph: "⌘", id: "aimux", label: "aimux" },
+    ]
+}
+
+/// Everything the screen shows, read once when it opens.
+pub struct StatsData {
+    pub claude: Map<str, Day>,
+    pub codex: Map<str, Day>,
+    pub counters: Map<str, Map<str, i64>>,
+    /// The history is there and cannot be read: the screen says so rather than show an empty year.
+    pub unreadable: bool,
+    pub today: std.time.Date,
+    /// How many workspaces each colour has named.
+    pub colors: Map<str, i64>,
+    zone: Zone,
+}
+
+pub fn StatsData.load(now: i64) -> StatsData needs { std.sys.Fs, std.sys.Env } {
+    let history = read_history()
+    let zone = Zone.load()
+    let colors = aimux.json.read_file(aimux.colors.counts_path())
+    StatsData {
+        claude: history.days("claude"), codex: history.days("codex"), counters: read_counters(),
+        unreadable: history.version < 1, today: zone.day(now),
+        colors: if colors is .Ok(v) { read_counts(v) } else { Map.new() }, zone,
+    }
+}
+
+/// Page `index` for a screen `width` columns wide; past the last, the first.
+pub fn StatsData.page(d: StatsData, index: u64, width: u64) -> Page {
+    match index {
+        1 => d.projects_page(width),
+        2 => d.aimux_page(width),
+        _ => d.usage_page(width),
+    }
+}
+
+priv const LATER: str = "recorded from the next rollup onward"
+priv const NO_HISTORY: str = "no history yet — the first rollup runs in the background"
+/// Columns a chart leaves for its axis.
+priv const AXIS: u64 = 8
+
+priv fn notice(text: str, width: u64) -> Page {
+    Page { notice: text.clone(), split: split(width), tiles: [], top: [], left: [], right: [], bottom: [], footer: "" }
+}
+
+/// `claude-haiku-4-5-20251001` as `haiku-4-5`.
+pub fn model_label(model: str) -> str {
+    let out = if model.starts_with("claude-") { model[7..model.len()].clone() } else { model.clone() }
+    if out.len() < 9 || out.byte(out.len() - 9) != '-' { return out }
+    for i in out.len() - 8..out.len() { if !std.text.is_ascii_digit(out.byte(i)) { return out } }
+    out[0..out.len() - 9].clone()
+}
+
+priv fn total(values: Vec<i64>) -> i64 {
+    let out: i64 = 0
+    for v in values { out += v }
+    out
+}
+
+priv fn largest(values: Vec<i64>) -> i64 {
+    let out: i64 = 0
+    for v in values { out = std.num.max(out, v) }
+    out
+}
+
+priv fn ranked_bars(r: Ranked, label: str -> str, text: i64 -> str) -> Content {
+    let bars: Vec<Bar> = []
+    let max = if r.entries.len() > 0 { r.entries[0].1 } else { 0 }
+    for e in r.entries { bars.push(Bar { label: label(e.0), value: e.1, max, text: text(e.1) }) }
+    .Bars { bars: move bars }
+}
+
+priv fn StatsData.day_chart(d: StatsData, values: Vec<f64>, height: u64, format: i64 -> str) -> Content {
+    let labels = weekly_labels(values.len(), d.today)
+    .Chart { view: ChartView {
+        chart: chart(values, height, format, Shape {}), ruler: ruler(labels, Shape {}), caption: "last ${values.len()} days",
+    } }
+}
+
+/// Notional dollars a day over the days recorded in the last week, `None` without any.
+priv fn StatsData.burn(d: StatsData) -> Option<f64> {
+    let cost = 0.0
+    let days: i64 = 0
+    for i in 0..d.claude.len() {
+        if days_between(key_day(d.claude.keys_view()[i]), d.today) >= 7 { continue }
+        days += 1
+        cost += day_cost(d.claude.values_view()[i]).total
+    }
+    if days == 0 { .None } else { .Some(cost / days.to_f64()) }
+}
+
+priv fn StatsData.month_cost(d: StatsData) -> f64 {
+    let month = day_key(d.today)[0..7].clone()
+    let cost = 0.0
+    for i in 0..d.claude.len() {
+        if d.claude.keys_view()[i].starts_with(month) { cost += day_cost(d.claude.values_view()[i]).total }
+    }
+    cost
+}
+
+pub fn StatsData.usage_page(d: StatsData, width: u64) -> Page {
+    let at = split(width)
+    let summary = summarize(d.claude, 6)
+    let codex = summarize(d.codex, 6)
+    let streak = streaks(d.claude, d.today)
+    let average = if summary.prompt_days == 0 { 0 } else { rounded(summary.prompts, summary.prompt_days) }
+    let has_history = d.claude.len() > 0
+
+    let hours = hour_totals(d.claude)
+    let hours_total = total(hours)
+    let typical = typical_day(d.claude, d.zone)
+    let peak: u64 = 0
+    for h in 0..HOURS { if hours[h] > hours[peak] { peak = h } }
+    let hour_labels: Vec<str> = []
+    for h in 0..HOURS { hour_labels.push(if h % 4 == 0 { pad(h.to_i64(), 2) } else { "" }) }
+    let shape = fit_shape(HOURS, at.left - AXIS)
+    let by_hour: Vec<Content> = if hours_total == 0 { [muted(LATER)] } else {
+        [
+            Content.Chart { view: ChartView {
+                chart: chart(floats(hours), 6, { (n: i64) -> str => format_compact(n) }, shape), ruler: ruler(hour_labels, shape), caption: "",
+            } },
+            muted(facts_line([
+                if typical.days == 0 { "" } else { "typical day ${format_clock(typical.start)} → ${format_clock(typical.end)}" },
+                "${format_percent(hours[22] + hours[23], hours_total)} after 22:00",
+            ])),
+        ]
+    }
+
+    let weekdays = weekday_totals(d.claude)
+    let week_total = total(weekdays)
+    let week: Vec<Bar> = []
+    for i in 0..7 {
+        let name = std.time.weekday_short(std.time.weekday(std.time.civil_from_days(i.to_i64() + 3)))
+        week.push(Bar { label: name, value: weekdays[i], max: largest(weekdays), text: count_text(weekdays[i]) })
+    }
+
+    let top: Vec<Section> = []
+    let bottom: Vec<Section> = []
+    if has_history {
+        top.push(section("▤", "Activity", "", d.calendar_width(at.usable), [Content.Calendar]))
+        let cost = total_cost(d.claude)
+        let codex_cost = total_cost(d.codex)
+        let unpriced = cost.unpriced + codex_cost.unpriced
+        let burn = d.burn()
+        let tokens = last_days(d.claude, chart_columns(at.usable - AXIS), d.today) { (x: Day) -> i64 => x.tokens.total }
+        bottom.push(section("▦", "Tokens", if burn is .Some(usd) { "${format_usd(usd)} a day" } else { "" }, at.usable, [
+            d.day_chart(floats(tokens), 10) { (n: i64) -> str => format_compact(n) },
+            muted(facts_line([
+                "${format_compact(summary.tokens.total + codex.tokens.total)} tokens",
+                "${format_usd(cost.total + codex_cost.total)} estimated",
+                "${format_usd(cost.saved + codex_cost.saved)} saved by cache",
+                if unpriced == 0 { "" } else { "${format_compact(unpriced)} at no published price" },
+                "not metered",
+            ])),
+        ]))
+    } else {
+        top.push(section("", "", "", at.usable, [muted(NO_HISTORY)]))
+    }
+    Page {
+        notice: "", split: at, footer: "", top, bottom,
+        tiles: [
+            tile("▤", "Prompts", count_text(summary.prompts)), tile("◴", "Per day", count_text(average)),
+            tile("▲", "Streak", "${streak.current}d"), tile("$$", "Month", "${format_usd(d.month_cost())} est."),
+        ],
+        left: [
+            section("◔", "Quotas", "live", at.left, [Content.Quotas]),
+            section("◴", "Time of day", if hours_total == 0 { "" } else { "peak ${format_clock(peak.to_i64() * 60)}" }, at.left, move by_hour),
+        ],
+        right: [
+            section("▦", "Week", if week_total == 0 { "" } else { "weekends ${format_percent(weekdays[0] + weekdays[6], week_total)}" }, at.right, [
+                Content.Bars { bars: move week },
+            ]),
+            section("◈", "Models", format_compact(summary.models.total), at.right, [
+                if summary.models.entries.len() == 0 { muted("no model attribution recorded") } else {
+                    ranked_bars(summary.models, { (m: str) -> str => model_label(m) }, { (n: i64) -> str => format_compact(n) })
+                },
+            ]),
+        ],
+    }
+}
+
+pub fn StatsData.projects_page(d: StatsData, width: u64) -> Page {
+    if d.claude.len() == 0 { return notice(NO_HISTORY, width) }
+    let at = split(width)
+    let projects = project_totals(d.claude, 8)
+    let summary = summarize(d.claude, 6)
+    let sessions = session_stats(d.claude)
+    let lengths = session_lengths(d.claude)
+    let chars = total_mean(d.claude) { (x: Day) -> Mean => x.prompt_chars }
+    let turns = total_mean(d.claude) { (x: Day) -> Mean => x.turn_ms }
+    let streak = streaks(d.claude, d.today)
+    // With thousands of one-prompt sessions the median is truly nothing, which is worth saying.
+    let median = if sessions.count == 0 { "—" } else if sessions.median_ms == 0 { "< 1 min" } else { format_duration(sessions.median_ms.to_f64()) }
+
+    let buckets: Vec<Bar> = []
+    for i in 0..SESSION_BUCKETS.len() {
+        buckets.push(Bar { label: SESSION_BUCKETS[i].clone(), value: lengths[i], max: largest(lengths), text: count_text(lengths[i]) })
+    }
+    let by_length: Vec<Content> = if sessions.count == 0 { [muted(LATER)] } else {
+        [
+            Content.Bars { bars: move buckets },
+            muted(facts_line([
+                "longest ${format_duration(sessions.longest_ms.to_f64())}",
+                if sessions.single_prompt == 0 { "" } else { "${count_text(sessions.single_prompt)} one-prompt" },
+                if turns.count == 0 { "" } else { "average turn ${format_duration(turns.average())}" },
+            ])),
+        ]
+    }
+    let daily = last_days(d.claude, chart_columns(at.right - AXIS), d.today) { (x: Day) -> i64 => x.sessions.len().to_i64() }
+    let per_day = if sessions.days == 0 { 0.0 } else { sessions.count.to_f64() / sessions.days.to_f64() }
+    let by_day: Vec<Content> = if sessions.count == 0 { [muted(LATER)] } else {
+        [
+            d.day_chart(floats(daily), 7) { (n: i64) -> str => "$n" },
+            muted(facts_line([
+                "${count_text(sessions.count)} over ${count_text(sessions.days)} days",
+                if chars.count == 0 { "" } else { "${format_count(chars.average())} chars a prompt" },
+            ])),
+        ]
+    }
+
+    let busiest = peak_day(d.claude) { (x: Day) -> f64 => x.prompts.to_f64() }
+    let richest = peak_day(d.claude) { (x: Day) -> f64 => x.tokens.total.to_f64() }
+    let priciest = peak_day(d.claude) { (x: Day) -> f64 => day_cost(x).total }
+    let late = late_night_prompts(d.claude)
+    let records: Vec<Record> = [
+        record(busiest.value, "Busiest day", "${format_count(busiest.value)} prompts", busiest.day),
+        record(streak.longest.to_f64(), "Longest streak", "${streak.longest} days", ""),
+        record(sessions.longest_ms.to_f64(), "Longest session", format_duration(sessions.longest_ms.to_f64()), sessions.longest_day),
+        record(richest.value, "Most tokens", "${format_compact(richest.value.to_i64())} in a day", richest.day),
+        record(priciest.value, "Priciest day", "${format_usd(priciest.value)} est.", priciest.day),
+        record(chars.max.to_f64(), "Longest prompt", "${count_text(chars.max)} chars", ""),
+        record(late.to_f64(), "Late nights", "${count_text(late)} prompts", "between 02:00 and 05:00"),
+    ]
+    Page {
+        notice: "", split: at, footer: "", top: [],
+        tiles: [
+            tile("☲", "Projects", count_text(projects.entries.len().to_i64())),
+            tile("⑂", "Branches", count_text(summary.branches.entries.len().to_i64())),
+            tile("⧉", "Sessions", count_text(sessions.count)), tile("◴", "Typical", median),
+        ],
+        left: [
+            section("☲", "Projects", if projects.entries.len() == 0 { "" } else { "${count_text(projects.total)} prompts" }, at.left, [
+                if projects.entries.len() == 0 { muted(LATER) } else {
+                    ranked_bars(projects, { (p: str) -> str => shorten_path(p) }, { (n: i64) -> str => count_text(n) })
+                },
+            ]),
+            section("⧉", "Session length", if sessions.count == 0 { "" } else { "median $median" }, at.left, move by_length),
+        ],
+        right: [
+            section("⑂", "Branches", if summary.branches.total == 0 { "" } else { "${format_compact(summary.branches.total)} tokens" }, at.right, [
+                if summary.branches.entries.len() == 0 { muted("no branch attribution recorded") } else {
+                    ranked_bars(summary.branches, { (b: str) -> str => b.clone() }, { (n: i64) -> str => format_compact(n) })
+                },
+            ]),
+            section("▤", "Sessions a day", if sessions.count == 0 { "" } else { "${std.text.fmt_f64_fixed(per_day, 1)} on an active day" }, at.right, move by_day),
+        ],
+        bottom: [records_section(records, "nothing to beat yet — records appear as history accumulates", at.usable)],
+    }
+}
+
+pub fn StatsData.aimux_page(d: StatsData, width: u64) -> Page {
+    if d.counters.len() == 0 { return notice("nothing counted yet — this starts the first time aimux runs with it", width) }
+    let at = split(width)
+    let today = day_key(d.today)
+    let uptime = counter_summary(d.counters, UPTIME_MS, today)
+    let keys = counter_summary(d.counters, KEYS, today)
+    let tabs = counter_summary(d.counters, TABS_OPENED, today)
+    let longest = counter_peak(d.counters, LONGEST_RUN_MS)
+    let runs = counter_total(d.counters, RUNS_STARTED)
+    let vertical = counter_total(d.counters, SPLITS_VERTICAL)
+    let splits = vertical + counter_total(d.counters, SPLITS_HORIZONTAL)
+
+    let minutes: Vec<f64> = []
+    for ms in counter_days(d.counters, chart_columns(at.left - AXIS - 1), d.today, UPTIME_MS) { minutes.push(ms.to_f64() / 60000.0) }
+    let time_a_day: Vec<Content> = if uptime.total == 0 { [muted("counted from the next run onward")] } else {
+        [
+            d.day_chart(minutes, 7) { (n: i64) -> str => format_duration((n * MINUTE_MS).to_f64()) },
+            muted(facts_line([
+                "today ${format_duration(uptime.today.to_f64())}", "best ${format_duration(uptime.best.value)}",
+                "longest run ${format_duration(longest.value)}",
+            ])),
+        ]
+    }
+    let pressed = counter_days(d.counters, chart_columns(at.right - AXIS), d.today, KEYS)
+    let keys_a_day: Vec<Content> = if keys.total == 0 { [muted("counted from the next run onward")] } else {
+        [
+            d.day_chart(floats(pressed), 7) { (n: i64) -> str => format_compact(n) },
+            muted(facts_line([
+                "${format_compact(keys.total)} all time", "best ${format_count(keys.best.value)}",
+                "${format_finger_distance(keys.total)} of travel",
+            ])),
+        ]
+    }
+    let facts: Vec<Fact> = [
+        Fact { label: "Workspaces", value: count_text(counter_total(d.counters, WORKSPACES_CREATED)) },
+        Fact { label: "Runs", value: count_text(runs) },
+        Fact { label: "Tabs", value: count_text(tabs.total) },
+        Fact { label: "Splits", value: if splits == 0 { "0" } else { "${count_text(splits)} · ${format_percent(vertical, splits)} vertical" } },
+        Fact { label: "Snippets", value: count_text(counter_total(d.counters, SNIPPETS_FIRED)) },
+        Fact { label: "Lines scrolled", value: format_compact(counter_total(d.counters, SCROLL_LINES)) },
+        Fact { label: "Daemon restarts", value: count_text(counter_total(d.counters, DAEMON_RESTARTS)) },
+        Fact { label: "Days counted", value: count_text(d.counters.len().to_i64()) },
+    ]
+    let records: Vec<Record> = [
+        record(longest.value, "Longest run", format_duration(longest.value), longest.day),
+        record(uptime.best.value, "Longest day", format_duration(uptime.best.value), uptime.best.day),
+        record(keys.best.value, "Most keystrokes", format_count(keys.best.value), keys.best.day),
+        record(tabs.best.value, "Most tabs", "${format_count(tabs.best.value)} opened", tabs.best.day),
+        record(keys.total.to_f64(), "Finger mileage", format_finger_distance(keys.total), "at 0.8 mm a key"),
+    ]
+    let used = d.palette(at.usable).used
+    Page {
+        notice: "", split: at, top: [],
+        tiles: [
+            tile("◴", "In aimux", format_span(uptime.total.to_f64())), tile("⌨", "Keys", count_text(keys.total)),
+            tile("→", "Distance", format_finger_distance(keys.total)), tile("⌘", "Runs", count_text(runs)),
+        ],
+        left: [section("◴", "Time a day", if uptime.days == 0 { "" } else {
+            "${format_duration(uptime.total.to_f64() / uptime.days.to_f64())} on an average day"
+        }, at.left, move time_a_day)],
+        right: [section("⌨", "Keys a day", if keys.today == 0 { "" } else { "${count_text(keys.today)} today" }, at.right, move keys_a_day)],
+        bottom: [
+            section("⌘", "What you built", "all time", at.usable, [Content.Facts { columns: if at.two_up { 2 } else { 1 }, facts: move facts }]),
+            section("●", "Palette", "${count_text(used)} of ${count_text(aimux.colors.COLORS.len().to_i64())} used", at.usable, [Content.Palette]),
+            records_section(records, "nothing to beat yet — records appear as aimux is used", at.usable),
+        ],
+        footer: "A count and nothing else — no key identity is recorded.",
+    }
+}
+
+// ---- The calendar and the day under the pointer
+
+/// Columns the names of the days take, and a week.
+pub const CALENDAR_LABEL: u64 = 5
+pub const CALENDAR_CELL: u64 = 2
+/// What the panel beside the calendar takes, its border included, and the gap before it.
+priv const PANEL_WIDTH: u64 = 80
+priv const PANEL_GAP: u64 = 2
+
+/// The calendar, drawn in a border with a padding of one. From inside its top: the months, a rule, then
+/// the seven rows.
+@derive(std.Json)
+pub struct Calendar {
+    pub weeks: u64,
+    pub rows: Vec<Vec<Cell>>,
+    pub months: Vec<MonthLabel>,
+    /// Border included.
+    pub width: u64,
+    /// Whether the panel about one day fits on its right; else it goes underneath, as `fact_lines`.
+    pub beside: bool,
+    /// The line under it.
+    pub summary: str,
+}
+
+priv fn StatsData.weeks(d: StatsData, width: u64) -> u64 {
+    let room = std.num.max(width, CALENDAR_LABEL + 6) - CALENDAR_LABEL - 4
+    covered_weeks(d.claude, d.today, std.num.clamp(room / CALENDAR_CELL, 4, 53))
+}
+
+priv fn StatsData.calendar_width(d: StatsData, width: u64) -> u64 { 4 + CALENDAR_LABEL + d.weeks(width) * CALENDAR_CELL }
+
+pub fn StatsData.calendar(d: StatsData, width: u64) -> Calendar {
+    let weeks = d.weeks(width)
+    let rows = heatmap(d.claude, weeks, d.today)
+    let summary = summarize(d.claude, 0)
+    let streak = streaks(d.claude, d.today)
+    let own = d.calendar_width(width)
+    Calendar {
+        weeks, months: month_labels(rows, CALENDAR_CELL), rows, width: own, beside: width >= own + PANEL_GAP + PANEL_WIDTH,
+        summary: facts_line([
+            "${count_text(summary.prompt_days)} active days",
+            if summary.peak_prompts == 0 { "" } else { "busiest ${count_text(summary.peak_prompts)}" },
+            if streak.longest == 0 { "" } else { "best streak ${streak.longest}d" },
+            if streak.longest_gap == 0 { "" } else { "longest gap ${streak.longest_gap}d" },
+        ]),
+    }
+}
+
+/// The day at `x`, `y` from the top left corner of the calendar's border; `None` where there is none.
+pub fn Calendar.day_at(c: Calendar, x: i64, y: i64) -> Option<str> {
+    let left = x - 2 - CALENDAR_LABEL.to_i64()
+    if left < 0 || y < 3 || y > 9 { return .None }
+    let cell = c.rows[(y - 3).to_u64()].get_cloned(left.to_u64() / CALENDAR_CELL)?
+    if cell.day.len() > 0 { .Some(cell.day) } else { .None }
+}
+
+@derive(std.Json)
+pub struct DayDetails {
+    pub title: str,
+    /// Empty when nothing was recorded, which the screen says.
+    pub facts: Vec<Fact>,
+}
+
+/// The largest of `counts` and its share, as `name · 42%`.
+priv fn top_share(counts: Map<str, i64>, label: str -> str) -> str {
+    let r = rank(counts, 1)
+    if r.total <= 0 { "" } else { "${label(r.entries[0].0)} · ${format_percent(r.entries[0].1, r.total)}" }
+}
+
+/// Everything known of one day. What was not recorded is left out.
+pub fn StatsData.day_details(d: StatsData, key: str) -> DayDetails {
+    let facts: Vec<Fact> = []
+    if d.claude.get_view_str(key) is .Some(day) {
+        let busiest: u64 = 0
+        for h in 0..day.hours.len() { if day.hours[h] > day.hours[busiest] { busiest = h } }
+        let has_tokens = day.tokens.total > 0
+        let rows = [
+            ("Prompts", if day.prompts > 0 { count_text(day.prompts) } else { "" }),
+            ("Busiest hour", if day.hours[busiest] > 0 { "${format_clock(busiest.to_i64() * 60)} · ${count_text(day.hours[busiest])}" } else { "" }),
+            ("Active", if edges(day) is .Some(e) {
+                "${format_clock(d.zone.minutes(e.first))} → ${format_clock(d.zone.minutes(e.last))} · ${format_duration(e.prompts.to_f64())}"
+            } else { "" }),
+            ("Sessions", if day.sessions.len() > 0 { count_text(day.sessions.len().to_i64()) } else { "" }),
+            ("Prompt length", if day.prompt_chars.count > 0 { "${round(day.prompt_chars.average())} chars average" } else { "" }),
+            ("Average turn", if day.turn_ms.count > 0 { format_duration(day.turn_ms.average()) } else { "" }),
+            ("Tokens", if has_tokens { format_compact(day.tokens.total) } else { "" }),
+            ("In / out", if has_tokens { "${format_compact(day.tokens.input)} · ${format_compact(day.tokens.output)}" } else { "" }),
+            ("Cache read", if has_tokens { format_compact(day.tokens.cache_read) } else { "" }),
+            ("Cost", if has_tokens { "${format_usd(day_cost(day).total)} estimated" } else { "" }),
+            ("Top model", top_share(day.models) { (m: str) -> str => if m.starts_with("claude-") { m[7..m.len()].clone() } else { m.clone() } }),
+            ("Top project", top_share(day.projects) { (p: str) -> str => shorten_path(p) }),
+            ("Top branch", top_share(day.branches) { (b: str) -> str => b.clone() }),
+        ]
+        for r in rows { if r.1.len() > 0 { facts.push(Fact { label: r.0.clone(), value: r.1.clone() }) } }
+    }
+    DayDetails { title: long_date(key), facts }
+}
+
+/// The facts in at most three lines of about `width` columns; the last takes what is left, and may
+/// need cutting.
+pub fn DayDetails.fact_lines(d: DayDetails, width: u64) -> Vec<str> {
+    if d.facts.len() == 0 { return ["nothing recorded"] }
+    let lines: Vec<str> = []
+    let line = ""
+    for f in d.facts {
+        let fact = "${f.label} ${f.value}"
+        if line.len() == 0 {
+            line = move fact
+        } else if std.text.char_count(line) + 3 + std.text.char_count(fact) > width && lines.len() < 2 {
+            lines.push(line)
+            line = move fact
+        } else {
+            line.push(" · $fact")
+        }
+    }
+    lines.push(line)
+    lines
+}
+
+// ---- The colours of the workspaces
+
+/// The block of swatches: `aimux.colors.COLORS` in order, `columns` to a row.
+@derive(std.Json)
+pub struct Palette {
+    pub columns: u64,
+    /// How many colours have named something.
+    pub used: i64,
+    /// The colour that named the most, to show until the pointer is on another.
+    pub favourite: str,
+}
+
+pub fn StatsData.palette(d: StatsData, width: u64) -> Palette {
+    let columns: u64 = 1
+    for n in 1..=std.num.clamp(width / 2, 1, 24) { if aimux.colors.COLORS.len() % n == 0 { columns = n } }
+    let used: i64 = 0
+    let favourite = aimux.colors.COLORS[0].0.clone()
+    for c in aimux.colors.COLORS {
+        let n = d.colors.lookup_str(c.0) ?? 0
+        if n > 0 { used += 1 }
+        if n > (d.colors.lookup_str(favourite) ?? 0) { favourite = c.0.clone() }
+    }
+    Palette { columns, used, favourite }
+}
+
+/// `3 workspaces`, `never used`.
+pub fn StatsData.color_uses(d: StatsData, name: str) -> str {
+    let n = d.colors.lookup_str(name) ?? 0
+    if n == 0 { "never used" } else { "${count_text(n)} workspace${if n == 1 { "" } else { "s" }}" }
+}
+
+// ---- Quotas
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Tone { Good, Warn, Bad, Plain }
+
+@derive(std.Json)
+pub struct QuotaRow {
+    pub label: str,
+    /// 0 to 100, for the bar; `text` is how it reads.
+    pub percent: f64,
+    pub text: str,
+    pub tone: Tone,
+    /// When it opens again, and when it runs out if it does first.
+    pub meta: str,
+    /// Whether it is used faster than time passes; empty when there is nothing to say.
+    pub pace: str,
+    pub pace_tone: Tone,
+}
+
+@derive(std.Json)
+pub struct ToolQuota {
+    pub title: str,
+    /// How old the answer is, and the plan.
+    pub note: str,
+    /// In the place of the rows.
+    pub error: str,
+    pub rows: Vec<QuotaRow>,
+}
+
+priv fn age_text(iso_time: str, now: i64) -> str {
+    let s = (now - (parse_ms(iso_time) ?? now + 1)).div_floor(1000)
+    if s < 0 { return "just now" }
+    if s < 60 { return "${s}s ago" }
+    if s < 3600 { return "${s / 60}m ago" }
+    if s < 86400 { "${s / 3600}h ago" } else { "${s / 86400}d ago" }
+}
+
+/// The quotas as rows, Claude first. `projection` adds when a window runs dry.
+pub fn quotas(snapshots: Vec<Snapshot>, now: i64, projection: bool, zone: Zone) -> Vec<ToolQuota> {
+    let out: Vec<ToolQuota> = []
+    for named in [("claude", "Claude"), ("codex", "Codex")] {
+        for s in snapshots {
+            if s.tool != named.0 { continue }
+            let rows: Vec<QuotaRow> = []
+            for w in s.windows { rows.push(quota_row(w, now, projection, zone)) }
+            let error = if s.error is .Some(e) && e.len() > 0 && s.stale != Option.Some(true) { "error: $e" } else { "" }
+            out.push(ToolQuota {
+                title: named.1.clone(), note: facts_line([age_text(s.last_updated, now), s.plan_tier.clone() ?? ""]), error, rows,
+            })
+        }
+    }
+    out
+}
+
+priv fn quota_row(w: Window, now: i64, projection: bool, zone: Zone) -> QuotaRow {
+    let percent = std.f64.min(w.percent ?? 0.0, 100.0)
+    let left = w.time_remaining ?? ""
+    let empty = ""
+    if projection && project(w, now) is .Exhausted { at } {
+        let day = zone.day(at)
+        let clock = format_clock(zone.minutes(at))
+        empty = if day == zone.day(now) { "empty ~$clock" } else { "empty ~${std.time.weekday_short(std.time.weekday(day))} $clock" }
+    }
+    let (said, tone) = match w.pace {
+        .Some(p) => (p.label.clone(), match p.stage {
+            .Behind | .FarBehind | .SlightlyBehind => Tone.Warn,
+            .Ahead | .FarAhead | .SlightlyAhead => Tone.Good,
+            .OnTrack => Tone.Plain,
+        }),
+        .None => ("", Tone.Plain),
+    }
+    QuotaRow {
+        label: w.label.clone(), percent, text: if w.percent is .Some(p) { "${round(p)}%" } else { "—" },
+        tone: if percent >= 85.0 { .Bad } else if percent >= 60.0 { .Warn } else { .Good },
+        meta: facts_line([if left.len() > 0 { "resets in $left" } else { "" }, empty]), pace: said, pace_tone: tone,
+    }
+}

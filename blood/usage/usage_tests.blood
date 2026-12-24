@@ -1,0 +1,143 @@
+namespace aimux.usage
+
+priv fn a_day(prompts: i64, tokens: i64) -> Day {
+    let d = Day.new()
+    d.prompts = prompts
+    d.tokens.total = tokens
+    d
+}
+
+priv fn on(day: str) -> std.time.Date { key_day(day) }
+
+test "a fuller record of a day is kept, part by part" {
+    let stored = a_day(9, 5)
+    bump(mut stored.models, "old", 5)
+    let fresh = a_day(3, 50)
+    bump(mut fresh.models, "new", 50)
+    let merged = merge_day(stored, fresh)
+    assert merged.prompts == 9
+    assert merged.tokens.total == 50
+    assert merged.models.contains_str("new") && !merged.models.contains_str("old")
+}
+
+test "the history is not written over when it cannot be read or is newer" {
+    provide { std.sys.MemFs, aimux.env.With([("HOME", "/h")]), std.sys.Env.Empty } {
+        let fresh: Map<str, Map<str, Day>> = Map.new()
+        let days: Map<str, Day> = Map.new()
+        days.insert("2026-01-01", a_day(2, 3))
+        fresh.insert("claude", days)
+        assert save_history(fresh)
+        assert read_history().days("claude").len() == 1
+        for text in ["{ broken", "{\"version\":9,\"tools\":{}}", "{\"tools\":{}}"] {
+            aimux.files.write(history_path(), text)?
+            assert !save_history(fresh)
+            assert (aimux.files.read(history_path()) ?? "") == text
+        }
+        assert read_history().version == UNREADABLE
+    }
+}
+
+test "a streak that ends yesterday is still going" {
+    let days: Map<str, Day> = Map.new()
+    for key in ["2026-03-01", "2026-03-02", "2026-03-03", "2026-03-08", "2026-03-09"] { days.insert(key.clone(), a_day(1, 0)) }
+    days.insert("2026-03-05", a_day(0, 7))
+    assert streaks(days, on("2026-03-10")) == Streaks { current: 2, longest: 3, longest_gap: 4 }
+    assert streaks(days, on("2026-03-11")).current == 0
+}
+
+test "one exceptional day does not flatten the calendar" {
+    let days: Map<str, Day> = Map.new()
+    for i in 1..=8 { days.insert("2026-03-0$i", a_day(i.to_i64(), 0)) }
+    days.insert("2026-03-09", a_day(100000, 0))
+    let grid = heatmap(days, 4, on("2026-03-10"))
+    let levels: Set<u8> = Set.new()
+    for row in grid { for c in row { levels.insert(c.level) } }
+    assert levels.len() == 5
+    // The tenth is a Tuesday: the rest of its week is still to come.
+    assert grid[2][3].day == "2026-03-10" && grid[3][3].day == ""
+}
+
+test "charts count in round numbers and never hide a quiet day" {
+    let c = chart([0.0, 1.0, 40.0], 4, { (n: i64) -> str => "$n" }, Shape {})
+    assert c.max == 40 && c.axis[0] == "40"
+    assert c.bars[3] == "   ▄▄ ██"
+    assert ruler(["Mar 1", "", "", "Mar 9"], Shape {}) == "Mar 1  Mar 9"
+    assert fit_shape(24, 71) == Shape {}
+    assert fit_shape(24, 48) == Shape { width: 2, gap: 0 }
+    assert fit_shape(24, 10) == Shape { width: 1, gap: 0 }
+}
+
+test "numbers read as they do on the screen" {
+    assert count_text(1234567) == "1 234 567"
+    assert format_compact(999) == "999" && format_compact(1250000) == "1.3M"
+    assert format_duration(32640000.0) == "9h 04" && format_duration(0.0) == "—"
+    assert format_span(6822000000.0) == "78d 23h"
+    assert format_usd(0.5) == "$$0.50" && format_usd(12.4) == "$$12" && format_usd(1234.0) == "$$1 234"
+    assert format_finger_distance(3000000) == "2.4 km"
+    assert model_label("claude-haiku-4-5-20251001") == "haiku-4-5"
+    assert shorten_path("/Users/x/Documents/aimux") == "Documents/aimux"
+}
+
+test "tokens without a published price are told apart" {
+    let d = a_day(1, 100)
+    d.tokens.output = 100
+    bump(mut d.models, "claude-opus-5", 60)
+    bump(mut d.models, "gpt-9", 30)
+    let c = day_cost(d)
+    assert c.unpriced == 40
+    assert std.f64.abs(c.total - 0.0015) < 0.0000001
+}
+
+test "a window is projected only once it says something" {
+    let hour: i64 = 3600000
+    let w = Window {
+        kind: "session", label: "Session", pace: .None, percent: .Some(80.0), reset_at: .Some(iso(100 * hour)),
+        time_remaining: .None, window_seconds: .Some(18000.0),
+    }
+    assert project(w, 100 * hour + 1) is .Unknown
+    assert project(w, 95 * hour + 60000) is .Unknown
+    // Four fifths gone in half the window: an eighth of it is left to run.
+    assert project(w, 97 * hour + hour / 2) == Verdict.Exhausted { at: 97 * hour + hour / 2 + 2250000 }
+    w.percent = .Some(10.0)
+    assert project(w, 97 * hour) is .Lasts
+}
+
+test "a tool that fails after answering keeps its numbers" {
+    let w = Watch.new([], 0)
+    w.learn(Snapshot { tool: "claude", percent: .Some(4.0) })
+    w.learn(failed("claude", "claude api 500", .None, 0))
+    let s = w.snapshots()[0].clone()
+    provide { std.sys.SystemProcess } { w.stop() }
+    assert s.percent == Option.Some(4.0) && s.stale == Option.Some(true)
+}
+
+test "counters from two instances add up, and the longest run is the longest" {
+    provide { std.sys.MemFs, aimux.env.With([("HOME", "/h")]), std.sys.Env.Empty } {
+        let a = Counters.start(1000, Zone.utc())
+        let b = Counters.start(1000, Zone.utc())
+        a.add(KEYS, 5)
+        b.add(KEYS, 7)
+        a.tick(2000)
+        assert read_counters().len() == 0
+        a.flush(61000)
+        b.flush(31000)
+        let days = read_counters()
+        assert counted(days, "1970-01-01", KEYS) == 12
+        assert counted(days, "1970-01-01", RUNS_STARTED) == 2
+        assert counted(days, "1970-01-01", UPTIME_MS) == 90000
+        assert counted(days, "1970-01-01", LONGEST_RUN_MS) == 60000
+    }
+}
+
+test "a turn counts up to five minutes, and a repeated answer once" {
+    let days: Map<str, Day> = Map.new()
+    let seen: Set<str> = Set.new()
+    let previous: i64 = 0
+    for l in [("a", "10:00:00"), ("b", "10:01:00"), ("b", "10:01:00"), ("c", "10:20:00")] {
+        let line = "{\"requestId\":\"r\",\"timestamp\":\"2026-03-10T${l.1}Z\",\"message\":{\"id\":\"${l.0}\",\"usage\":{\"output_tokens\":5}}}"
+        claude_line(std.bytes.of_str(line).view_of(), mut seen, mut days, mut previous, Zone.utc())
+    }
+    let d = days.get_str("2026-03-10")?
+    assert d.tokens.total == 15
+    assert d.turn_ms == Mean { count: 1, max: 60000, sum: 60000 }
+}

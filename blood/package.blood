@@ -8,6 +8,9 @@ Package {
         Dep { name: "pty", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "toml", source: .Blood }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "md", source: .Blood }
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
     ]
     ffi: Ffi { symbols: ["chmod"] }
