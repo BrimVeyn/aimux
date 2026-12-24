@@ -79,7 +79,7 @@ struct Told {
     restart: bool = false,
 }
 
-const TOLD: [Told; 29] = [
+const TOLD: [Told; 32] = [
     Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
     Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
     Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
@@ -93,6 +93,9 @@ const TOLD: [Told; 29] = [
     Told { id: "git.diffCount", label: "Diff counts", description: "Added and removed line counts next to each file." },
     Told { id: "git.icons", label: "File icons", description: "A Nerd Font glyph by file type. Turn off when the font has none." },
     Told { id: "git.prefetchRadius", label: "Diff prefetch", description: "Load this many diffs either side of the cursor ahead of time. 0 disables it." },
+    Told { id: "git.logCount", label: "Commits in the log", description: "How far back the git log reads. It is scrolled, not paged, so this is all of what you can walk through.", step: 50 },
+    Told { id: "git.logMerges", label: "Merge commits in the log", description: "Off leaves them out, which on a repository that merges pull requests is most of the noise." },
+    Told { id: "git.logLines", label: "Files kept per commit", description: "Lines after which the log cuts what a very large commit touched. It says so when it does.", step: 100 },
     Told { id: "git.fetchBase", label: "Refresh the base branch", description: "Fetch the base branch before forking from it. Off forks from your local copy." },
     Told { id: "git.worktreeCopyFiles", label: "Seed new workspaces with", description: "Untracked files copied into each new workspace. Globs from the repo root: **/.env for nested ones.", placeholder: "nothing" },
     Told { id: "multiRepo.enabled", label: "Multi-repo", description: "Aggregate the status of git repos nested under the project." },
@@ -208,7 +211,7 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
         },
         toggle("git.treeCompaction", "Compact the tree", "Collapse folder chains with a single child into one line.", live.join_folders),
     ]
-    git.append_move(all_stored(c, ["git.diffCount", "git.icons", "git.prefetchRadius", "git.fetchBase", "git.worktreeCopyFiles", "multiRepo.enabled", "multiRepo.maxDepth"]))
+    git.append_move(all_stored(c, ["git.diffCount", "git.icons", "git.prefetchRadius", "git.logCount", "git.logMerges", "git.logLines", "git.fetchBase", "git.worktreeCopyFiles", "multiRepo.enabled", "multiRepo.maxDepth"]))
     let commands: Vec<Row> = [
         stored(c, "snippets.triggerChar"),
         Row {

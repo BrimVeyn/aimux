@@ -43,6 +43,7 @@ The most important modes are:
 - `navigation`
 - `terminal-input`
 - `git-mode`
+- `git-log`
 - `settings`
 - `restart-prompt` (over a pane whose session failed)
 
@@ -167,6 +168,7 @@ help views.
 - `Leader+b` - toggle project bar
 - `Leader+B` - toggle right bar
 - `Leader+,` - open the settings screen
+- `Leader+o` - open the git log
 - `Leader+u` - open the stats screen
 - `Leader+1` through `Leader+9` - switch tabs by index
 
@@ -189,6 +191,16 @@ Enter with `Ctrl+D` from `navigation`. Leading action keys:
 Navigation and diff scroll keys (`j`/`k`, `Ctrl+N`/`Ctrl+P`, `h`/`l`, arrows,
 `Ctrl+D`/`Ctrl+U`, `Backspace`/`Ctrl+H`/`Ctrl+L`) are documented in
 [`git-mode.md`](git-mode.md).
+
+### `git-log`
+
+Enter with `Leader+o`. See [Git log](git-mode.md#git-log).
+
+- `j` / `k` - next / previous commit
+- `Ctrl+D` / `Ctrl+U` - scroll the files
+- `Enter` - open git mode on the commit
+- `r` - read the log again
+- `q` / `Esc` - close
 
 ### `settings`
 

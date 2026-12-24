@@ -196,6 +196,40 @@ While the offset is non-zero:
 
 Leaving git mode (`Esc`) resets the offset back to `0`.
 
+## Git Log
+
+`Leader+o`, from `navigation` or while typing in a terminal, opens the history of the active
+workspace's repository over the whole screen: its commits on the left, and on the right what the
+selected one says and the files it touched, each with git's own `+`/`-` bar.
+
+| Key               | Action                                |
+| ----------------- | ------------------------------------- |
+| `j` / `k`         | Next / previous commit                |
+| `Ctrl+D` `Ctrl+U` | Scroll the files by half their height |
+| `Enter`           | Open git mode on this commit          |
+| `r`               | Read the log again                    |
+| `q` / `Esc`       | Close                                 |
+| `?`               | Help                                  |
+
+The mouse works too: pointing at a commit selects it, and the wheel scrolls the side it is over.
+
+There is no diff here, because git mode is the screen for one. `Enter` parks it on the commit before
+the selected one, as `]` would: on the newest commit that shows exactly its changes, further back
+everything since. A commit that came in with a merge opens at that merge.
+
+The log is read when you open it and when you press `r`. **Commits in the log**, **Merge commits in the
+log** and **Files kept per commit**, in the Git section of the [settings](settings.md), say how much of
+it is read; in `aimux.toml` they are:
+
+```toml
+[git_pane]
+log_count = 200
+log_merges = true
+log_lines = 500
+```
+
+The keys are the `git-log` mode, which you can [change](keymaps.md) like any other.
+
 ## Workspace review & move
 
 Two git-mode bindings act on [workspaces](workspaces.md):

@@ -19,6 +19,9 @@ pub enum About {
     Commit { title: str },
     AutoCommit { title: str },
     Push,
+    /// The log, and the files of one of its commits.
+    Log { turn: u64 },
+    Files { turn: u64, sha: str, width: i64 },
 }
 
 /// A diff laid out for the screen, kept from one frame to the next.
@@ -260,6 +263,8 @@ pub fn Ui.hear_git(mut u: Ui, path: str, about: About, said: aimux.git.Answer) n
             }
             u.reread_git()
         }
+        .Log { turn } => u.hear_log(turn, said),
+        .Files { turn, sha, width } => u.hear_files(turn, sha, width, said),
         .Push => {
             u.git.mode.message = ""
             if said is .Failed { message } { u.toast(.Error, message) } else { u.toast(.Success, "Pushed") }

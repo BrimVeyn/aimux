@@ -19,7 +19,7 @@ pub struct Row {
     pub options: str = "",
 }
 
-pub const ROWS: [Row; 29] = [
+pub const ROWS: [Row; 32] = [
     Row { id: "autoCommit.enabled", path: "auto_commit.enabled", kind: .Flag, fallback: "false" },
     Row { id: "autoCommit.timeoutMs", path: "auto_commit.timeout_ms", kind: .Number, fallback: "60000", min: 10000, max: 300000 },
     Row { id: "autoCommit.models.claude", path: "auto_commit.models.claude", kind: .Text, fallback: "" },
@@ -38,6 +38,9 @@ pub const ROWS: [Row; 29] = [
     Row { id: "git.diffCount", path: "git_pane.diff_count.enabled", kind: .Flag, fallback: "true" },
     Row { id: "git.icons", path: "git_pane.icons.enabled", kind: .Flag, fallback: "true" },
     Row { id: "git.prefetchRadius", path: "git_pane.prefetch_radius", kind: .Number, fallback: "5", min: 0, max: 50 },
+    Row { id: "git.logCount", path: "git_pane.log_count", kind: .Number, fallback: "200", min: 1, max: 5000 },
+    Row { id: "git.logMerges", path: "git_pane.log_merges", kind: .Flag, fallback: "true" },
+    Row { id: "git.logLines", path: "git_pane.log_lines", kind: .Number, fallback: "500", min: 1, max: 10000 },
     Row { id: "git.fetchBase", path: "", kind: .Flag, fallback: "true" },
     Row { id: "git.worktreeCopyFiles", path: "", kind: .Text, fallback: ".env" },
     Row { id: "multiRepo.enabled", path: "multi_repo.enabled", kind: .Flag, fallback: "true" },

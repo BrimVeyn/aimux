@@ -97,3 +97,9 @@ test "code is known by its number and its file by the tool" {
     assert tool_file("⏺ MultiEdit(b.py)") == .Some("b.py")
     assert tool_file("Reread(a)") == .None && tool_file("Read()") == .None && tool_file("Read(a") == .None
 }
+
+test "an age is told in one unit, rounded" {
+    let now: i64 = 1788000000
+    let told: Vec<str> = [age(now - n, now * 1000) for n in [-5i64, 59, 60, 89, 5400, 86400, 2592000, 3000000, 40000000]]
+    assert told == ["now", "now", "1 min", "1 min", "2 h", "1 d", "30 d", "1 mo", "1 y"]
+}

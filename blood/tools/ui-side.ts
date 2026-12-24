@@ -5,6 +5,8 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -373,6 +375,61 @@ done
     }
   }
 
+  /** A history in the first project: `count` plain commits, then one of each kind worth seeing. */
+  history(count: number): void {
+    const now = Math.floor(Date.now() / 1000)
+    const out: string[] = []
+    let mark = 0
+    const commit = (
+      subject: string,
+      files: string[],
+      more: { from?: number; merge?: number } = {}
+    ): number => {
+      mark++
+      const at = now - 6000 - (count + 12 - mark) * 40_000
+      const who = `Zoé Durand <z@b.c> ${at} +0100`
+      out.push(`commit refs/heads/main`, `mark :${mark}`, `author ${who}`, `committer ${who}`)
+      out.push(`data ${Buffer.byteLength(subject)}`, subject)
+      const from = more.from ?? mark - 1
+      if (from > 0) out.push(`from :${from}`)
+      if (more.merge !== undefined) out.push(`merge :${more.merge}`)
+      out.push(...files, '')
+      return mark
+    }
+    const file = (path: string, text: string): string =>
+      `M 100644 inline ${path}\ndata ${Buffer.byteLength(text)}\n${text}`
+    const numbered = (n: number): string =>
+      Array.from({ length: n }, (_, i) => `line ${i}\n`).join('')
+    for (let i = 1; i <= count; i++) commit(`Change ${i}`, [file('notes.txt', `${i}\n`)])
+    const base = commit('Add a long list', [file('src/deep/down/list.txt', numbered(120))])
+    const side = commit('Work on the side', [file('side.txt', 'side\n')])
+    commit('Keep going', [file('notes.txt', 'on\n')], { from: base })
+    commit("Merge branch 'side'", [file('side.txt', 'side\n')], { merge: side })
+    commit('Rename the list', ['R src/deep/down/list.txt src/list.txt'])
+    commit('Add a picture', [file('dot.png', '\u0000\u0001\u0002binary\u0000')])
+    commit('Ajoute un café 日本語 👍', [file('café/日本語.txt', 'é\n')])
+    commit('Only take away', [file('src/list.txt', numbered(20))])
+    commit(
+      'Explain at length why this one commit needed a subject far longer than half of any terminal',
+      [file('notes.txt', numbered(9)), file('src/list.txt', numbered(40))]
+    )
+    commit('Say more\n\nA body of two paragraphs.\n\nThe second one is here.', [
+      file('a.txt', 'a\n'),
+      ...Array.from({ length: 30 }, (_, i) => file(`many/file-${i}.txt`, numbered(i + 1))),
+    ])
+    const cwd = join(this.root, 'w')
+    const run = (args: string[], stdin = ''): void => {
+      const done = Bun.spawnSync(['git', ...args], {
+        cwd,
+        env: this.env(),
+        stdin: Buffer.from(stdin),
+      })
+      if (done.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${done.stderr.toString()}`)
+    }
+    run(['fast-import', '--quiet', '--force'], out.join('\n'))
+    run(['reset', '-q', '--hard', 'main'])
+  }
+
   /** The example plugin the git log comes from, for the side that runs plugins. */
   gitlog(config: object = {}): void {
     const path = join(import.meta.dir, '../../examples/plugins/gitlog')
@@ -559,6 +616,18 @@ done
     const env = { ...this.env(), GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
     const done = Bun.spawnSync(['git', ...a], { cwd: join(this.root, 'w'), env })
     if (done.exitCode !== 0) throw new Error(`git ${a.join(' ')}: ${done.stderr.toString()}`)
+  }
+
+  /** Puts a git that only says `why` in front of the real one; without it, takes it away. */
+  breakGit(why?: string): void {
+    const path = join(this.root, 'bin', 'git')
+    if (why === undefined) rmSync(path)
+    else writeFileSync(path, `#!/bin/sh\necho "${why}" >&2\nexit 128\n`, { mode: 0o755 })
+  }
+
+  /** The first project is no repository any more. */
+  unrepo(): void {
+    renameSync(join(this.root, 'w', '.git'), join(this.root, 'was-git'))
   }
 
   put(file: string, text: string | Uint8Array): void {

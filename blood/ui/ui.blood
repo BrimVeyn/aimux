@@ -194,6 +194,7 @@ pub struct Ui {
     pub zone: aimux.usage.Zone,
     pub counters: aimux.usage.Counters,
     pub git: Git = Git {},
+    pub log: Log = Log {},
     pub media: Media = Media {},
     pub suggestion: Option<Suggestion> = .None,
     /// A message for the commit is asked for then.

@@ -95,6 +95,9 @@ text = "I'm on the {{branch}} branch."
 | `git_pane.diff_count.enabled`      | boolean              | `true`              | Show the lines added and removed beside each file.                                |
 | `git_pane.icons.enabled`           | boolean              | `true`              | Nerd Font icons for files and folders. Turn off when your font lacks them.        |
 | `git_pane.prefetch_radius`         | 0 to 50              | `5`                 | How many diffs to load ahead on either side of the selected file. `0` loads none. |
+| `git_pane.log_count`               | 1 to 5000            | `200`               | How many commits the [git log](../guide/git-mode.md#git-log) reads.               |
+| `git_pane.log_merges`              | boolean              | `true`              | Whether merge commits are among them.                                             |
+| `git_pane.log_lines`               | 1 to 10000           | `500`               | The lines the log keeps of one commit's text and files.                           |
 
 Where the git pane sits is not configured here: move it with the right-click menu, and aimux keeps
 the arrangement in `aimux.json`.
@@ -252,11 +255,13 @@ left out.
 | `delete-selected-snippet`                |                                  |                                    |
 | `edit-selected-assistant`                |                                  | Edit                               |
 | `edit-selected-snippet`                  |                                  |                                    |
+| `enter-git-log`                          |                                  | Git log                            |
 | `enter-git-mode`                         |                                  | Enter git mode                     |
 | `enter-insert`                           |                                  | Focus terminal                     |
 | `enter-settings`                         |                                  | Settings                           |
 | `enter-stats`                            |                                  |                                    |
 | `escape-git-mode`                        |                                  | Clear filter, then exit git        |
+| `exit-git-log`                           |                                  | Close                              |
 | `exit-git-mode`                          |                                  |                                    |
 | `exit-settings`                          |                                  | Close settings                     |
 | `exit-stats`                             |                                  | Close stats                        |
@@ -292,6 +297,7 @@ left out.
 | `open-create-project-modal`              |                                  |                                    |
 | `open-flash-jump`                        |                                  | Flash jump                         |
 | `open-git-file-filter`                   |                                  | Search files                       |
+| `open-git-log-commit`                    |                                  | Diff in git mode                   |
 | `open-rename-selected-project`           |                                  |                                    |
 | `open-selected-git-file-in-editor`       |                                  | Open in editor                     |
 | `open-selected-snippet-source-in-editor` |                                  | Open source file                   |
@@ -306,6 +312,7 @@ left out.
 | `project-picker`                         |                                  | Project picker                     |
 | `project-picker-escape`                  |                                  | Cancel                             |
 | `quit`                                   |                                  | Quit                               |
+| `reload-git-log`                         |                                  | Read again                         |
 | `rename-tab`                             |                                  | Rename tab                         |
 | `reorder-project`                        | `integer`                        | Move project down, Move project up |
 | `reorder-tab`                            | `integer`                        | Move tab right, Move tab left      |
@@ -321,10 +328,12 @@ left out.
 | `save-custom-command`                    |                                  | Save                               |
 | `save-snippet-editor`                    |                                  | Save                               |
 | `scroll-git-diff`                        | `integer`                        | Page down, Page up, Scroll down    |
+| `scroll-git-log-files`                   | `integer`                        | Scroll files down, Scroll files up |
 | `scroll-stats`                           | `integer`                        | Scroll down, Scroll up, Page down  |
 | `select-directory`                       |                                  |                                    |
 | `select-git-file`                        | `integer`                        | Next entry, Prev entry             |
 | `select-git-file-only`                   | `integer`                        | Next file, Prev file               |
+| `select-git-log-commit`                  | `integer`                        | Next commit, Previous commit       |
 | `select-restart-option`                  | `restore\|close`                 |                                    |
 | `send-git-hunk-to-agent`                 |                                  | Add change to the agent's prompt   |
 | `shift-git-head-offset`                  | `integer`                        | Newer commit, Older commit         |

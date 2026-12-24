@@ -67,7 +67,8 @@ What was code has no equivalent: `pathFn`, `hooks`, actions written as functions
 
 What aimux shipped as plugins is part of it, under its usual settings: `auto_commit`, `auto_rename`,
 `status_bar.ai_usage` and `integrations.claude_hooks`. The git log, which was an example plugin, is
-built in too: `<leader>o` opens it, and [Git mode](git-mode.md#git-log) says the rest.
+built in too: `<leader>o` opens it. Its `count`, `showMerges` and `maxLines` are `log_count`,
+`log_merges` and `log_lines` of `[git_pane]`; see [Git log](git-mode.md#git-log).
 
 Nothing of yours is deleted. `aimux-plugins.json`, the `plugins*` directories beside it and
 `[[plugins]]` in `aimux.toml` are not read and not reported as mistakes; `aimux doctor` mentions them

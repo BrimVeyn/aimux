@@ -298,6 +298,7 @@ priv fn turn_until_done(
                 hurry = false
                 drawn_at = u.now
                 u.draw()
+                u.look_at_log()
                 u.report_sizes()
                 out.clear()
                 let _ = terminal.diff(mut u.canvas.grid, mut encoder, mut out)

@@ -10,6 +10,7 @@ priv fn Ui.mode_name(u: Ui) -> str {
     match u.app.focus {
         .Insert => "INSERT",
         .Git => "GIT",
+        .Log => "LOG",
         .Settings => "SET",
         _ => "NORMAL",
     }
@@ -20,7 +21,7 @@ priv fn Ui.mode_ink(u: Ui) -> aimux.theme.Ink {
     if u.modal_focus() { return p.warning }
     match u.app.focus {
         .Insert => p.primary,
-        .Git => p.success,
+        .Git | .Log => p.success,
         .Settings => p.secondary,
         _ => p.text,
     }
@@ -131,7 +132,7 @@ priv fn Ui.hints(u: Ui) -> str {
         if shown.len() < HINTS && !(shown.any { s => s.ends_with(" ${d.description}") }) { shown.push("${d.keys} ${d.description}") }
     }
     let right = std.text.join(shown, "  ·  ")
-    if mode != "navigation" && mode != "git-mode" && mode != "settings" { return right }
+    if mode != "navigation" && mode != "git-mode" && mode != "git-log" && mode != "settings" { return right }
     if right == "" { help } else if help == "" { right } else { "$right  ·  $help" }
 }
 

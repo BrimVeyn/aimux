@@ -1,0 +1,230 @@
+/// The history of the workspace's repository: its commits on the left, and beside them the files the
+/// selected one touched. The diff itself is git mode's.
+namespace aimux.ui
+
+/// The files of one commit, as read for a pane this wide.
+pub struct Files {
+    pub sha: str,
+    pub width: i64,
+    pub touched: aimux.git.Touched = aimux.git.Touched {},
+    /// What git said instead.
+    pub error: str = "",
+}
+
+pub struct Log {
+    /// The directory all of this is about.
+    pub path: str = "",
+    pub history: aimux.git.History = aimux.git.History {},
+    pub error: str = "",
+    pub at: u64 = 0,
+    pub loading: bool = false,
+    /// Goes up at each reading: an answer to an earlier one says nothing.
+    pub turn: u64 = 0,
+    pub files: Option<Files> = .None,
+    /// One commit is asked about at a time, so that running down the list asks about the last only.
+    pub asking: bool = false,
+    pub list: Scroll = Scroll {},
+    pub side: Scroll = Scroll {},
+    /// The columns the files have, and the rows, as last drawn.
+    pub room: (i64, i64) = NO_SIZE,
+}
+
+const NO_PROJECT: str = "no project open — nothing to read a log from"
+
+pub fn Ui.open_log(mut u: Ui) {
+    u.app.focus = .Log
+    u.read_log()
+}
+
+priv fn Ui.log_path(u: Ui) -> str { (u.project().and_then { move it => it.active_path() }) ?? "" }
+
+fn Ui.read_log(mut u: Ui) {
+    let path = u.log_path()
+    if path != u.log.path { u.log = Log { path: path.clone(), turn: u.log.turn } }
+    u.log.turn += 1
+    u.log.files = .None
+    u.log.asking = false
+    if path == "" { u.log.error = NO_PROJECT; return }
+    u.log.error = ""
+    u.log.loading = true
+    let count = u.config.number("git.logCount").to_i64()
+    u.start(.Git { path: path.clone(), about: .Log { turn: u.log.turn }, request: .Log { cwd: path, count, merges: u.config.flag("git.logMerges") } })
+}
+
+pub fn Ui.hear_log(mut u: Ui, turn: u64, said: aimux.git.Answer) {
+    if turn != u.log.turn { return }
+    u.log.loading = false
+    if said is .Log { history } {
+        u.log.history = history.clone()
+        let n = history.entries.len()
+        if u.log.at >= n { u.log.at = if n == 0 { 0 } else { n - 1 } }
+        u.log.list.seen = ""
+    } else if said is .Failed { message } {
+        u.log.history = aimux.git.History {}
+        u.log.at = 0
+        u.log.error = message.clone()
+    }
+}
+
+pub fn Ui.hear_files(mut u: Ui, turn: u64, sha: str, width: i64, said: aimux.git.Answer) {
+    if turn != u.log.turn { return }
+    u.log.asking = false
+    let f = Files { sha: sha.clone(), width }
+    if said is .Shown { touched } { f.touched = touched.clone() } else if said is .Failed { message } { f.error = message.clone() }
+    u.log.files = .Some(move f)
+}
+
+/// Keeps what is on screen about the workspace in use, the selected commit and the width there is.
+pub fn Ui.look_at_log(mut u: Ui) {
+    if !(u.app.focus is .Log) { return }
+    if u.log_path() != u.log.path { u.read_log(); return }
+    if u.log.asking || u.log.loading || u.log.room.0 <= 0 || u.log.at >= u.log.history.entries.len() { return }
+    let sha = u.log.history.entries[u.log.at].sha.clone()
+    let width = u.log.room.0
+    let known = if u.log.files is .Some(f) { f.sha == sha && f.width == width } else { false }
+    if known { return }
+    u.log.asking = true
+    let lines = u.config.number("git.logLines").to_i64()
+    let path = u.log.path.clone()
+    u.start(.Git {
+        path: path.clone(), about: .Files { turn: u.log.turn, sha: sha.clone(), width }, request: .Show { cwd: path, sha, width, lines },
+    })
+}
+
+fn Ui.select_commit(mut u: Ui, index: i64) {
+    u.log.at = std.num.clamp(index, 0, std.num.max(0, u.log.history.entries.len().to_i64() - 1)).to_u64()
+}
+
+/// Runs an action of the log. Whether it was one.
+pub fn Ui.run_log(mut u: Ui, name: str, n: i64) -> bool {
+    match name {
+        "enter-git-log" => u.open_log(),
+        "exit-git-log" => u.app.focus = .Navigation,
+        "reload-git-log" => u.read_log(),
+        "select-git-log-commit" => u.select_commit(u.log.at.to_i64() + n),
+        "scroll-git-log-files" => u.log.side.top += n * std.num.max(1, u.log.room.1 / 2),
+        "open-git-log-commit" => if u.log.history.entries.len() > 0 {
+            // Git mode compares the files with HEAD~N: the commit before this one shows this one's changes.
+            let back = u.log.history.entries[u.log.at].back + 1
+            u.enter_git()
+            if u.git.mode.set_offset(back) { u.reread_git() }
+        },
+        _ => return false,
+    }
+    true
+}
+
+// The screen ----------------------------------------------------------------------------------------
+
+priv fn nearest(n: i64, by: i64) -> i64 { (2 * n + by) / (2 * by) }
+
+/// How long ago, in one unit.
+fn age(at: i64, now_ms: i64) -> str {
+    let seconds = std.num.max(0, now_ms / 1000 - at)
+    if seconds < 60 { return "now" }
+    let minutes = nearest(seconds, 60)
+    if minutes < 60 { return "$minutes min" }
+    let hours = nearest(minutes, 60)
+    if hours < 24 { return "$hours h" }
+    let days = nearest(hours, 24)
+    if days < 31 { return "$days d" }
+    let months = std.f64.round(days.to_f64() / 30.44).to_i64()
+    if months < 12 { "$months mo" } else { "${std.f64.round(days.to_f64() / 365.25).to_i64()} y" }
+}
+
+/// A heading and a panel under it that fills the rest; answers the room inside.
+priv fn Ui.log_panel(mut u: Ui, r: aimux.state.Rect, title: str, count: str) -> aimux.state.Rect {
+    let p = u.palette()
+    u.canvas.line(r.x + 1, r.y, r.w - 2, Line { bits: [bit(cut(title, r.w - 4 - count.len().to_i64()), p.muted)], right: [bit(count, p.muted)] })
+    let body = area(r.x, r.y + 1, r.w, r.h - 1)
+    u.canvas.fill(body, p.panel)
+    body.inset(1, 1)
+}
+
+pub fn Ui.draw_log(mut u: Ui, r: aimux.state.Rect) {
+    let half = r.w / 2
+    let n = u.log.history.entries.len()
+    let title = if u.log.history.branch == "" { "Commits" } else { "Commits — ${u.log.history.branch}" }
+    let left = u.log_panel(area(r.x, r.y, half, r.h), title, if n == 0 { "" } else { "${u.log.at + 1}/$n" })
+    let right = u.log_panel(area(r.x + half, r.y, r.w - half, r.h), "Files", "")
+    u.draw_commits(left)
+    u.draw_touched(right)
+}
+
+priv fn Ui.draw_commits(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    u.canvas.spot(r, .LogList)
+    if u.log.error != "" {
+        let lines = wrap_text(u.log.error, r.w)
+        for i in 0..lines.len() { if i.to_i64() < r.h { let _ = u.canvas.text(r.x, r.y + i.to_i64(), r.w, lines[i], p.error, PLAIN) } }
+        return
+    }
+    let total = u.log.history.entries.len().to_i64()
+    if total == 0 { let _ = u.canvas.text(r.x, r.y, r.w, if u.log.loading { "reading…" } else { "no commits" }, p.muted, PLAIN); return }
+    u.log.list.follow("${u.log.at}/${r.h}", u.log.at.to_i64(), 1, r.h, total)
+    let bar = scroll_bar(r.h, total, u.log.list.top)
+    let w = if bar.len() > 0 { r.w - 1 } else { r.w }
+    for y in 0..r.h {
+        let at = (u.log.list.top + y).to_u64()
+        if at.to_i64() < total {
+            let c = u.log.history.entries[at].clone()
+            let on = at == u.log.at
+            let subject = cut(c.subject, w - 5 - std.text.str_width(c.short).to_i64())
+            let row = item(p, at, on, ItemText { title: [bit("${c.short} ", p.accent), bit(subject, p.muted)] })
+            for l in mut row {
+                l.spot = .Some(.LogCommit { index: at })
+                u.canvas.line(r.x, r.y + y, w, l)
+            }
+        }
+        if bar.len() > 0 { u.canvas.track(r.x + w, r.y + y, bar[y.to_u64()]) }
+    }
+}
+
+priv fn Ui.draw_touched(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let x = r.x + 1
+    // The last column is the scroll bar's.
+    let w = r.w - 2
+    if u.log.at >= u.log.history.entries.len() {
+        u.log.room = NO_SIZE
+        if !u.log.loading && u.log.error == "" { let _ = u.canvas.text(r.x, r.y, r.w, "nothing selected", p.muted, PLAIN) }
+        return
+    }
+    let c = u.log.history.entries[u.log.at].clone()
+    u.canvas.line(x, r.y, w, Line { bits: [bit(c.short, p.text)], right: [bit(c.day, p.muted)] })
+    let ago = age(c.at, u.now)
+    u.canvas.line(x, r.y + 1, w, Line { bits: [bit(cut(c.author, w - ago.len().to_i64() - 1), p.text)], right: [bit(ago, p.muted)] })
+    let y = r.y + 2
+    for l in wrap_text(c.subject, w) {
+        if y < r.y + r.h { let _ = u.canvas.text(x, y, w, l, p.text, PLAIN) }
+        y += 1
+    }
+    y += 1
+    let room = area(x, y, w + 1, r.y + r.h - y)
+    u.log.room = (w, std.num.max(1, room.h))
+    if room.h <= 0 { return }
+    u.canvas.spot(area(r.x, y, r.w, room.h), .LogFiles)
+    let lines: Vec<Line> = []
+    if u.log.files is .Some(f) && f.sha == c.sha {
+        if f.error != "" { lines = paragraph(f.error, p.error, w) }
+        for l in f.touched.lines { for shown in touched_lines(l, p, w) { lines.push(shown.clone()) } }
+        if f.touched.is_cut { lines.push(line("list truncated", p.warning)) }
+    } else { lines.push(line("reading…", p.muted)) }
+    let total = lines.len().to_i64()
+    // Another commit starts at its top.
+    if u.log.side.seen != c.sha { u.log.side = Scroll { seen: c.sha.clone() } }
+    u.log.side.top = std.num.clamp(u.log.side.top, 0, std.num.max(0, total - room.h))
+    let bar = scroll_bar(room.h, total, u.log.side.top)
+    for i in 0..room.h {
+        let at = u.log.side.top + i
+        if at < total { u.canvas.line(x, y + i, w, lines[at.to_u64()]) }
+        if bar.len() > 0 { u.canvas.track(x + w, y + i, bar[i.to_u64()]) }
+    }
+}
+
+/// A line of the commit's text, or of its list of files: git starts those with a blank.
+priv fn touched_lines(text: str, p: aimux.theme.Palette, w: i64) -> Vec<Line> {
+    if aimux.git.stat_bar(text) is .Some((name, plus, minus)) { return [Line { bits: [bit(name, p.text), bit(plus, p.success), bit(minus, p.error)] }] }
+    if text.trim() == "" { return [blank()] }
+    paragraph(text, if text.starts_with(" ") { p.muted } else { p.text }, w)
+}
