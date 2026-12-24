@@ -103,3 +103,23 @@ test "an age is told in one unit, rounded" {
     let told: Vec<str> = [age(now - n, now * 1000) for n in [-5i64, 59, 60, 89, 5400, 86400, 2592000, 3000000, 40000000]]
     assert told == ["now", "now", "1 min", "1 min", "2 h", "1 d", "30 d", "1 mo", "1 y"]
 }
+
+test "a click on a link goes to whoever it is for" {
+    // Nobody listens, or control is down: ours.
+    assert is_ours(false, false, false, false, true) && is_ours(true, false, false, true, false)
+    // An assistant's paths open; those of an editor or a file manager are its own.
+    assert is_ours(true, true, false, false, false) && !is_ours(true, false, false, false, false)
+    assert is_ours(true, false, true, false, false) && !is_ours(true, true, true, false, true)
+}
+
+test "a file is opened by words, never by a shell" {
+    let odd = "/a/$$(touch x); -R `y`.pdf"
+    assert opening_args(odd, .Document, true) == ["open", odd.clone()] && opening_args(odd, .Text, true) == ["open", "-t", odd.clone()]
+    assert opening_args(odd, .Reveal, true) == ["open", "-R", odd.clone()] && opening_args("/a/b", .Folder, true) == ["open", "-a", "Finder", "/a/b"]
+    assert opening_args("/a/x.sh", .Reveal, false) == ["xdg-open", "/a"] && opening_args(odd, .Document, false) == ["xdg-open", odd]
+}
+
+test "an address of a file is for this machine only" {
+    assert is_here("Mac.local", "mac") && is_here("mac", "Mac.local") && is_here("mac", "mac")
+    assert !is_here("mac.evil.com", "mac") && !is_here("mac.evil.com", "mac.local") && !is_here("x", "")
+}

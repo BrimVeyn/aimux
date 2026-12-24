@@ -49,6 +49,8 @@ pub struct Screen {
     /// Relative to the view; the cursor is off it when out of range.
     pub cursor_row: Option<i64> = .None,
     pub cursor_col: Option<i64> = .None,
+    /// Where the program works. Older terminal managers do not say.
+    pub cwd: Option<str> = .None,
 }
 
 @derive(Copy, Eq, Show)
@@ -107,6 +109,7 @@ priv fn read_screen(c: std.json.Cursor) -> Screen fails { std.json.Bad } {
             "cursorBlink" => s.cursor_blink = .Some(v.as_bool()?)
             "cursorRow" => s.cursor_row = .Some(v.as_f64()?.to_i64())
             "cursorCol" => s.cursor_col = .Some(v.as_f64()?.to_i64())
+            "cwd" => s.cwd = .Some(v.as_str()?)
             _ => {}
         }
     }

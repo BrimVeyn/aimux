@@ -58,9 +58,10 @@ pub fn Ui.step_workspace(mut u: Ui, delta: i64) {
     u.open_project(project, .Some(workspace))
 }
 
-pub fn Ui.go_to(mut u: Ui, target: aimux.state.Target) {
+pub fn Ui.go_to(mut u: Ui, target: aimux.state.Target) needs { std.sys.Env } {
     match target {
         .Tab { tab } => u.app.open_tab(tab),
+        .Link { index } => u.follow_label(index),
         .Workspace { project, workspace } => u.open_project(project, workspace),
     }
 }

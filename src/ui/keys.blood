@@ -145,6 +145,7 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
         "theme-picker" => u.open_theme_picker(),
         "help-modal" => u.open_help(first),
         "open-flash-jump" => u.app.open_flash_jump(),
+        "follow-link" => u.open_link_labels(),
         "rename-tab" => u.app.open_rename_tab(),
         "open-snippet-editor" => u.app.open_snippet_editor(.None),
         "open-create-project-modal" => u.open_create_project(true),

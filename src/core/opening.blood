@@ -1,0 +1,117 @@
+/// What may be done with a file somebody clicked. Any program can print a link, so nothing here ends
+/// in running one: what is not known to be a document or a text is only shown in its folder.
+namespace aimux.opening
+
+/// No such attribute, and a disk that has none.
+const ENOATTR: i32 = 93
+const ENOTSUP: i32 = 45
+
+/// Whether the file says itself what it is opened with, or that it is an alias for something else.
+priv fn is_marked(path: str) -> bool needs { aimux.paths.Posix } {
+    if std.os.target() != .MacOs { return false }
+    provide { std.mem.Arena } {
+        let Ok(file) = try std.ffi.CStr.from_str(path) else { return true }
+        let value: [u8; 16] = [0; 16]
+        let opener: bool = try {
+            let _ = aimux.paths.Posix.getxattr(file, c"com.apple.LaunchServices.OpenWith", mut value, 0, 0)?
+            true
+        } catch {
+            // Any other answer, such as one that it is longer than this, means there is one.
+            std.os.Errno { code } => code != ENOATTR && code != ENOTSUP,
+        }
+        if opener { return true }
+        let info: [u8; 32] = [0; 32]
+        let n = (try aimux.paths.Posix.getxattr(file, c"com.apple.FinderInfo", mut info, 0, 0)).ok() ?? 0
+        n >= 10 && info[8] >= 0x80
+    }
+}
+
+/// Documents, which their usual app shows. An app that asks before it runs what is inside counts.
+const DOCUMENTS: [str; 57] = [
+    "pdf", "epub", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "odg", "pages", "numbers", "key", "csv", "tsv",
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif", "ico", "icns", "svg", "psd",
+    "html", "htm", "xhtml", "mp4", "m4v", "mov", "mkv", "avi", "webm", "mpg", "mpeg", "ogv", "mp3", "m4a", "aac", "wav", "flac", "ogg",
+    "oga", "opus", "aif", "aiff", "caf", "3gp",
+]
+
+/// Texts that run, install or lead elsewhere when opened. Anything binary is left out of `DOCUMENTS`.
+const ACTIVE: [str; 47] = [
+    "sh", "bash", "zsh", "fish", "ksh", "csh", "tcsh", "command", "tool", "terminal", "term", "itermcolors", "webloc", "inetloc", "fileloc",
+    "ftploc", "afploc", "mailloc", "url", "lnk", "desktop", "jnlp", "scpt", "applescript", "workflow", "action", "shortcut", "mobileconfig",
+    "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "wsf", "hta", "reg", "scf", "slk", "iqy", "app", "pkg", "mpkg", "dmg", "run", "appimage",
+    "flatpakref",
+]
+
+@derive(Copy, Eq, Show)
+pub enum Kind { File, Folder, Other }
+
+/// What the disk says of a file, links followed.
+@derive(Copy, Eq, Show)
+pub struct Facts {
+    pub kind: Kind = .File,
+    /// Somebody may run it.
+    pub runs: bool = false,
+    pub text: bool = false,
+    /// It chooses its own app, or stands for another file.
+    pub marked: bool = false,
+    /// A folder that is an app, or another package.
+    pub package: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Way {
+    /// With the app for documents of its kind.
+    Document,
+    /// With an editor.
+    Text,
+    /// A folder, to look inside.
+    Folder,
+    /// Only shown in the folder it is in.
+    Reveal,
+    /// Not at all: a device, a socket.
+    Never,
+}
+
+/// The extension, in lower case.
+pub fn extension(path: str) -> str {
+    let name = aimux.state.last_part(path)
+    let i = name.len()
+    while i > 1 { i -= 1; if name.byte(i) == '.' { return std.text.ascii_lower_str(name[i + 1..name.len()].clone()).clone() } }
+    ""
+}
+
+/// `path` is where the file really is, not a link to it.
+pub fn way(path: str, f: Facts) -> Way {
+    let ext = extension(path)
+    match f.kind {
+        .Other => return .Never,
+        // Any name with a dot may be a package some app has claimed.
+        .Folder => return if f.package || aimux.state.last_part(path).contains(".") { .Reveal } else { .Folder },
+        .File => {}
+    }
+    if f.runs || f.marked || (ACTIVE.any { e => e == ext }) { return .Reveal }
+    // A private key is no presentation.
+    if (DOCUMENTS.any { e => e == ext }) && !(ext == "key" && f.text) { return .Document }
+    if f.text { .Text } else { .Reveal }
+}
+
+/// Whether the start of a file is text.
+pub fn is_text(start: [u8]) -> bool {
+    if start.len >= 8 && start[0] == 'b' && start[1] == 'o' && start[2] == 'o' && start[3] == 'k' && start[4] == 0 { return false }
+    for b in start { if b == 0 { return false } }
+    true
+}
+
+/// Looks at the file at `path`, which is where it really is.
+pub fn facts(path: str) -> Option<Facts> needs { std.sys.Fs, aimux.paths.Posix } {
+    try {
+        let s = std.sys.Fs.lstat(path)?
+        if s.kind is .Dir { return .Some(Facts { kind: .Folder, package: aimux.files.exists("$path/Contents") }) }
+        if !(s.kind is .File) { return .Some(Facts { kind: .Other }) }
+        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadNonBlockNoFollow)?
+        let start: Vec<u8> = try { std.sys.Fs.read_exact_at(fd, 0, std.num.min(s.len, 4096))? } catch { std.sys.IoError { .. } => [0] }
+        std.sys.Fs.close_quiet(move fd)
+        let alias = start.len() > 8 && start[0] == 'b' && start[1] == 'o' && start[2] == 'o' && start[3] == 'k' && start[4] == 0
+        .Some(Facts { kind: .File, runs: s.mode & 0x49 != 0, text: is_text(start), marked: alias || is_marked(path) })
+    } catch { std.sys.IoError { .. } => .None }
+}

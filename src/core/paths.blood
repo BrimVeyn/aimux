@@ -4,6 +4,11 @@ namespace aimux.paths
 pub shareable extern service Posix {
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
     fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
+    fn tcgetpgrp(fd: i32) -> i32 = "tcgetpgrp";
+    @target(os: "macos")
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: [u8]) -> i32 = "proc_pidinfo";
+    @target(os: "macos")
+    fn getxattr(path: std.ffi.CStr, name: std.ffi.CStr, mut value: [u8], position: u32, options: i32) -> i64 fails { std.os.Errno } = "getxattr";
 }
 
 /// Tightens permissions where possible; the directory holding the socket is private either way.

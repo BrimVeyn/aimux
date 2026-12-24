@@ -16,6 +16,9 @@ pub enum Act {
     ToggleWidget { id: str },
     AddWidget { side: aimux.state.Side, id: str },
     HideBar { side: aimux.state.Side },
+    FollowLink { aim: aimux.input.Aim },
+    RevealLink { aim: aimux.input.Aim },
+    CopyLink { aim: aimux.input.Aim },
 }
 
 pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
@@ -39,6 +42,9 @@ pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
             u.keep_bars()
         }
         .HideBar { side } => u.toggle_bar(side),
+        .FollowLink { aim } => u.follow(aim, false),
+        .RevealLink { aim } => u.follow(aim, true),
+        .CopyLink { aim } => u.copy_link(aim),
     }
 }
 

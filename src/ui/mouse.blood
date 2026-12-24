@@ -6,6 +6,8 @@ const EDGE_MS: i64 = 40
 
 pub fn Ui.on_mouse(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
     u.pointer = (m.x, m.y)
+    u.links.ctrl = m.ctrl
+    u.links.other = m.alt || m.shift
     match m.kind {
         .Down => u.press(m),
         .Up => u.release(m),
@@ -17,12 +19,12 @@ pub fn Ui.on_mouse(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
 }
 
 /// The pane whose program is under the pointer.
-priv fn Ui.pane_at(u: Ui, x: i64, y: i64) -> Option<Drawn> {
+fn Ui.pane_at(u: Ui, x: i64, y: i64) -> Option<Drawn> {
     for d in u.panes { if d.area.has(x, y) { return .Some(Drawn { tab: d.tab.clone(), area: d.area }) } }
     .None
 }
 
-priv fn Ui.wants_mouse(u: Ui, tab: str) -> bool {
+fn Ui.wants_mouse(u: Ui, tab: str) -> bool {
     let .Some(i) = u.app.tab_index(tab) else { return false }
     !(u.app.tabs[i].modes.mouse is .None)
 }
@@ -87,7 +89,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .CloseStats => u.app.focus = .Navigation,
         .Quotas => u.run("quotas-modal"),
         .Setup { action } => u.setup(action),
-        .Link { url } => if url != "" { u.start(.Run { argv: opener(url), cwd: "", about: "link" }) },
+        .Link { url } => if url != "" { u.follow(aimux.input.aim_of(url), false) },
         .GitTab { pane } => u.git.mode.pane = pane,
         .GitList => u.toggle_list(),
         .GitRow { key } => { let _ = u.git.mode.select(key) }
@@ -110,8 +112,10 @@ priv fn Ui.press_right(mut u: Ui, m: aimux.input.Mouse, spot: Spot) {
     let items: Vec<(str, Act)> = match spot {
         .Entry { id } | .CloseEntry { id } => u.entry_menu(id),
         .Pane { tab } => {
-            if u.app.active == .Some(tab.clone()) && u.app.focus is .Insert && u.wants_mouse(tab) { u.to_program(m); return }
-            pane_menu(tab)
+            let all = u.link_menu(tab, m.x, m.y)
+            if all.len() == 0 && u.listens(tab) { u.to_program(m); return }
+            for x in pane_menu(tab) { all.push(x.clone()) }
+            all
         }
         .Project { id } | .Fold { id } | .AddWorkspace { project: id } => project_menu(id),
         .Workspace { project, id } => u.workspace_menu(project, id),
@@ -159,7 +163,7 @@ priv fn Ui.press_modal(mut u: Ui, spot: Spot) needs { Local } {
 }
 
 priv fn Ui.press_pane(mut u: Ui, m: aimux.input.Mouse, tab: str) {
-    let listening = u.app.focus is .Insert && u.app.active == .Some(tab.clone()) && u.wants_mouse(tab)
+    let listening = u.listens(tab)
     let clicks = u.clicks.press(m.x, m.y, u.now)
     if u.app.active != .Some(tab.clone()) { u.app.open_tab(tab) }
     u.app.focus = .Insert
@@ -168,11 +172,12 @@ priv fn Ui.press_pane(mut u: Ui, m: aimux.input.Mouse, tab: str) {
     let .Some(d) = u.pane_at(m.x, m.y) else { return }
     let .Some(i) = u.app.tab_index(tab) else { return }
     let .Some(screen) = u.app.tabs[i].screen.clone() else { return }
-    let row = m.y - d.area.y
-    if clicks == 1 && row >= 0 && row < screen.lines.len().to_i64() {
-        if aimux.input.link_at(screen.lines[row.to_u64()], m.x - d.area.x) is .Some(url) { u.link = .Some((url.clone(), m.x, m.y)) }
-    }
+    let kept = u.links.first.take()
+    let on_link = clicks == 1 && u.press_link(m, tab)
     if listening {
+        if on_link { u.drag = .Link { tab: tab.clone(), down: m }; return }
+        // The second click of two: the program hears of the first after all.
+        if clicks > 1 && kept is .Some(first) { u.to_program(first); u.to_program(lifted(first)) }
         u.drag = .Program { tab: tab.clone() }
         u.to_program(m)
         return
@@ -184,6 +189,13 @@ priv fn Ui.press_pane(mut u: Ui, m: aimux.input.Mouse, tab: str) {
     let start = rows.around(at, unit)
     u.drag = .Select { tab: tab.clone(), unit, start }
     u.selection = .Some(Selection { tab: tab.clone(), span: start, rows: move rows, shown: !(unit is .Char) })
+}
+
+/// The end of a press that did not move.
+priv fn lifted(down: aimux.input.Mouse) -> aimux.input.Mouse {
+    let up = down
+    up.kind = .Up
+    up
 }
 
 /// The cell of the program's history under the pointer, or the nearest one shown.
@@ -276,6 +288,13 @@ priv fn Ui.pull(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
             u.drag = .Project { id, drop }
         }
         .Select { .. } => u.extend_selection(),
+        .Link { tab, down } => {
+            if m.x == down.x && m.y == down.y { return }
+            // A drag after all, which is the program's.
+            u.drag = .Program { tab }
+            u.to_program(down)
+            u.pull(m)
+        }
         .Program { tab } => {
             for d in u.panes {
                 if d.tab == tab && aimux.input.mouse_for_program(m, d.area) is .Some(bytes) { u.todo.push(.Send { request: .Write { tab: tab.clone(), data: bytes } }) }
@@ -289,7 +308,9 @@ priv fn Ui.release(mut u: Ui, m: aimux.input.Mouse) {
     u.drag = .None
     u.edge_scroll = 0
     u.edge_busy = false
-    if u.link.take() is .Some((url, x, y)) && x == m.x && y == m.y { u.open_at = .Some((u.now + aimux.input.CLICK_MS, url.clone())) }
+    if u.link.take() is .Some((aim, x, y)) && x == m.x && y == m.y {
+        u.open_at = .Some((u.now + if m.ctrl { 0 } else { aimux.input.CLICK_MS }, aim.clone()))
+    }
     match drag {
         .None => {}
         .Edge { .. } | .Rule { .. } => u.keep_bars(),
@@ -309,6 +330,7 @@ priv fn Ui.release(mut u: Ui, m: aimux.input.Mouse) {
             u.save()
         }
         .Program { .. } => u.to_program(m),
+        .Link { down, .. } => if !down.ctrl { u.links.first = .Some(down) },
         .Select { .. } => {
             let text = if u.selection is .Some(s) && s.shown { s.rows.text(s.span) } else { "" }
             if text == "" { u.selection = .None; return }
