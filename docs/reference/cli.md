@@ -618,42 +618,27 @@ and say so rather than hanging.
 
 ```
 aimux ui state
--> { attached, bars: { left, right }, statusBar: [...], mode, activeTabId,
-     activePluginPaneId, focusMode, tabs: [...] }
+-> { attached, bars: { left, right }, mode, focusMode, activeTabId,
+     tabs: [{ id, title, status }] }
 
 aimux keymap resolve <keys> [--mode MODE]
--> { attached, mode, keys, bound, origin?: "config" | "plugin", pluginId?, group?, reason? }
+-> { attached, mode, keys, bound, action?, origin?, reason? }
 
-aimux action run <pluginId>.<verb>
--> { attached, name, ran, actions, effects, reason? }
+aimux action run '<action> [argument]'
+-> { attached, name, ran, reason? }
 
 aimux action list
--> { attached, commands: [{ kind: "action" | "exec" | "cli", id, pluginId, title, description? }] }
+-> { attached, commands: [{ name, args }] }
 ```
 
-`action list` is everything runnable plugins have contributed, in one list:
-actions with the title they registered under, manifest `commands[]`, and CLI
-verbs. It is what a command palette is built from, and how an agent checks
-that the action it registered is findable rather than merely registered.
+`keymap resolve` defaults to the mode the keyboard is in, and `action` is what the
+keys run. Not being bound is an answer, not a failure: exit 0, `bound: false`.
 
-Each bar widget comes back with `visible`, `grow`, `renderable` and
-`placedBy`. `renderable` is the one that matters when something is missing: a
-widget listed but not drawable is an _orphan_ — its plugin is disabled, still
-loading, or failed — and bars skip it, which looks exactly like a widget that
-was never placed. `placedBy: "plugin"` means the manifest asked for that spot
-and the user has not moved it since.
+`action list` names every action a key can be bound to; they are explained in the
+[config reference](config-reference.md#actions). `action run` runs one as its key
+would, and exits 2 for one that does not exist.
 
-`keymap resolve` defaults to the mode the keyboard is in. `origin` is the
-keyboard's `enabledFrom`: a plugin's binding that the user's `aimux.toml`
-already owns is refused, and from the outside a refusal and a working binding
-look identical without this. Not being bound is an answer, not a failure —
-exit 0, `bound: false`.
-
-`action run` fires the action through the same two channels a key press does,
-so it cannot drift from the binding. It exits 2 for an action nobody
-registered, because a typo that exits 0 is how an agent concludes its
-keybinding works. It is not `plugin exec`: that one spawns a subprocess a
-manifest declared, this one runs code inside the UI.
+Each bar comes with its `widgets`: `{ id, label, visible, grow, renderable }`.
 
 ### `aimux profile`
 

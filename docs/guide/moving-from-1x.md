@@ -69,7 +69,7 @@ A plugin is now a directory of programs, in any language, that aimux runs. See
 - `commands`, `panes`, `config`, `build` and keys work as before.
 - New: `hooks` run a program when something happens, and `readouts` show what a program prints.
 - JavaScript that ran inside aimux (`entries`) does not run any more, and neither do `services`.
-  `aimux plugin list` names each plugin that relied on them.
+  `aimux plugin list` says so for each plugin that relied on them.
 
 What aimux shipped as plugins is part of it now, under its usual settings: `auto_commit`,
 `auto_rename`, `status_bar.ai_usage` and `integrations.claude_hooks`. A `[[plugins]]` entry for

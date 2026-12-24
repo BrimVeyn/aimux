@@ -3,7 +3,7 @@ namespace aimux.cli
 
 const SKILLS: [(str, str); 2] = [
     ("aimux-orchestrator", "Decompose a plan, run isolated workers, review and integrate their diffs"),
-    ("aimux-plugin-author", "Write, test and ship an aimux plugin against the plugin API"),
+    ("aimux-plugin-author", "Write, test and ship an aimux plugin: programs in any language and a manifest"),
 ]
 
 /// Where a shipped skill is: in `share/aimux` next to an installed binary's directory, or in

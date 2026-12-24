@@ -53,7 +53,6 @@ uptime | sed 's/.*averages*: *//; s/[ ,].*//'
 ```sh
 #!/bin/sh
 # The event is one line of JSON on stdin.
-mkdir -p "$AIMUX_PLUGIN_STATE_DIR"
 cat >> "$AIMUX_PLUGIN_STATE_DIR/turns.log"
 ```
 
@@ -73,7 +72,8 @@ aimux plugin exec acme.pulse last
 ```
 
 `link` answers with every field that is wrong and why. After a change to the manifest, link it again.
-Programs are started anew each time, so a change to one needs nothing.
+Programs are started anew each time, so a change to one needs nothing. A whole plugin in one shell
+script is in [`blood/examples/plugins/turns`](https://github.com/BrimVeyn/aimux/tree/main/blood/examples/plugins/turns).
 
 ## The manifest
 
@@ -146,7 +146,8 @@ The program gets one line on stdin, and the same in `AIMUX_CONTEXT_JSON` unless 
 To see what a payload holds, watch the same events go by: `aimux events follow --filter 'tab:*'`.
 
 It may run for a minute. A hook runs once at a time, the next event waiting for it, and 120 times a
-minute at most. What it prints goes to the plugin's log.
+minute at most. When 64 runs are waiting, further events are missed, and the log says so. What it
+prints goes to the plugin's log.
 
 ### `readouts`
 
@@ -158,10 +159,11 @@ A program whose output aimux keeps on screen.
 | `command` | Required. It may run for 30 seconds.                                                   |
 | `place`   | `"status"`, one short line in the status bar, or `"panel"`, up to 200 lines in a panel. |
 | `title`   | Of the panel.                                                                          |
-| `every`   | Seconds between two runs. Left out, it runs once, and after `events`.                  |
+| `every`   | Seconds between two runs. Left out, it runs when an interface starts, and after `events`. |
 | `events`  | Names as in `hooks`: run again when one of them happens.                               |
 
-It runs only while an interface is there to show it.
+It runs only while an interface is there to show it. Colors are taken out. Printing nothing shows
+nothing, and so does failing, with the reason in the log.
 
 ### `contributes.keymaps`
 
@@ -176,9 +178,9 @@ key the user has bound already is not taken.
 | `AIMUX_PLUGIN_ID`         | The plugin's id.                                                    |
 | `AIMUX_PLUGIN_ROOT`       | Its directory.                                                      |
 | `AIMUX_PLUGIN_CONFIG`     | Its settings, as JSON.                                              |
-| `AIMUX_PLUGIN_STATE_DIR`  | Where to keep things. Yours to create; it outlives updates.         |
+| `AIMUX_PLUGIN_STATE_DIR`  | Where to keep things. It exists, and outlives updates.              |
 | `AIMUX_PLUGIN_CONFIG_DIR` | For files you ask the user to edit. Yours to create.                |
-| `AIMUX_CONTEXT_JSON`      | Why it runs: the event of a hook, `{}` for `aimux plugin exec`.     |
+| `AIMUX_CONTEXT_JSON`      | Why it runs: the event of a hook, `place` and `readout` of a readout, `{}` for a command. |
 | `AIMUX_BIN_PATH`          | This aimux. Use it to act on aimux.                                 |
 | `AIMUX_SOCKET_PATH`       | The daemon's socket.                                                |
 | `AIMUX_ENV`               | `1`: aimux started it.                                              |
