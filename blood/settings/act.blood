@@ -1,0 +1,183 @@
+/// What a key does to a row of the settings screen, and moving and searching among the rows.
+namespace aimux.settings
+
+/// What there is to do about a key.
+@derive(std.Json, Eq, Show)
+pub enum Act {
+    Nothing,
+    /// Hand this to `apply`; the value is text, as in `Row.value`. `None` takes the row's own value away.
+    Write { id: str, value: Option<str> },
+    /// The interface owns the value: it does what its key or command for it does.
+    Tell { id: str, value: str },
+    /// Open a field holding `value`; what is typed goes to `typed`.
+    Ask { id: str, label: str, value: str },
+    /// Open the field that takes a key.
+    AskKey { id: str, label: str, mode: str },
+    /// An action row was activated.
+    Run { id: str },
+    /// What was typed is not possible.
+    Refuse { message: str },
+}
+
+priv fn put(r: Row, value: str) -> Act {
+    // An owner that flips rather than sets would flip the wrong way when given what it has.
+    if value == r.value { return .Nothing }
+    if r.home == .App { .Tell { id: r.id.clone(), value: value.clone() } } else { .Write { id: r.id.clone(), value: .Some(value.clone()) } }
+}
+
+/// Activates a row (`delta` 0), or moves its value one step up or down.
+pub fn press(r: Row, delta: i64) -> Act {
+    match r.kind {
+        .Info => .Nothing
+        .Action => if delta == 0 { .Run { id: r.id.clone() } } else { .Nothing }
+        .Toggle => put(r, if delta == 0 { flag(r.value != "true") } else { flag(delta > 0) })
+        .Select => {
+            let n = r.options.len().to_i64()
+            if n == 0 { return .Nothing }
+            let at: i64 = -1
+            for i in 0..r.options.len() { if r.options[i] == r.value { at = i.to_i64() } }
+            put(r, r.options[((at + (if delta < 0 { -1 } else { 1 }) + n) % n).to_u64()])
+        }
+        .Number => {
+            if delta == 0 { return ask(r) }
+            let now = std.num.parse_f64(r.value) ?? r.min.to_f64()
+            put(r, number(within(r, now + delta.to_f64() * r.step.to_f64())))
+        }
+        .Text => if delta == 0 { ask(r) } else { .Nothing }
+        .Key => if delta == 0 { .AskKey { id: r.id.clone(), label: r.label.trim().clone(), mode: r.description.clone() } } else { .Nothing }
+    }
+}
+
+/// A secret is replaced, not edited: its field opens empty.
+priv fn ask(r: Row) -> Act { .Ask { id: r.id.clone(), label: r.label.clone(), value: if r.secret { "" } else { r.value.clone() } } }
+
+priv fn within(r: Row, n: f64) -> f64 { std.num.max(r.min.to_f64(), std.num.min(r.max.to_f64(), n)) }
+
+priv fn number(n: f64) -> str {
+    let rounded = std.f64.round(n * 10000.0) / 10000.0
+    if std.f64.floor(rounded) == rounded { "${rounded.to_i64()}" } else { "$rounded" }
+}
+
+/// Takes what was typed in a row's field. A number out of range goes to its nearest end.
+pub fn typed(r: Row, text: str) -> Act {
+    let t = text.trim()
+    match r.kind {
+        .Number => {
+            // An emptied field is zero, as it always was.
+            let n = if t.len() == 0 { 0.0 } else { std.num.parse_f64(t) ?? { return .Refuse { message: "${r.label.trim()} takes a number" } } }
+            put(r, number(within(r, n)))
+        }
+        .Text => put(r, t)
+        .Key => put(r, text)
+        _ => .Nothing
+    }
+}
+
+/// Takes a row's own value away, back to what `aimux.toml` or aimux itself gives.
+pub fn reset(r: Row) -> Act {
+    if !r.touched || r.home == .App || r.home == .Plugin && r.setting.len() == 0 { return .Nothing }
+    .Write { id: r.id.clone(), value: .None }
+}
+
+priv fn value_of(r: Row, text: str) -> std.json.Value {
+    match r.kind {
+        .Toggle => aimux.json.boolean(text == "true")
+        .Number => aimux.json.num(std.num.parse_f64(text) ?? 0.0)
+        _ => aimux.json.text(text)
+    }
+}
+
+/// Carries out a `Write`: puts the value in force and on disk. The file is read again first, so what
+/// another process put in it is kept. After a plugin's row, discover the plugins again and have the
+/// daemon do so (`aimux.plugins.Runner.reload`).
+pub fn apply(mut c: aimux.config.Config, r: Row, value: Option<str>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let v: Option<std.json.Value> = if value is .Some(text) { .Some(value_of(r, text)) } else { .None }
+    if r.home == .Stored {
+        let prefs = aimux.catalog.load_prefs()
+        let before = c.clone()
+        c.change(mut prefs, r.id, v)
+        try { prefs.save()? } catch { e => {
+            c = before
+            fail e
+        } }
+        return
+    }
+    if r.home != .Plugin { return }
+    if r.setting.len() == 0 {
+        if value is .Some(text) { aimux.plugins.set_enabled(r.plugin, text == "true")? }
+        return
+    }
+    if r.kind != .Key {
+        aimux.plugins.set_value(r.plugin, "config", r.setting, v)?
+        return
+    }
+    // An empty key takes the plugin's own away, which is not going back to it.
+    let key: Option<std.json.Value> = if value is .Some(text) { .Some(if text.len() == 0 { .Null } else { aimux.json.text(text) }) } else { .None }
+    aimux.plugins.set_value(r.plugin, "keymaps", r.setting, key)?
+}
+
+/// A row a search found: its section, and its place among all the rows given to `search`.
+@derive(std.Json, Eq, Show)
+pub struct Hit {
+    pub section: u64,
+    pub row: u64,
+    pub index: u64,
+    pub id: str,
+}
+
+/// The rows whose name, description, key or section holds `query`; all of them for an empty one.
+pub fn search(all: Vec<Section>, query: str) -> Vec<Hit> {
+    let wanted = std.text.lower(query.trim())
+    let out: Vec<Hit> = []
+    let index: u64 = 0
+    for s in 0..all.len() {
+        for r in 0..all[s].rows.len() {
+            let row = all[s].rows[r].clone()
+            let hay = std.text.lower("${row.label} ${row.description} ${row.id} ${all[s].label}")
+            if wanted.len() == 0 || hay.contains(wanted) { out.push(Hit { section: s, row: r, index, id: row.id }) }
+            index += 1
+        }
+    }
+    out
+}
+
+pub fn count(all: Vec<Section>) -> u64 {
+    let n: u64 = 0
+    for s in all { n += s.rows.len() }
+    n
+}
+
+/// The row at a place in the whole list, `None` past its end.
+pub fn row_at(all: Vec<Section>, index: u64) -> Option<Row> {
+    let left = index
+    for s in all {
+        if left < s.rows.len() { return .Some(s.rows[left].clone()) }
+        left -= s.rows.len()
+    }
+    .None
+}
+
+pub fn index_of(all: Vec<Section>, id: str) -> Option<u64> {
+    let n: u64 = 0
+    for s in all {
+        for r in s.rows {
+            if r.id == id { return .Some(n) }
+            n += 1
+        }
+    }
+    .None
+}
+
+/// The first row of the next section, or going up, of this one and then of the one before.
+pub fn jump(all: Vec<Section>, index: u64, delta: i64) -> u64 {
+    let start: u64 = 0
+    let above = index
+    for s in all {
+        if s.rows.len() > 0 {
+            if start < index { above = start }
+            if delta > 0 && start > index { return start }
+        }
+        start += s.rows.len()
+    }
+    if delta > 0 { index } else { above }
+}

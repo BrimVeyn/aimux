@@ -1,0 +1,101 @@
+/// One program of a plugin, run beside the daemon's loop. Unlike `aimux.proc.Job` nothing here ever
+/// waits: not for a program that leaves its input unread, not for one that writes without end, and
+/// not for what it left running in the background.
+namespace aimux.plugins
+
+/// What is kept of each stream.
+const KEPT: u64 = 262144
+
+priv const CHUNKS_PER_TURN: u64 = 32
+
+struct Program {
+    /// The one child, none when it never started.
+    child: Vec<std.sys.IoChild>,
+    problem: str,
+    stdin: str,
+    sent: u64,
+    out: std.bytes.Bytes,
+    err: std.bytes.Bytes,
+    deadline: u64,
+}
+
+/// `spec.timeout_ms` counts from `now`.
+fn Program.start(s: aimux.proc.Spec, now: u64) -> Program needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(s.argv.get_cloned(0) ?? "")
+    for i in 1..s.argv.len() { cmd.args.push(s.argv[i].clone()) }
+    cmd.cwd = s.cwd.clone()
+    cmd.env = .Some(aimux.proc.environment(s.env))
+    let held: Vec<std.sys.IoChild> = Vec.new_linear()
+    let problem = ""
+    try {
+        held.push_linear(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)
+    } catch {
+        std.sys.IoError { kind, .. } => problem = "${s.argv.get_cloned(0) ?? ""}: ${aimux.files.why(kind)}"
+    }
+    Program {
+        child: move held, problem, stdin: s.stdin.clone(), sent: 0, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(),
+        deadline: now + s.timeout_ms * 1000000,
+    }
+}
+
+/// Moves what can be moved. Says how it ended once it has; then `close` it.
+fn Program.poll(mut p: Program, now: u64) -> Option<aimux.proc.Captured> needs { std.sys.Process } {
+    if p.child.len() == 0 { return .Some(aimux.proc.Captured { code: 127, stderr: p.problem.clone() }) }
+    p.feed()
+    let ended: Option<std.sys.Exit> = p.child[0].try_wait() ?? .Some(.Unknown)
+    p.read(false)
+    p.read(true)
+    if ended is .Some(exit) { return .Some(p.said(aimux.proc.exit_code(exit), false)) }
+    if now >= p.deadline { return .Some(p.said(124, true)) }
+    .None
+}
+
+priv fn Program.said(p: Program, code: i64, timed_out: bool) -> aimux.proc.Captured {
+    aimux.proc.Captured {
+        code, timed_out, stdout: std.text.from_utf8_lossy(p.out.view_of()), stderr: std.text.from_utf8_lossy(p.err.view_of()),
+    }
+}
+
+priv fn Program.feed(mut p: Program) needs { std.sys.Process } {
+    let bytes: [u8] = p.stdin
+    while p.sent < bytes.len() {
+        let took: Option<u64> = try { .Some(p.child[0].write_some(bytes[p.sent..bytes.len()])?) } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock { return }
+                .None
+            }
+        }
+        // A program that closed its input has read what it wanted.
+        p.sent = if took is .Some(n) { p.sent + n } else { bytes.len() }
+    }
+    p.child[0].close_stdin()
+}
+
+priv fn Program.read(mut p: Program, is_error: bool) {
+    let chunk = std.bytes.Bytes.new()
+    for _ in 0..CHUNKS_PER_TURN {
+        chunk.clear()
+        let n = if is_error { p.child[0].read_stderr_within(mut chunk, 0) ?? 0 } else { p.child[0].read_stdout_within(mut chunk, 0) ?? 0 }
+        if n == 0 { return }
+        if is_error { keep(mut p.err, chunk) } else { keep(mut p.out, chunk) }
+    }
+}
+
+priv fn keep(mut into: std.bytes.Bytes, chunk: std.bytes.Bytes) {
+    let room = std.u64.saturating_sub(KEPT, into.len())
+    into.push_bytes(chunk.view_of()[0..std.num.min(room, chunk.len())])
+}
+
+/// Lets go of it. What an ended program started and left behind goes on; one still running is killed
+/// with all it started.
+fn Program.close(move p: Program, ended: bool) needs { std.sys.Process } {
+    let Program { child, .. } = move p
+    Vec.drain_with(move child) { move c =>
+        if ended {
+            match move std.sys.IoChild.detach(move c) {
+                .Ok(_) => {}
+                .Err(std.sys.IoDetachError { child: left, .. }) => std.sys.IoChild.abort(move left)
+            }
+        } else { std.sys.IoChild.abort(move c) }
+    }
+}

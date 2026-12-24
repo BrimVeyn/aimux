@@ -1,0 +1,99 @@
+/// How the stats screen and the status bar write numbers, durations and dates.
+namespace aimux.usage
+
+/// `12 345`.
+pub fn format_count(value: f64) -> str {
+    let n = round(value)
+    let digits = "${if n < 0 { -n } else { n }}"
+    let out = if n < 0 { "-" } else { "" }
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(" ") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+pub fn count_text(n: i64) -> str { format_count(n.to_f64()) }
+
+/// `1.2k`, `3.4M`, `5.6B`; as it is below a thousand.
+pub fn format_compact(value: i64) -> str {
+    let v = value.to_f64()
+    if value >= 1000000000 { return "${std.text.fmt_f64_fixed(v / 1000000000.0, 1)}B" }
+    if value >= 1000000 { return "${std.text.fmt_f64_fixed(v / 1000000.0, 1)}M" }
+    if value >= 1000 { return "${std.text.fmt_f64_fixed(v / 1000.0, 1)}k" }
+    "$value"
+}
+
+/// `9h 04`, `22 min`, `41 s`; `—` for nothing.
+pub fn format_duration(ms: f64) -> str {
+    if ms <= 0.0 { return "—" }
+    if ms < 60000.0 { return "${round(ms / 1000.0)} s" }
+    if ms < 3600000.0 { return "${round(ms / 60000.0)} min" }
+    let hours = std.f64.floor(ms / 3600000.0)
+    "${hours.to_i64()}h ${pad(round((ms - hours * 3600000.0) / 60000.0), 2)}"
+}
+
+/// A total time, in days from the second one on: `78d 23h`.
+pub fn format_span(ms: f64) -> str {
+    let hours = ms / 3600000.0
+    if hours < 48.0 { return format_duration(ms) }
+    let days = std.f64.floor(hours / 24.0)
+    "${days.to_i64()}d ${round(hours - days * 24.0)}h"
+}
+
+/// Minutes past midnight as `09:12`.
+pub fn format_clock(minutes: i64) -> str { "${pad(minutes / 60, 2)}:${pad(minutes % 60, 2)}" }
+
+/// The last two parts of a path.
+pub fn shorten_path(path: str) -> str {
+    let parts: Vec<str> = []
+    for p in path.split("/") { if p.len() > 0 { parts.push(p.clone()) } }
+    let from = if parts.len() > 2 { parts.len() - 2 } else { 0 }
+    std.text.join(parts.slice(from, parts.len()), "/")
+}
+
+/// `2026-03-14` as `Mar 14`; what is not a day comes back as it is.
+pub fn format_day(key: str) -> str {
+    let d = std.time.parse_date(key) ?? { return key.clone() }
+    "${std.time.month_short(d.month)} ${d.day.to_i64()}"
+}
+
+/// `2026-03-14` as `Saturday 14 March`.
+pub fn long_date(key: str) -> str {
+    let d = key_day(key)
+    "${std.time.weekday_long(std.time.weekday(d))} ${d.day.to_i64()} ${std.time.month_long(d.month)}"
+}
+
+/// One label per bar of a daily chart: a date every seventh day counting back from today, else empty.
+pub fn weekly_labels(count: u64, today: std.time.Date) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..count {
+        let back = count - 1 - i
+        out.push(if back % 7 == 0 { format_day(day_key(std.time.add_days(today, -back.to_i64()))) } else { "" })
+    }
+    out
+}
+
+pub fn format_percent(part: i64, whole: i64) -> str {
+    if whole <= 0 { "—" } else { "${round(part.to_f64() / whole.to_f64() * 100.0)}%" }
+}
+
+/// Keys pressed as a distance, at 0.8 mm each.
+pub fn format_finger_distance(keys: i64) -> str {
+    let metres = keys.to_f64() * 0.8 / 1000.0
+    if metres >= 1000.0 { return "${std.text.fmt_f64_fixed(metres / 1000.0, 1)} km" }
+    if metres >= 1.0 { return "${std.text.fmt_f64_fixed(metres, 0)} m" }
+    "${std.text.fmt_f64_fixed(metres * 100.0, 0)} cm"
+}
+
+pub fn format_usd(amount: f64) -> str {
+    if amount >= 1000.0 { return "$$${format_count(amount)}" }
+    "$$${std.text.fmt_f64_fixed(amount, if amount >= 10.0 { 0 } else { 2 })}"
+}
+
+/// The parts that say something, as `a · b · c`.
+pub fn facts_line(parts: Vec<str>) -> str {
+    let said: Vec<str> = []
+    for p in parts { if p.len() > 0 { said.push(p.clone()) } }
+    std.text.join(said, " · ")
+}

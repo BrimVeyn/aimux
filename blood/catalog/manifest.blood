@@ -255,8 +255,13 @@ pub fn parse_manifest(v: std.json.Value) -> Manifest fails { Invalid } {
             p.add("${r.0}.place", "must be \"status\" or \"panel\"")
             continue
         }
+        let id = filled(r.1, "id") ?? ""
+        if (m.readouts.any { x => x.id == id }) {
+            p.add("${r.0}.id", "is that of another readout")
+            continue
+        }
         m.readouts.push(Readout {
-            id: filled(r.1, "id") ?? "", argv: r.2.clone(), place, title: filled(r.1, "title"),
+            id, argv: r.2.clone(), place, title: filled(r.1, "title"),
             every: std.num.max(aimux.json.get_num(r.1, "every") ?? 0.0, 0.0),
             events: [e.as_str() ?? "" for e in aimux.json.items(aimux.json.get(r.1, "events"))],
         })

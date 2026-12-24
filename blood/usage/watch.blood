@@ -1,0 +1,105 @@
+/// The quotas kept up to date behind a screen.
+namespace aimux.usage
+
+/// Claude's service shuts out for a while whoever asks it more often.
+pub const MIN_POLL_SECONDS: u64 = 180
+
+priv struct Asking {
+    tool: str,
+    job: aimux.proc.Job,
+}
+
+/// Asks each tool for its quotas every few minutes, sharing the answers with every other aimux of the
+/// user through the cache. The event loop calls `poll` at each turn and draws `snapshots` when it says they changed.
+pub struct Watch {
+    tools: Vec<str>,
+    every_ms: i64,
+    /// When to look again.
+    due: i64,
+    asking: Vec<Asking>,
+    known: Vec<Snapshot>,
+}
+
+/// `tools` empty means both. Nothing is asked before the first `poll`.
+pub fn Watch.new(tools: Vec<str>, poll_seconds: u64) -> Watch {
+    let both: Vec<str> = ["claude", "codex"]
+    Watch {
+        tools: if tools.len() > 0 { tools.clone() } else { both },
+        every_ms: std.num.max(poll_seconds, MIN_POLL_SECONDS).to_i64() * 1000,
+        due: 0, asking: Vec.new_linear(), known: [],
+    }
+}
+
+/// Looks again at the next `poll`. What the cache holds is still used while it is fresh.
+pub fn Watch.refresh(mut w: Watch) { w.due = 0 }
+
+/// Whether an answer is awaited: the loop then keeps its waits short.
+pub fn Watch.busy(w: Watch) -> bool { w.asking.len_linear() > 0 }
+
+/// When `poll` next has something to do, in milliseconds since the epoch, if nothing is awaited.
+pub fn Watch.next_due(w: Watch) -> i64 { w.due }
+
+/// What each tool last said, for `quotas`.
+pub fn Watch.snapshots(w: Watch) -> Vec<Snapshot> { w.known.clone() }
+
+/// Keeps an answer. A tool that fails after having answered keeps its numbers, marked as old.
+pub fn Watch.learn(mut w: Watch, s: Snapshot) {
+    for i in 0..w.known.len() {
+        if w.known[i].tool != s.tool { continue }
+        if s.error is .Some(_) && w.known[i].percent is .Some(_) {
+            w.known[i].error = s.error.clone()
+            w.known[i].last_updated = s.last_updated.clone()
+            w.known[i].stale = .Some(true)
+        } else {
+            w.known[i] = s.clone()
+        }
+        return
+    }
+    w.known.push(s.clone())
+}
+
+/// Takes the answers that came and asks for those that are due: `true` when `snapshots` has changed.
+/// Never waits.
+pub fn Watch.poll(mut w: Watch, now: i64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let changed = false
+    let i: u64 = 0
+    while i < w.asking.len_linear() {
+        if !w.asking[i].job.poll() {
+            i += 1
+            continue
+        }
+        if w.asking.try_remove(i) is .Some(done) {
+            let Asking { tool, job } = move done
+            let said = aimux.proc.Job.finish(move job)
+            let snapshot = std.json.decode<Snapshot>(said.stdout) ?? failed(tool, said.reason(), .None, now)
+            save_cached(snapshot, now)
+            w.learn(snapshot)
+            changed = true
+        }
+    }
+    if w.busy() || now < w.due { return changed }
+    let oldest: i64 = 0
+    for tool in w.tools {
+        if load_cached(tool, w.every_ms, now) is .Some(c) {
+            oldest = std.num.max(oldest, c.age_ms)
+            w.learn(c.snapshot)
+            changed = true
+        } else {
+            let me = std.sys.Process.self_path() ?? "aimux"
+            w.asking.push_linear(Asking {
+                tool: tool.clone(), job: aimux.proc.Job.start(aimux.proc.Spec { argv: [me, "usage-task", tool.clone()], timeout_ms: 40000 }),
+            })
+        }
+    }
+    w.due = now + if w.busy() { w.every_ms } else { std.num.max(w.every_ms - oldest, 5000) }
+    changed
+}
+
+/// Ends what is running.
+pub fn Watch.stop(move w: Watch) needs { std.sys.Process } {
+    let Watch { asking, .. } = move w
+    Vec.drain_with(move asking) { move a => {
+        let Asking { job, .. } = move a
+        aimux.proc.Job.cancel(move job)
+    } }
+}

@@ -1,0 +1,148 @@
+/// What a page of the stats screen is made of. A page is data: the screen draws each kind of
+/// content one way, and every number in it is already text.
+namespace aimux.usage
+
+@derive(std.Json)
+pub struct Tile {
+    pub glyph: str,
+    pub label: str,
+    pub value: str,
+}
+
+/// A labelled bar, against the largest of its section. `label` may need cutting to fit.
+@derive(std.Json)
+pub struct Bar {
+    pub label: str,
+    pub value: i64,
+    pub max: i64,
+    pub text: str,
+}
+
+/// A chart, its ruler of labels under it, and a caption to centre below when there is one.
+@derive(std.Json)
+pub struct ChartView {
+    pub chart: Chart,
+    pub ruler: str,
+    pub caption: str,
+}
+
+@derive(std.Json)
+pub struct Fact {
+    pub label: str,
+    pub value: str,
+}
+
+/// `when` is empty for a record no single day holds.
+@derive(std.Json)
+pub struct Record {
+    pub label: str,
+    pub value: str,
+    pub when: str,
+}
+
+@derive(std.Json)
+pub enum Content {
+    Muted { text: str },
+    Bars { bars: Vec<Bar> },
+    Chart { view: ChartView },
+    Facts { columns: u64, facts: Vec<Fact> },
+    Records { records: Vec<Record> },
+    /// `quotas(…)`, live: the screen has the snapshots.
+    Quotas,
+    /// `StatsData.calendar(…)`. Drawn without a rule under its title, and its legend is the note.
+    Calendar,
+    /// `StatsData.palette(…)`.
+    Palette,
+}
+
+/// A titled block `width` columns wide, its note at the right edge.
+@derive(std.Json)
+pub struct Section {
+    pub glyph: str,
+    pub title: str,
+    pub note: str,
+    pub width: u64,
+    pub content: Vec<Content>,
+}
+
+/// The two columns of a page, or one when `two_up` is false: then the right goes under the left.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Split {
+    pub left: u64,
+    pub right: u64,
+    pub two_up: bool,
+    /// The columns inside the page's padding of one on each side.
+    pub usable: u64,
+}
+
+pub fn split(width: u64) -> Split {
+    let usable = std.num.max(width, 26) - 2
+    if usable < 92 { return Split { left: usable, right: usable, two_up: false, usable } }
+    // Between the two: a space, the rule, and a space.
+    let left = (usable - 3) / 2
+    Split { left, right: usable - 3 - left, two_up: true, usable }
+}
+
+/// A page from top to bottom: tiles and a rule, `top`, the two columns, `bottom`. With a `notice` there
+/// is nothing else to show.
+@derive(std.Json)
+pub struct Page {
+    pub notice: str,
+    pub split: Split,
+    pub tiles: Vec<Tile>,
+    pub top: Vec<Section>,
+    pub left: Vec<Section>,
+    pub right: Vec<Section>,
+    pub bottom: Vec<Section>,
+    /// A muted line that ends the page.
+    pub footer: str,
+}
+
+/// How a row with a bar shares `width` columns: the label, the bar, the blank before the value.
+@derive(std.Json, Copy, Eq, Show)
+pub struct BarLayout {
+    pub label: u64,
+    pub bar: u64,
+    /// The value is set against the right edge of this many columns.
+    pub value: u64,
+}
+
+pub fn bar_layout(width: u64) -> BarLayout {
+    let label = std.num.clamp((width * 2 + 3) / 6, 6, 20)
+    let room = std.num.max(std.num.max(width, label + 10) - label - 10, 4)
+    let bar = std.num.min(room, 32)
+    BarLayout { label, bar, value: 10 + room - bar }
+}
+
+/// The label column of a list of facts whose own column is `width` wide.
+pub fn fact_label_width(width: u64) -> u64 { std.num.clamp(width / 2, 8, 20) }
+
+/// The label column of a list of records `width` wide.
+pub fn record_label_width(width: u64) -> u64 { std.num.clamp((width * 2 + 3) / 6, 10, 24) }
+
+priv fn tile(glyph: str, label: str, value: str) -> Tile { Tile { glyph: glyph.clone(), label: label.clone(), value: value.clone() } }
+
+priv fn section(glyph: str, title: str, note: str, width: u64, move content: Vec<Content>) -> Section {
+    Section { glyph: glyph.clone(), title: title.clone(), note: note.clone(), width, content }
+}
+
+priv fn muted(text: str) -> Content { .Muted { text: text.clone() } }
+
+/// The section that ends a page, or `empty` in it when nothing was set yet.
+priv fn records_section(entries: Vec<Record>, empty: str, width: u64) -> Section {
+    let set: Vec<Record> = []
+    for r in entries { if r.value.len() > 0 { set.push(r.clone()) } }
+    let note = if set.len() == 0 { "" } else { "${set.len()} set" }
+    section("★", "Records", note, width, [if set.len() == 0 { muted(empty) } else { .Records { records: move set } }])
+}
+
+/// A record, unset when `value` is nothing.
+priv fn record(value: f64, label: str, text: str, day: str) -> Record {
+    Record { label: label.clone(), value: if value == 0.0 { "" } else { text.clone() }, when: format_day(day) }
+}
+
+priv fn floats(values: Vec<i64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for v in values { out.push(v.to_f64()) }
+    out
+}
