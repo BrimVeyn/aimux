@@ -8,6 +8,7 @@ pub fn main() -> u8 {
         let command = args.get_cloned(0) ?? ""
         if command == "vt-snapshot" { return vt_snapshot(args) }
         if command == "terminal-manager" { return provide { pty.PtySys, std.os.Libc, aimux.paths.Posix } { aimux.server.run() } }
+        if command == "detach" { return aimux.ipc.detach(args.get_cloned(1) ?? "") }
         if command == "version" || command == "--version" || command == "-v" {
             std.sys.Stdio.write_out("aimux $VERSION (blood)\n") ?? ()
             return 0

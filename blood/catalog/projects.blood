@@ -1,0 +1,308 @@
+/// `aimux-projects.json`: loading, repairing and saving the projects of a profile.
+namespace aimux.catalog
+
+const VERSION: f64 = 2.0
+
+/// What the sidebar calls the repository checkout: its role, since the heading above it already
+/// says the directory's name.
+pub const PRIMARY_NAME: str = "root"
+
+pub struct Projects {
+    pub projects: Vec<ProjectRecord>,
+    /// Why some or all of the file could not be used. The original is then at `<path>.unreadable`.
+    pub issue: Option<str> = .None,
+}
+
+pub fn projects_path() -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/aimux-projects.json" }
+
+/// The catalog from before projects were called projects. Left in place, so a downgrade works.
+priv fn legacy_path() -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/aimux-sessions.json" }
+
+/// Renames members of an object, keeping their place.
+priv fn rename(v: std.json.Value, names: Vec<(str, str)>) -> std.json.Value {
+    let out = aimux.json.into_members(v.clone())
+    for m in mut out {
+        for n in names { if m.0 == n.0 { m.0 = n.1.clone() } }
+    }
+    aimux.json.from_members(out)
+}
+
+/// Version 1 called a workspace a worktree and the project's snapshot a workspace snapshot, and kept
+/// the active worktree's path as the project's.
+priv fn migrate_v1(record: std.json.Value) -> std.json.Value {
+    let v = rename(record, [("worktrees", "workspaces"), ("activeWorktreeId", "activeWorkspaceId"), ("workspaceSnapshot", "projectSnapshot")])
+    let repo: Option<str> = .None
+    for w in aimux.json.items(aimux.json.get(v, "workspaces")) {
+        if repo is .None && aimux.json.get_text(w, "source") is .Some(s) && s == "primary" {
+            repo = aimux.json.get_text(w, "repoRoot")
+        }
+    }
+    if repo is .Some(path) && path.len() > 0 { aimux.json.set_text(mut v, "projectPath", path) }
+    if aimux.json.has(v, "projectSnapshot") {
+        let snap = rename(aimux.json.get(v, "projectSnapshot"), [("lastActiveTabByWorktree", "lastActiveTabByWorkspace")])
+        if aimux.json.has(snap, "tabs") {
+            let tabs: Vec<std.json.Value> = []
+            for t in aimux.json.items(aimux.json.get(snap, "tabs")) { tabs.push(rename(t, [("worktreeId", "workspaceId")])) }
+            aimux.json.set(mut snap, "tabs", aimux.json.list(move tabs))
+        }
+        aimux.json.set(mut v, "projectSnapshot", move snap)
+    }
+    v
+}
+
+/// Copies a file that could not be read whole aside, before anything is written over it.
+priv fn set_aside(path: str) needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? { return }
+    std.sys.Fs.write_atomic("$path.unreadable", bytes.view_of()) ?? ()
+}
+
+/// The records of a catalog file, `Err` with the reason when it is no catalog of this version.
+priv fn read_records(path: str, version: f64) -> Result<Vec<std.json.Value>, str> needs { std.sys.Fs } {
+    match aimux.json.read_file(path) {
+        .Err(why) => .Err("failed to load project catalog: $why")
+        .Ok(v) => {
+            // Version 1 called the list `sessions`.
+            let key = if aimux.json.has(v, "projects") { "projects" } else { "sessions" }
+            let records = aimux.json.get(v, key)
+            if (aimux.json.get_num(v, "version") ?? 0.0) != version || !records.is_array() {
+                return .Err("invalid project catalog header in $path")
+            }
+            .Ok(aimux.json.items(records))
+        }
+    }
+}
+
+/// Reads the catalog, brings it in line with what git and the disk say, and writes it back if that
+/// changed anything. One bad record costs that record, not the file.
+pub fn load_projects() -> Projects needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let path = projects_path()
+    let fresh = !aimux.files.exists(path)
+    let values: Vec<std.json.Value> = []
+    if !fresh {
+        match read_records(path, VERSION) {
+            .Ok(found) => values = found.clone()
+            .Err(why) => {
+                set_aside(path)
+                return adopt_legacy_snapshot(.Some(why.clone()))
+            }
+        }
+    } else if aimux.files.exists(legacy_path()) {
+        match read_records(legacy_path(), 1.0) {
+            .Ok(found) => { for r in found { values.push(migrate_v1(r)) } }
+            .Err(why) => return adopt_legacy_snapshot(.Some(why.clone()))
+        }
+    } else {
+        return adopt_legacy_snapshot(.None)
+    }
+
+    let projects: Vec<ProjectRecord> = []
+    let before: Vec<std.json.Value> = []
+    let bad: u64 = 0
+    for v in values {
+        if (try ProjectRecord.read(v)) is .Ok(p) {
+            projects.push(p.clone())
+            before.push(v.clone())
+        } else {
+            bad += 1
+        }
+    }
+    let issue: Option<str> = .None
+    if bad > 0 {
+        set_aside(path)
+        issue = .Some("$bad unreadable project record(s) skipped")
+    }
+    let normal = normalize(move projects)
+    if fresh || changed(normal, before) { let _ = try save_projects(normal) }
+    Projects { projects: move normal, issue }
+}
+
+priv fn changed(projects: Vec<ProjectRecord>, before: Vec<std.json.Value>) -> bool {
+    if projects.len() != before.len() { return true }
+    for i in 0..projects.len() {
+        if projects[i].to_value() != before[i] { return true }
+    }
+    false
+}
+
+/// Before there was a catalog, the one project lived in `aimux.json`.
+priv fn adopt_legacy_snapshot(issue: Option<str>) -> Projects needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let prefs = load_prefs()
+    let .Some(snapshot) = prefs.project_snapshot() else { return Projects { projects: [], issue: issue.clone() } }
+    let now = aimux.ids.now_iso()
+    let one = ProjectRecord {
+        id: "project-${aimux.ids.now_ms()}", name: "Last project", snapshot: .Some(snapshot.clone()),
+        created_at: now.clone(), updated_at: now.clone(), last_opened_at: now,
+    }
+    let projects = normalize([move one])
+    if (try save_projects(projects)).is_ok() {
+        aimux.json.remove(mut prefs.raw, "projectSnapshot")
+        prefs.save() ?? ()
+    }
+    Projects { projects: move projects, issue: issue.clone() }
+}
+
+/// Writes the whole catalog.
+pub fn save_projects(projects: Vec<ProjectRecord>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let list: Vec<std.json.Value> = []
+    for p in projects { list.push(p.to_value()) }
+    let file = aimux.json.obj()
+    aimux.json.set(mut file, "projects", aimux.json.list(move list))
+    aimux.json.set(mut file, "version", aimux.json.num(VERSION))
+    aimux.files.write(projects_path(), aimux.json.pretty(file))?
+}
+
+/// The project opened last: what a command means when it names none.
+pub fn most_recent(projects: Vec<ProjectRecord>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..projects.len() {
+        if best is .Some(b) && projects[i].last_opened_at.cmp(projects[b].last_opened_at) is .Less | .Equal { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// Gives every project its place in the list (placed ones first, then the oldest) and its workspaces.
+pub fn normalize(move projects: Vec<ProjectRecord>) -> Vec<ProjectRecord> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let placed: Vec<ProjectRecord> = []
+    let loose: Vec<ProjectRecord> = []
+    for p in move projects { if p.order is .Some(_) { placed.push(move p) } else { loose.push(move p) } }
+    placed.sort_by { a, b => cmp_f64(a.order ?? 0.0, b.order ?? 0.0) }
+    loose.sort_by { a, b => a.created_at.cmp(b.created_at) }
+    for p in move loose { placed.push(move p) }
+    let out: Vec<ProjectRecord> = []
+    for i in 0..placed.len() {
+        let p = placed[i].clone()
+        p.order = .Some(i.to_f64())
+        out.push(ensure_workspaces(move p))
+    }
+    out
+}
+
+priv fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+pub fn primary_workspace(project_path: str) -> WorkspaceRecord needs { std.sys.Clock, std.sys.Random } {
+    let now = aimux.ids.now_iso()
+    WorkspaceRecord {
+        id: aimux.ids.prefixed("workspace"), name: PRIMARY_NAME, path: project_path.clone(),
+        repo_root: project_path.clone(), source: .Primary, created_at: now.clone(), updated_at: now,
+    }
+}
+
+/// The workspace to open a project on when the stored one is gone: a worktree before the checkout,
+/// the branch being worked on before the trunk.
+priv fn default_active(ws: Vec<WorkspaceRecord>) -> Option<str> {
+    for w in ws { if !(w.source is .Primary) { return .Some(w.id.clone()) } }
+    if ws.len() > 0 { .Some(ws[0].id.clone()) } else { .None }
+}
+
+/// Brings a project's workspaces in line with the disk: gone ones leave, worktrees git knows join,
+/// the project path points at the repository, the active workspace exists.
+pub fn ensure_workspaces(move p: ProjectRecord) -> ProjectRecord needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let path = p.project_path.clone() ?? ""
+    let known = p.workspaces.clone() ?? []
+    if known.len() == 0 {
+        if path.len() == 0 { return p }
+        let ws = merge_git_worktrees([primary_workspace(path)])
+        p.active_workspace_id = default_active(ws)
+        p.workspaces = .Some(move ws)
+        return p
+    }
+    let live: Vec<WorkspaceRecord> = []
+    for w in known {
+        let ours = w.source is .AimuxTemp && w.created_by_aimux && aimux.worktrees.is_inside_root(w.path)
+        if !ours || aimux.files.exists(w.path) { live.push(w.clone()) }
+    }
+    let ws = merge_git_worktrees(move live)
+    for w in mut ws {
+        // The old name of the checkout was the directory's, which the heading already shows.
+        if w.source is .Primary && w.name == (std.path.file_name(w.path) ?? "") { w.name = PRIMARY_NAME }
+    }
+    if ws.len() == 0 && path.len() > 0 { ws.push(primary_workspace(path)) }
+    let kept = false
+    for w in ws {
+        if p.active_workspace_id is .Some(id) && id == w.id { kept = true }
+    }
+    if !kept { p.active_workspace_id = default_active(ws) }
+    p.workspaces = .Some(move ws)
+    if p.primary() is .Some(w) { p.project_path = .Some(w.repo_root.clone()) }
+    p
+}
+
+/// The id of a worktree found on disk comes from its path, so it is the same at every load and tabs
+/// stay bound to it.
+pub fn external_id(path: str) -> str { "worktree-${aimux.worktrees.short_hash(path, 10)}" }
+
+priv fn merge_git_worktrees(move ws: Vec<WorkspaceRecord>) -> Vec<WorkspaceRecord> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if ws.len() == 0 { return ws }
+    let anchor = ws[0].path.clone()
+    for w in ws {
+        if aimux.files.exists(w.path) {
+            anchor = w.path.clone()
+            break
+        }
+    }
+    let found = aimux.git.list_worktrees(anchor)
+    if found.len() == 0 { return ws }
+    // Git remembers worktrees whose directory is gone until told to forget them.
+    let live: Vec<aimux.git.Worktree> = []
+    let stale = false
+    for f in found { if f.prunable { stale = true } else { live.push(f.clone()) } }
+    if stale { let _ = aimux.git.run(anchor, ["worktree", "prune"]) }
+
+    let now = aimux.ids.now_iso()
+    let repo_root = if live.len() > 0 { live[0].path.clone() } else { ws[0].repo_root.clone() }
+    for w in ws {
+        if w.source is .Primary {
+            if aimux.files.exists(w.repo_root) { repo_root = w.repo_root.clone() }
+            break
+        }
+    }
+    for f in live {
+        let known = false
+        for w in mut ws {
+            if w.path != f.path { continue }
+            known = true
+            let branch = if f.branch is .Some(_) { f.branch.clone() } else { w.branch.clone() }
+            let head = if f.head is .Some(_) { f.head.clone() } else { w.commit_sha.clone() }
+            if branch != w.branch || head != w.commit_sha {
+                w.branch = move branch
+                w.commit_sha = move head
+                w.updated_at = now.clone()
+            }
+        }
+        if known || aimux.worktrees.is_inside_root(f.path) { continue }
+        ws.push(WorkspaceRecord {
+            id: external_id(f.path), name: std.path.file_name(f.path) ?? f.path.clone(), path: f.path.clone(),
+            repo_root: repo_root.clone(), branch: f.branch.clone(), commit_sha: f.head.clone(), source: .External,
+            created_at: now.clone(), updated_at: now.clone(),
+        })
+    }
+    let out: Vec<WorkspaceRecord> = []
+    for w in move ws {
+        if !(w.source is .Primary) && !aimux.files.exists(w.path) { continue }
+        if !aimux.files.exists(w.repo_root) {
+            w.repo_root = repo_root.clone()
+            w.updated_at = now.clone()
+        }
+        out.push(move w)
+    }
+    out
+}
+
+/// Makes a workspace the project's active one; nothing if the project does not own it.
+pub fn ProjectRecord.activate(mut p: ProjectRecord, workspace: str) needs { std.sys.Clock } {
+    if p.workspace(workspace) is .None { return }
+    p.active_workspace_id = .Some(workspace.clone())
+    p.updated_at = aimux.ids.now_iso()
+}
+
+/// Where a workspace is: the index of its project, and the record.
+pub fn find_workspace(projects: Vec<ProjectRecord>, id: str) -> Option<(u64, WorkspaceRecord)> {
+    if id.len() == 0 { return .None }
+    for i in 0..projects.len() {
+        if projects[i].workspace(id) is .Some(w) { return .Some((i, w)) }
+    }
+    .None
+}

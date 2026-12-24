@@ -1,0 +1,90 @@
+/// Editing saved snapshots as JSON, so the parts nobody here reads stay as they were.
+namespace aimux.catalog
+
+/// A project with no tabs yet.
+pub fn empty_snapshot() -> std.json.Value needs { std.sys.Clock } {
+    let side = aimux.json.obj()
+    aimux.json.set(mut side, "visible", aimux.json.boolean(true))
+    aimux.json.set(mut side, "width", aimux.json.int(28))
+    let v = aimux.json.obj()
+    aimux.json.set(mut v, "activeTabId", .Null)
+    aimux.json.set_text(mut v, "savedAt", aimux.ids.now_iso())
+    aimux.json.set(mut v, "sidebar", move side)
+    aimux.json.set(mut v, "tabs", aimux.json.list([]))
+    aimux.json.set(mut v, "version", aimux.json.int(1))
+    v
+}
+
+/// The layout with only the tabs in `keep`: a split that loses a side becomes its other side, and a
+/// tree that loses everything is `Null`.
+pub fn prune_layout(node: std.json.Value, keep: Vec<str>) -> std.json.Value {
+    if aimux.json.get_text(node, "tabId") is .Some(id) {
+        return if keep.contains(id) { node.clone() } else { .Null }
+    }
+    let first = prune_layout_at(node, "first", keep)
+    let second = prune_layout_at(node, "second", keep)
+    if first.is_null() { return second }
+    if second.is_null() { return first }
+    let out = node.clone()
+    aimux.json.set(mut out, "first", move first)
+    aimux.json.set(mut out, "second", move second)
+    out
+}
+
+priv fn prune_layout_at(node: std.json.Value, key: str, keep: Vec<str>) -> std.json.Value {
+    let child = aimux.json.get(node, key)
+    if child.is_object() { prune_layout(child, keep) } else { .Null }
+}
+
+/// The tabs of a layout, left to right.
+pub fn layout_tabs(node: std.json.Value) -> Vec<str> {
+    if aimux.json.get_text(node, "tabId") is .Some(id) { return [id] }
+    let out: Vec<str> = []
+    for key in ["first", "second"] {
+        let child = aimux.json.get(node, key)
+        if child.is_object() { for id in layout_tabs(child) { out.push(id.clone()) } }
+    }
+    out
+}
+
+priv fn is_split(node: std.json.Value) -> bool { (aimux.json.get_text(node, "type") ?? "") == "split" }
+
+/// Takes a removed workspace's tabs out of a saved snapshot. Left in, they would come back to life
+/// at the next start.
+pub fn prune_workspace(snapshot: std.json.Value, workspace: str) -> std.json.Value {
+    let tabs = aimux.json.items(aimux.json.get(snapshot, "tabs"))
+    let kept: Vec<std.json.Value> = []
+    let ids: Vec<str> = []
+    for t in tabs {
+        if (aimux.json.get_text(t, "workspaceId") ?? "") == workspace { continue }
+        ids.push(aimux.json.get_text(t, "id") ?? "")
+        kept.push(t.clone())
+    }
+    let out = snapshot.clone()
+    if kept.len() == tabs.len() { return out }
+    let trees = aimux.json.get(snapshot, "layoutTrees")
+    if trees.is_object() {
+        let left = aimux.json.obj()
+        let map = aimux.json.obj()
+        for m in aimux.json.into_members(move trees) {
+            let tree = prune_layout(m.1, ids)
+            if !is_split(tree) { continue }
+            for id in layout_tabs(tree) { aimux.json.set_text(mut map, id, m.0) }
+            aimux.json.set(mut left, m.0, move tree)
+        }
+        let any = left.len() > 0
+        aimux.json.set_opt(mut out, "layoutTrees", if any { .Some(move left) } else { .None })
+        aimux.json.set_opt(mut out, "tabGroupMap", if any { .Some(move map) } else { .None })
+    }
+    let legacy = aimux.json.get(snapshot, "layoutTree")
+    if legacy.is_object() {
+        let tree = prune_layout(legacy, ids)
+        aimux.json.set_opt(mut out, "layoutTree", if is_split(tree) { .Some(move tree) } else { .None })
+    }
+    let active = aimux.json.get_text(snapshot, "activeTabId") ?? ""
+    if !ids.contains(active) {
+        aimux.json.set(mut out, "activeTabId", aimux.json.text_or_null(ids.get_cloned(0)))
+    }
+    aimux.json.set(mut out, "tabs", aimux.json.list(move kept))
+    out
+}

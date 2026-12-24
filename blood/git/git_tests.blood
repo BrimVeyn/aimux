@@ -1,0 +1,10 @@
+namespace aimux.worktrees
+
+test "names become path segments" {
+    assert sanitize_segment("Améliorer l'éditeur") == "Ameliorer-l-editeur"
+    assert sanitize_segment("../../etc") == "etc"
+    assert sanitize_segment("  ") == "worktree"
+    assert sanitize_segment("Actuellement tout les PR ouvertes") == "Actuellement-tout-les-PR"
+    assert sanitize_segment("a^b_") == "ab"
+    assert short_hash("abc", 8) == "a9993e36"
+}

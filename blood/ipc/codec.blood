@@ -1,0 +1,713 @@
+/// Messages to JSON and back.
+namespace aimux.ipc
+
+/// A request that cannot be acted on. `id` is its own when that much could be read.
+@derive(Eq, Show)
+pub struct Refused {
+    pub id: str,
+    pub message: str,
+}
+
+pub fn Request.kind(r: Request) -> str {
+    match r {
+        .Hello { .. } => "hello",
+        .Attach { .. } => "attach",
+        .ListTabs { .. } => "listTabs",
+        .CreateTab { .. } => "createTab",
+        .Write { .. } => "write",
+        .RenameTab { .. } => "renameTab",
+        .ResizeClient { .. } => "resizeClient",
+        .ResizeTab { .. } => "resizeTab",
+        .Scroll { .. } => "scroll",
+        .ScrollToBottom { .. } => "scrollToBottom",
+        .SetActiveTab { .. } => "setActiveTab",
+        .CloseTab { .. } => "closeTab",
+        .DisposeAll => "disposeAll",
+        .Ping => "ping",
+        .CreateProject { .. } => "createProject",
+        .SwitchProject { .. } => "switchProject",
+        .CloseProject { .. } => "closeProject",
+        .AnnounceProjectSwitched { .. } => "announceProjectSwitched",
+        .AddWorkspace { .. } => "addWorkspaceRecord",
+        .RemoveWorkspace { .. } => "removeWorkspaceRecord",
+        .FollowEvents | .AskUi { .. } | .UiReply { .. } => "pluginRequest",
+    }
+}
+
+pub fn Request.to_json(r: Request, id: str) -> str {
+    let p = Obj.new()
+    match r {
+        .Hello { min, max } => {
+            p.raw("minVersion", "$min")
+            p.raw("maxVersion", "$max")
+        }
+        .Attach { version, project, cols, rows, snapshot, thin } => {
+            p.raw("protocolVersion", "$version")
+            p.text("projectId", project)
+            p.number("cols", cols.to_i64())
+            p.number("rows", rows.to_i64())
+            p.opt_raw("projectSnapshot", snapshot)
+            if thin { p.flag("thin", true) }
+        }
+        .ListTabs { project } | .AnnounceProjectSwitched { project } => p.text("projectId", project)
+        .CreateTab { tab } => {
+            p.text("tabId", tab.tab)
+            p.text("assistant", tab.assistant)
+            p.text("title", tab.title)
+            p.text("command", tab.command)
+            if tab.args.len() > 0 { p.texts("args", tab.args) }
+            p.number("cols", tab.cols.to_i64())
+            p.number("rows", tab.rows.to_i64())
+            p.opt_text("cwd", tab.cwd)
+            p.opt_text("workspaceId", tab.workspace_id)
+            p.opt_text("workerName", tab.worker_name)
+            if tab.auto_rename { p.flag("autoRenameCandidate", true) }
+            p.opt_text("termColors", tab.term_colors)
+        }
+        .Write { tab, data } => {
+            p.text("tabId", tab)
+            p.text("data", data)
+        }
+        .RenameTab { tab, title } => {
+            p.text("tabId", tab)
+            p.text("title", title)
+        }
+        .ResizeClient { cols, rows } => {
+            p.number("cols", cols.to_i64())
+            p.number("rows", rows.to_i64())
+        }
+        .ResizeTab { tab, cols, rows } => {
+            p.text("tabId", tab)
+            p.number("cols", cols.to_i64())
+            p.number("rows", rows.to_i64())
+        }
+        .Scroll { tab, lines } => {
+            p.text("tabId", tab)
+            p.number("deltaLines", lines)
+        }
+        .ScrollToBottom { tab } | .CloseTab { tab } => p.text("tabId", tab)
+        .SetActiveTab { tab } => p.text_or_null("tabId", tab)
+        .DisposeAll | .Ping => {}
+        .CreateProject { name, path, switch_to } => {
+            p.text("name", name)
+            p.opt_text("projectPath", path)
+            if switch_to { p.flag("switch", true) }
+        }
+        .SwitchProject { project } | .CloseProject { project } => p.text("targetProjectId", project)
+        .AddWorkspace { project, workspace } => {
+            p.text("projectId", project)
+            p.raw("workspace", workspace)
+        }
+        .RemoveWorkspace { project, workspace_id } => {
+            p.text("projectId", project)
+            p.text("workspaceId", workspace_id)
+        }
+        .FollowEvents => {
+            p.text("pluginId", CONTROL_ID)
+            p.text("verb", CONTROL_SUBSCRIBE)
+            p.raw("payload", "{}")
+        }
+        .AskUi { verb, payload } => {
+            p.text("pluginId", CONTROL_ID)
+            p.text("verb", verb)
+            p.raw("payload", payload)
+        }
+        .UiReply { call, outcome } => {
+            p.text("pluginId", CONTROL_ID)
+            p.text("verb", CONTROL_REPLY)
+            let body = Obj.new()
+            body.text("__call", call)
+            body.flag("ok", outcome is .Ok)
+            match outcome {
+                .Ok(json) => body.raw("result", json)
+                .Err(message) => body.text("error", message)
+            }
+            p.raw("payload", body.finish())
+        }
+    }
+    envelope(id, r.kind(), p.finish())
+}
+
+/// The names aimux's own messages go by on the wire, from when they shared the plugin channel.
+priv const CONTROL_ID: str = "aimux"
+priv const CONTROL_SUBSCRIBE: str = "events:subscribe"
+priv const CONTROL_EVENT: str = "event"
+priv const CONTROL_REPLY: str = "__reply"
+
+/// What `AskUi` can ask. Only the process drawing the screen knows any of it.
+pub fn is_ui_verb(verb: str) -> bool {
+    verb == "ui:state" || verb == "keymap:resolve" || verb == "action:run" || verb == "action:list"
+}
+
+priv fn envelope(id: str, kind: str, payload: str) -> str {
+    let o = Obj.new()
+    if id.len() > 0 { o.text("id", id) }
+    o.text("type", kind)
+    o.raw("payload", payload)
+    o.finish()
+}
+
+/// Reads one frame into the request's id and the request.
+pub fn parse_request(payload: [u8]) -> (str, Request) fails { Refused } {
+    let (top, body) = try { open_frame(payload, "request")? } catch { Bad { message } => fail Refused { id: "", message } }
+    let id: Option<str> = if top.get("id") is .Some(v) { text_value(v) } else { .None }
+    let id = id ?? { fail Refused { id: "", message: "IPC request id must be a string" } }
+    let request = try { read_request(body)? } catch { Bad { message } => fail Refused { id, message } }
+    (id, request)
+}
+
+/// The message and its payload, once both are known to be whole objects. The payload's `kind` is the
+/// message's type.
+priv fn open_frame(payload: [u8], side: str) -> (Fields, Body) fails { Bad } {
+    let c = std.json.Cursor.new(payload)
+    let whole = try { let _ = c.raw()?; is_object(c) } catch { std.json.Bad { .. } => false }
+    if !whole { bad("IPC message must be an object")? }
+    let top = Fields { kind: "IPC", c }
+    let kind: Option<str> = if top.get("type") is .Some(v) { text_value(v) } else { .None }
+    if kind is .None { bad("IPC $side type must be a string")? }
+    let .Some(body) = top.get("payload") else { fail Bad { message: "IPC $side payload must be an object" } }
+    if !((body.kind() ?? .Null) is .Object | .Array) { bad("IPC $side payload must be an object")? }
+    (top, Body { kind: kind ?? "", c: body })
+}
+
+priv struct Body {
+    kind: str,
+    c: std.json.Cursor,
+}
+
+priv fn read_request(body: Body) -> Request fails { Bad } {
+    let f = Fields { kind: body.kind, c: body.c }
+    match body.kind {
+        "hello" => .Hello { min: f.number("minVersion")?, max: f.number("maxVersion")? }
+        "attach" => {
+            let version = f.number("protocolVersion")?
+            let project = f.text("projectId")?
+            let cols = f.cells("cols")?
+            let rows = f.cells("rows")?
+            let snapshot: Option<str> = .None
+            if f.get("projectSnapshot") is .Some(v) {
+                try {
+                    let _ = aimux.project.parse_snapshot(v)?
+                } catch {
+                    aimux.project.Invalid {} => fail Bad {
+                        message: "attach.projectSnapshot must be a valid project snapshot",
+                    },
+                }
+                snapshot = .Some(raw_value(v))
+            }
+            .Attach { version, project, cols, rows, snapshot, thin: f.opt_flag("thin")? ?? false }
+        }
+        "listTabs" => .ListTabs { project: f.text("projectId")? }
+        "createTab" => .CreateTab {
+            tab: NewTab {
+                tab: f.text("tabId")?,
+                assistant: f.filled("assistant")?,
+                title: f.text("title")?,
+                command: f.text("command")?,
+                args: f.opt_texts("args")? ?? [],
+                cols: f.cells("cols")?,
+                rows: f.cells("rows")?,
+                cwd: f.opt_text("cwd")?,
+                workspace_id: f.opt_text("workspaceId")?,
+                worker_name: f.opt_text("workerName")?,
+                auto_rename: f.opt_flag("autoRenameCandidate")? ?? false,
+                term_colors: f.opt_text("termColors")?,
+            },
+        }
+        "write" => .Write { tab: f.text("tabId")?, data: f.text("data")? }
+        "renameTab" => {
+            let tab = f.text("tabId")?
+            let title = f.filled("title")?.trim()
+            if title.len() == 0 { bad("renameTab.title must be a non-empty string")? }
+            .RenameTab { tab, title }
+        }
+        "resizeClient" => .ResizeClient { cols: f.cells("cols")?, rows: f.cells("rows")? }
+        "resizeTab" => .ResizeTab { tab: f.text("tabId")?, cols: f.cells("cols")?, rows: f.cells("rows")? }
+        "scroll" => .Scroll { tab: f.text("tabId")?, lines: f.integer("deltaLines")? }
+        "scrollToBottom" => .ScrollToBottom { tab: f.text("tabId")? }
+        "setActiveTab" => {
+            let problem = "setActiveTab.tabId must be a string or null"
+            let .Some(v) = f.get("tabId") else { fail Bad { message: problem } }
+            let tab = text_value(v)
+            if tab is .None && !((v.kind() ?? .Object) is .Null) { bad(problem)? }
+            .SetActiveTab { tab }
+        }
+        "closeTab" => .CloseTab { tab: f.text("tabId")? }
+        "disposeAll" => .DisposeAll
+        "ping" => .Ping
+        "createProject" => .CreateProject {
+            name: f.filled("name")?,
+            path: f.opt_text("projectPath")?,
+            switch_to: f.opt_flag("switch")? ?? false,
+        }
+        "switchProject" => .SwitchProject { project: f.text("targetProjectId")? }
+        "closeProject" => .CloseProject { project: f.text("targetProjectId")? }
+        "announceProjectSwitched" => .AnnounceProjectSwitched { project: f.text("projectId")? }
+        "addWorkspaceRecord" => {
+            let project = f.text("projectId")?
+            let problem = "addWorkspaceRecord.workspace must be a WorkspaceRecord"
+            let .Some(v) = f.get("workspace") else { fail Bad { message: problem } }
+            if !is_workspace(v) { bad(problem)? }
+            .AddWorkspace { project, workspace: raw_value(v) }
+        }
+        "removeWorkspaceRecord" => .RemoveWorkspace {
+            project: f.text("projectId")?,
+            workspace_id: f.text("workspaceId")?,
+        }
+        "pluginRequest" => {
+            let plugin = f.filled("pluginId")?
+            let verb = f.filled("verb")?
+            let payload = if f.get("payload") is .Some(v) { raw_value(v) } else { "{}" }
+            if plugin == CONTROL_ID && verb == CONTROL_SUBSCRIBE { return .FollowEvents }
+            if plugin == CONTROL_ID && is_ui_verb(verb) { return .AskUi { verb, payload } }
+            if verb == CONTROL_REPLY && f.get("payload") is .Some(v) { return read_ui_reply(v)? }
+            fail Bad { message: "this daemon runs no plugins: $plugin $verb" }
+        }
+        _ => fail Bad { message: "Unknown IPC request type: ${body.kind}" }
+    }
+}
+
+priv fn read_ui_reply(c: std.json.Cursor) -> Request fails { Bad } {
+    let f = Fields { kind: "reply", c }
+    let call = f.text("__call")?
+    if f.opt_flag("ok")? ?? false {
+        let json = if f.get("result") is .Some(v) { raw_value(v) } else { "{}" }
+        return .UiReply { call, outcome: .Ok(json) }
+    }
+    .UiReply { call, outcome: .Err(f.opt_text("error")? ?? "the UI could not answer") }
+}
+
+/// Whether `c` has what every `WorkspaceRecord` has, in the right types.
+pub fn is_workspace(c: std.json.Cursor) -> bool {
+    if !is_object(c) { return false }
+    let f = Fields { kind: "workspace", c }
+    for key in ["id", "name", "path", "repoRoot", "createdAt", "updatedAt"] {
+        if !(f.get(key) is .Some(v) && text_value(v) is .Some(_)) { return false }
+    }
+    for key in ["branch", "baseRef", "commitSha", "color", "setupRanAt"] {
+        if f.get(key) is .Some(v) && text_value(v) is .None { return false }
+    }
+    let created = try { c.field("createdByAimux")?.as_bool()?; true } catch { std.json.Bad { .. } => false }
+    let exit_ok = f.get("setupExitCode") is .None || (f.number("setupExitCode") ?? 0.5) != 0.5
+    let source = if f.get("source") is .Some(v) { text_value(v) ?? "" } else { "" }
+    created && exit_ok && (source == "primary" || source == "aimux-temp" || source == "external")
+}
+
+pub fn Tab.to_json(t: Tab) -> str {
+    let o = Obj.new()
+    o.text("id", t.id)
+    o.text("assistant", t.assistant)
+    o.text("title", t.title)
+    o.text("command", t.command)
+    o.text("buffer", t.buffer)
+    o.text("status", t.status.name())
+    if t.activity is .Some(a) { o.text("activity", a.name()) }
+    o.raw("terminalModes", t.modes)
+    o.opt_raw("viewport", t.viewport)
+    if t.exit_code is .Some(code) { o.number("exitCode", code) }
+    o.opt_text("errorMessage", t.error_message)
+    o.opt_text("sessionId", t.session_id)
+    o.opt_text("workspaceId", t.workspace_id)
+    o.opt_text("workerName", t.worker_name)
+    o.opt_text("autoRenameStatus", t.auto_rename)
+    o.finish()
+}
+
+pub fn TabSummary.to_json(t: TabSummary) -> str {
+    let o = Obj.new()
+    o.text("id", t.id)
+    o.text("assistant", t.assistant)
+    o.text("title", t.title)
+    o.text("command", t.command)
+    o.text("status", t.status.name())
+    if t.activity is .Some(a) { o.text("activity", a.name()) }
+    o.opt_text("workspaceId", t.workspace_id)
+    o.opt_text("workerName", t.worker_name)
+    o.opt_text("lastLine", t.last_line)
+    o.finish()
+}
+
+pub fn Answer.to_json(a: Answer, id: str) -> str {
+    let p = Obj.new()
+    let kind = "ok"
+    match a {
+        .Ok => {}
+        .Error { message } => {
+            kind = "error"
+            p.text("message", message)
+        }
+        .Hello { hello } => {
+            kind = "helloResult"
+            p.number("minVersion", hello.min.to_i64())
+            p.number("maxVersion", hello.max.to_i64())
+            p.number("selectedVersion", hello.selected.to_i64())
+            p.text("processVersion", hello.process_version)
+            p.opt_text("appVersion", hello.app_version)
+            p.texts("capabilities", hello.capabilities)
+            p.texts("managerCapabilities", hello.manager_capabilities)
+            if hello.manager_version is .Some(v) { p.number("managerSelectedVersion", v.to_i64()) }
+        }
+        .Attached { attached } => {
+            kind = "attachResult"
+            p.number("protocolVersion", attached.version.to_i64())
+            p.text_or_null("activeTabId", attached.active)
+            let tabs: Vec<str> = []
+            for t in attached.tabs { tabs.push(t.to_json()) }
+            p.raw("tabs", json_list(tabs))
+            let projects: Vec<str> = []
+            for entry in attached.projects {
+                let one = Obj.new()
+                one.text("projectId", entry.0)
+                one.raw("status", entry.1.to_json())
+                projects.push(one.finish())
+            }
+            p.raw("initialProjectStatuses", json_list(projects))
+        }
+        .Tabs { tabs, active } => {
+            kind = "listTabsResult"
+            let items: Vec<str> = []
+            for t in tabs { items.push(t.to_json()) }
+            p.raw("tabs", json_list(items))
+            p.text_or_null("activeTabId", active)
+        }
+        .Result { json } => {
+            kind = "pluginResult"
+            p.raw("result", json)
+        }
+    }
+    envelope(id, kind, p.finish())
+}
+
+pub fn Event.to_json(e: Event) -> str {
+    let p = Obj.new()
+    let kind = ""
+    match e {
+        .TabRender { tab, viewport, modes } => {
+            kind = "tabRender"
+            p.text("tabId", tab)
+            p.raw("viewport", viewport)
+            p.raw("terminalModes", modes)
+        }
+        .TabExit { tab, exit_code } => {
+            kind = "tabExit"
+            p.text("tabId", tab)
+            p.number("exitCode", exit_code)
+        }
+        .TabError { tab, message } => {
+            kind = "tabError"
+            p.text("tabId", tab)
+            p.text("message", message)
+        }
+        .TabStatus { project, tab, status, workspace_id } => {
+            kind = "tabStatus"
+            p.text("projectId", project)
+            p.text("tabId", tab)
+            p.text("status", status.name())
+            p.opt_text("workspaceId", workspace_id)
+        }
+        .TabTurnComplete { project, tab, idle_ms, workspace_id } => {
+            kind = "tabTurnComplete"
+            p.text("projectId", project)
+            p.text("tabId", tab)
+            p.number("idleMs", idle_ms)
+            p.opt_text("workspaceId", workspace_id)
+        }
+        .TabQuestion { project, tab, kind: asked, prompt, options } => {
+            kind = "tabQuestion"
+            p.text("projectId", project)
+            p.text("tabId", tab)
+            p.text("kind", asked)
+            p.text("prompt", prompt)
+            if options is .Some(list) { p.texts("options", list) }
+        }
+        .TabAdded { project, tab } => {
+            kind = "tabAdded"
+            p.text("projectId", project)
+            p.raw("tab", tab.to_json())
+        }
+        .TabMetadata { project, tab, title, auto_rename } => {
+            kind = "tabMetadataUpdated"
+            p.text("projectId", project)
+            p.text("tabId", tab)
+            p.opt_text("title", title)
+            p.opt_text("autoRenameStatus", auto_rename)
+        }
+        .ProjectStatus { project, status } => {
+            kind = "projectStatus"
+            p.text("projectId", project)
+            p.raw("status", status.to_json())
+        }
+        .ProjectCreateRequested { name, path, switch_to } => {
+            kind = "projectCreateRequested"
+            p.text("name", name)
+            p.opt_text("projectPath", path)
+            if switch_to { p.flag("switch", true) }
+        }
+        .ProjectSwitchRequested { project } => {
+            kind = "projectSwitchRequested"
+            p.text("targetProjectId", project)
+        }
+        .ProjectCloseRequested { project } => {
+            kind = "projectCloseRequested"
+            p.text("targetProjectId", project)
+        }
+        .ProjectSwitched { project } => {
+            kind = "projectSwitched"
+            p.text("projectId", project)
+        }
+        .WorkspaceAdded { project, workspace } => {
+            kind = "workspaceAdded"
+            p.text("projectId", project)
+            p.raw("workspace", workspace)
+        }
+        .WorkspaceRemoved { project, workspace_id } => {
+            kind = "workspaceRemoved"
+            p.text("projectId", project)
+            p.text("workspaceId", workspace_id)
+        }
+        .Daemon { at, name, payload } => {
+            kind = "pluginEvent"
+            let body = Obj.new()
+            body.text("at", at)
+            body.text("event", name)
+            body.raw("payload", payload)
+            p.raw("payload", body.finish())
+            p.text("pluginId", CONTROL_ID)
+            p.text("verb", CONTROL_EVENT)
+        }
+        .UiAsked { call, verb, payload } => {
+            kind = "pluginEvent"
+            let body = Obj.new()
+            body.text("__call", call)
+            body.raw("payload", payload)
+            p.raw("payload", body.finish())
+            p.text("pluginId", CONTROL_ID)
+            p.text("verb", verb)
+        }
+        .Other { kind: other } => kind = other.clone()
+    }
+    envelope("", kind, p.finish())
+}
+
+/// Reads one frame from a daemon.
+pub fn parse_message(payload: [u8]) -> Message fails { Bad } {
+    let (top, body) = open_frame(payload, "response")?
+    let f = Fields { kind: body.kind, c: body.c }
+    let answer: Option<Answer> = match body.kind {
+        "ok" => .Some(.Ok)
+        "error" => .Some(.Error { message: f.text("message")? })
+        "helloResult" => .Some(.Hello { hello: read_hello(f)? })
+        "attachResult" => .Some(.Attached { attached: read_attached(f)? })
+        "listTabsResult" => .Some(read_tabs(f)?)
+        "pluginResult" => {
+            let json = if f.get("result") is .Some(v) { raw_value(v) } else { "{}" }
+            .Some(.Result { json })
+        }
+        _ => .None
+    }
+    match move answer {
+        .Some(found) => .Reply { id: Fields { kind: body.kind, c: top.c }.text("id")?, answer: found }
+        .None => .Event { event: read_event(f)? }
+    }
+}
+
+priv fn read_hello(f: Fields) -> Hello fails { Bad } {
+    let manager: Option<u64> = .None
+    if f.get("managerSelectedVersion") is .Some(_) { manager = .Some(f.cells("managerSelectedVersion")?) }
+    Hello {
+        min: f.cells("minVersion")?,
+        max: f.cells("maxVersion")?,
+        selected: f.cells("selectedVersion")?,
+        process_version: f.text("processVersion")?,
+        app_version: f.opt_text("appVersion")?,
+        capabilities: f.opt_texts("capabilities")? ?? [],
+        manager_capabilities: f.opt_texts("managerCapabilities")? ?? [],
+        manager_version: manager,
+    }
+}
+
+priv fn Fields.opt_or_null(f: Fields, key: str) -> Option<str> fails { Bad } {
+    let .Some(v) = f.get(key) else { fail Bad { message: "${f.kind}.$key must be a string or null" } }
+    let text = text_value(v)
+    if text is .None && !((v.kind() ?? .Object) is .Null) { bad("${f.kind}.$key must be a string or null")? }
+    text
+}
+
+priv fn Fields.list(f: Fields, key: str) -> std.json.Cursor fails { Bad } {
+    if f.get(key) is .Some(v) && (v.kind() ?? .Null) is .Array { return v }
+    fail Bad { message: "${f.kind}.$key must be an array" }
+}
+
+/// The next item of a list, which has to be an object.
+priv fn next_object(mut list: std.json.Cursor, kind: view str) -> Option<Fields> fails { Bad } {
+    let next = try { list.next_elem()? } catch { std.json.Bad { .. } => fail Bad { message: "$kind is invalid" } }
+    let .Some(c) = next else { return .None }
+    if !is_object(c) { bad("$kind is invalid")? }
+    .Some(Fields { kind, c })
+}
+
+priv fn Fields.status(f: Fields) -> aimux.project.Status fails { Bad } {
+    match f.text("status")? {
+        "starting" => .Starting,
+        "running" => .Running,
+        "disconnected" => .Disconnected,
+        "error" => .Error,
+        "exited" => .Exited,
+        _ => fail Bad { message: "${f.kind}.status is invalid" },
+    }
+}
+
+priv fn Fields.activity(f: Fields, key: str) -> Option<Activity> fails { Bad } {
+    let .Some(name) = f.opt_text(key)? else { return .None }
+    let found = Activity.parse(name)
+    if found is .None { bad("${f.kind}.$key is invalid")? }
+    found
+}
+
+priv fn read_attached(f: Fields) -> Attached fails { Bad } {
+    let tabs: Vec<Tab> = []
+    let list = f.list("tabs")?
+    while next_object(mut list, "attachResult.tabs")? is .Some(t) { tabs.push(read_tab(t.c)?) }
+    let projects: Vec<(str, ProjectStatus)> = []
+    let list = f.list("initialProjectStatuses")?
+    while next_object(mut list, "attachResult.initialProjectStatuses")? is .Some(one) {
+        projects.push((one.text("projectId")?, one.project_status()?))
+    }
+    Attached { version: f.cells("protocolVersion")?, tabs, active: f.opt_or_null("activeTabId")?, projects }
+}
+
+priv fn Fields.project_status(f: Fields) -> ProjectStatus fails { Bad } {
+    let problem = "${f.kind}.status is invalid"
+    let .Some(v) = f.get("status") else { fail Bad { message: problem } }
+    try {
+        ProjectStatus { working: v.field("working")?.as_bool()?, waiting: v.field("waiting")?.as_bool()? }
+    } catch {
+        std.json.Bad { .. } => fail Bad { message: problem },
+    }
+}
+
+/// Reads a `TabSession`, the way an attach returns it. One pass, as it can carry a whole screen.
+pub fn read_tab(c: std.json.Cursor) -> Tab fails { Bad } {
+    let t = Tab { id: "", assistant: "", title: "", command: "" }
+    try {
+        let fields = c
+        while fields.next_field()? is .Some(field) {
+            let v = field.value
+            match field.key_str()? {
+                "id" => t.id = v.as_str()?
+                "assistant" => t.assistant = v.as_str()?
+                "title" => t.title = v.as_str()?
+                "command" => t.command = v.as_str()?
+                "buffer" => t.buffer = v.as_str()?
+                "status" => t.status = Fields { kind: "tab", c }.status()?
+                "activity" => t.activity = Activity.parse(v.as_str()?)
+                "terminalModes" => t.modes = raw_value(v)
+                "viewport" => t.viewport = .Some(raw_value(v))
+                "exitCode" => t.exit_code = .Some(v.as_f64()?.to_i64())
+                "errorMessage" => t.error_message = .Some(v.as_str()?)
+                "sessionId" => t.session_id = .Some(v.as_str()?)
+                "workspaceId" => t.workspace_id = .Some(v.as_str()?)
+                "workerName" => t.worker_name = .Some(v.as_str()?)
+                "autoRenameStatus" => t.auto_rename = .Some(v.as_str()?)
+                _ => {}
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => fail Bad { message: "tab is invalid" },
+        Bad { message } => fail Bad { message },
+    }
+    if t.id.len() == 0 || t.assistant.len() == 0 { bad("tab is invalid")? }
+    t
+}
+
+priv fn read_tabs(f: Fields) -> Answer fails { Bad } {
+    let tabs: Vec<TabSummary> = []
+    let list = f.list("tabs")?
+    while next_object(mut list, "listTabsResult.tabs")? is .Some(t) {
+        tabs.push(TabSummary {
+            id: t.text("id")?,
+            assistant: t.filled("assistant")?,
+            title: t.text("title")?,
+            command: t.text("command")?,
+            status: t.status()?,
+            activity: t.activity("activity")?,
+            workspace_id: t.opt_text("workspaceId")?,
+            worker_name: t.opt_text("workerName")?,
+            last_line: t.opt_text("lastLine")?,
+        })
+    }
+    .Tabs { tabs, active: f.opt_or_null("activeTabId")? }
+}
+
+priv fn Fields.json(f: Fields, key: str) -> str fails { Bad } {
+    if f.get(key) is .Some(v) && is_object(v) { return raw_value(v) }
+    bad("${f.kind}.$key is invalid")?
+    ""
+}
+
+priv fn read_event(f: Fields) -> Event fails { Bad } {
+    match f.kind {
+        "tabRender" => .TabRender {
+            tab: f.text("tabId")?,
+            viewport: f.json("viewport")?,
+            modes: f.json("terminalModes")?,
+        }
+        "tabExit" => .TabExit { tab: f.text("tabId")?, exit_code: f.integer("exitCode")? }
+        "tabError" => .TabError { tab: f.text("tabId")?, message: f.text("message")? }
+        "tabStatus" => .TabStatus {
+            project: f.text("projectId")?,
+            tab: f.text("tabId")?,
+            status: f.activity("status")? ?? { fail Bad { message: "tabStatus.status is invalid" } },
+            workspace_id: f.opt_text("workspaceId")?,
+        }
+        "tabTurnComplete" => .TabTurnComplete {
+            project: f.text("projectId")?,
+            tab: f.text("tabId")?,
+            idle_ms: f.integer("idleMs")?,
+            workspace_id: f.opt_text("workspaceId")?,
+        }
+        "tabQuestion" => .TabQuestion {
+            project: f.text("projectId")?,
+            tab: f.text("tabId")?,
+            kind: f.text("kind")?,
+            prompt: f.text("prompt")?,
+            options: f.opt_texts("options")?,
+        }
+        "tabAdded" => {
+            let project = f.text("projectId")?
+            let .Some(v) = f.get("tab") else { fail Bad { message: "tabAdded.tab is invalid" } }
+            .TabAdded { project, tab: read_tab(v)? }
+        }
+        "tabMetadataUpdated" => .TabMetadata {
+            project: f.text("projectId")?,
+            tab: f.text("tabId")?,
+            title: f.opt_text("title")?,
+            auto_rename: f.opt_text("autoRenameStatus")?,
+        }
+        "projectStatus" => .ProjectStatus { project: f.text("projectId")?, status: f.project_status()? }
+        "projectCreateRequested" => .ProjectCreateRequested {
+            name: f.filled("name")?,
+            path: f.opt_text("projectPath")?,
+            switch_to: f.opt_flag("switch")? ?? false,
+        }
+        "projectSwitchRequested" => .ProjectSwitchRequested { project: f.text("targetProjectId")? }
+        "projectCloseRequested" => .ProjectCloseRequested { project: f.text("targetProjectId")? }
+        "projectSwitched" => .ProjectSwitched { project: f.text("projectId")? }
+        "workspaceAdded" => .WorkspaceAdded { project: f.text("projectId")?, workspace: f.json("workspace")? }
+        "workspaceRemoved" => .WorkspaceRemoved {
+            project: f.text("projectId")?,
+            workspace_id: f.text("workspaceId")?,
+        }
+        "pluginEvent" => {
+            let verb = f.text("verb")?
+            let known = f.text("pluginId")? == CONTROL_ID && (verb == CONTROL_EVENT || is_ui_verb(verb))
+            let .Some(v) = f.get("payload") else { return .Other { kind: "pluginEvent" } }
+            if !known { return .Other { kind: "pluginEvent" } }
+            let body = Fields { kind: "pluginEvent.payload", c: v }
+            let payload = if body.get("payload") is .Some(inner) { raw_value(inner) } else { "null" }
+            if is_ui_verb(verb) { return .UiAsked { call: body.text("__call")?, verb, payload } }
+            .Daemon { at: body.text("at")?, name: body.text("event")?, payload }
+        }
+        _ => .Other { kind: f.kind.to_owned() }
+    }
+}
