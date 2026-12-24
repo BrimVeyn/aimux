@@ -1,0 +1,105 @@
+/// The colours of code, worked out as the lines are needed. A side is read from its start and never
+/// twice, so a comment opened on line one still colours line five hundred, and showing the end of a
+/// long file reads all of it once (some milliseconds).
+namespace aimux.diff
+
+/// The language a file is coloured as, by the name `syntax` gives it: empty for prose and the unknown.
+/// Where there is no grammar for a language, the nearest one stands in, by what a comment and a string
+/// look like in it.
+pub fn language(path: str) -> str {
+    let name = std.text.ascii_lower_str(std.path.file_name(path) ?? path.clone())
+    if name == "dockerfile" || name.starts_with("dockerfile.") || name == "makefile" || name == "gnumakefile" { return "sh" }
+    if name == ".env" || name.starts_with(".env.") { return "sh" }
+    let dot = name.rfind(".") ?? { return "" }
+    match name[dot + 1..name.len()] {
+        "blood" | "c" | "cc" | "cpp" | "cts" | "h" | "hpp" | "js" | "json" | "jsx" | "mjs" | "cjs" | "mts" | "py" | "rs" | "sh"
+        | "sql" | "swift" | "ts" | "tsx" => name[dot + 1..name.len()].clone(),
+        "json5" | "jsonc" => "ts",
+        "bash" | "fish" | "ps1" | "zsh" => "sh",
+        "kt" | "kts" => first_known("kotlin", "swift"),
+        "yaml" | "yml" | "toml" | "ini" | "conf" => first_known("toml", "py"),
+        "tf" | "tfvars" | "hcl" | "ex" | "exs" | "graphql" | "gql" | "jl" | "nix" | "pl" | "r" | "rb" => first_known("generic", "py"),
+        "cs" | "css" | "dart" | "go" | "java" | "less" | "php" | "prisma" | "proto" | "sass" | "scala" | "scss" | "zig" => first_known("generic", "c"),
+        "astro" | "svelte" | "vue" | "html" | "xml" => "tsx",
+        _ => "",
+    }
+}
+
+/// `name` when this version of `syntax` has it, else what it does have.
+priv fn first_known(name: str, other: str) -> str {
+    if syntax.lang_from_name(name) == .Plain { other.clone() } else { name.clone() }
+}
+
+/// One side's colours so far. The spans of line `i` are those from `ends[i - 1]` to `ends[i]`.
+priv struct Side {
+    priv lexer: syntax.Lexer,
+    priv spans: Vec<syntax.Span> = [],
+    priv ends: Vec<u64> = [],
+}
+
+pub struct Paint {
+    pub language: str,
+    priv old: Side,
+    priv new: Side,
+}
+
+pub fn Paint.new(path: str) -> Paint {
+    let lang = language(path)
+    Paint { old: Side { lexer: syntax.start(lang) }, new: Side { lexer: syntax.start(lang) }, language: lang }
+}
+
+priv fn Side.read(mut s: Side, p: Patch, lines: Vec<Range>, starts: Vec<u64>, language: str, to: u64) {
+    let at = s.ends.len()
+    let line_spans: Vec<syntax.Span> = []
+    while at < std.num.min(to, lines.len()) {
+        // What lies between two hunks is not in the diff, so nothing carries over it.
+        if starts.contains(at) { s.lexer = syntax.start(language) }
+        // A line this long is data, not code.
+        let line = p.text[lines[at].start..lines[at].end]
+        if line.len() <= MAX_CODE_LINE {
+            syntax.lex_line(mut s.lexer, line, mut line_spans)
+            s.spans.append_copy(line_spans)
+        }
+        s.ends.push(s.spans.len())
+        at += 1
+    }
+}
+
+const MAX_CODE_LINE: u64 = 4000
+
+/// Colours what `rows` of a layout show; call it with the rows about to be drawn.
+pub fn Paint.cover(mut c: Paint, p: Patch, l: Layout, from: u64, to: u64) {
+    let old: u64 = 0
+    let new: u64 = 0
+    for i in from..std.num.min(to, l.rows.len()) {
+        if l.rows[i].old >= 0 { old = std.num.max(old, l.rows[i].old.to_u64() + 1) }
+        if l.rows[i].new >= 0 { new = std.num.max(new, l.rows[i].new.to_u64() + 1) }
+    }
+    c.cover_lines(p, old, new)
+}
+
+/// Colours the first `old` and `new` lines of each side. A loop with time to spare may call this ahead
+/// of the view, a few thousand lines at a time.
+pub fn Paint.cover_lines(mut c: Paint, p: Patch, old: u64, new: u64) {
+    if c.language.len() == 0 { return }
+    if old > c.old.ends.len() {
+        let starts: Vec<u64> = []
+        for h in p.hunks { starts.push(h.old_at) }
+        c.old.read(p, p.old, starts, c.language, old)
+    }
+    if new > c.new.ends.len() {
+        let starts: Vec<u64> = []
+        for h in p.hunks { starts.push(h.new_at) }
+        c.new.read(p, p.new, starts, c.language, new)
+    }
+}
+
+priv fn Side.line(s: Side, i: u64) -> [syntax.Span] {
+    if i >= s.ends.len() { return s.spans[0..0] }
+    s.spans[(if i == 0 { 0 } else { s.ends[i - 1] })..s.ends[i]]
+}
+
+/// The coloured spans of a line, in bytes of it; none for plain text or a line not covered yet.
+pub fn Paint.old_line(c: Paint, i: u64) -> [syntax.Span] { c.old.line(i) }
+
+pub fn Paint.new_line(c: Paint, i: u64) -> [syntax.Span] { c.new.line(i) }

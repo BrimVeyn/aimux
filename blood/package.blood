@@ -9,6 +9,8 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "toml", source: .Blood }
         Dep { name: "time", source: .Blood, caps: [.Fs] }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "md", source: .Blood }
     ]
     ffi: Ffi { symbols: ["chmod"] }
 }
