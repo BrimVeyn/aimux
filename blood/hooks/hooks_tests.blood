@@ -51,6 +51,8 @@ test "a title from the prompt itself" {
     assert plain_title("fix the cache invalidation and then add a regression test") == .Some("Fix the cache invalidation")
     assert plain_title("```\ncode\n```\n- rewrite the worker pool scheduler\nmore detail") == .Some("Rewrite the worker pool scheduler")
     assert plain_title("   ") is .None
+    assert plain_title("équipe rouge à refaire") is .Some(_)
+    assert plain_title("- équipe rouge à refaire") is .Some(_)
     assert plain_title("please") is .None
 }
 
@@ -113,4 +115,16 @@ test "installing the hooks keeps the rest of the settings, and happens once" {
     assert with_hooks("not json", "x") is .None
     assert with_hooks("[]", "x") is .None
     assert with_hooks("", "x") is .Some(_)
+}
+
+test "a length that stops inside a character is refused, not a crash" {
+    let r = read_request("POST /x HTTP/1.1\r\nContent-Length: 1\r\n\r\né")
+    let .Whole { path, body } = r else { assert false }
+    assert path == "" && body == ""
+}
+
+test "an escape sequence without an end does not grow for ever" {
+    let t = Typed.new()
+    let _ = t.feed("\u{1b}]${"x".repeat(5000)}")
+    assert t.escape.len() == 0 && t.lost
 }

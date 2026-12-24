@@ -18,7 +18,8 @@ contract between the people and agents doing it. It goes away with the last Type
   `aimux.config.ts` that is still there is reported once by `aimux doctor`, not read.
 - **Plugins**: none. The built-in ones (claude hooks, auto-rename, …) and the git log are ordinary
   modules. What 1.x left in `aimux-plugins.json` and `[[plugins]]` is no mistake and is left alone.
-- **Dropped**: plugins, hot re-exec, `scripts/`, npm packaging. Everything else a user can see is ported.
+- **Dropped**: plugins, the input debug log (`AIMUX_DEBUG_INPUT`), hot re-exec, `scripts/`, npm packaging.
+  Everything else a user can see is ported.
 - **Look**: `STYLE.md` governs. Same layout, colours, wording and keys as the TypeScript UI.
 - Highlighting uses Blood's `syntax`, themes are data converted from the shipped ones.
 

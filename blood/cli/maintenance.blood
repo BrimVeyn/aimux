@@ -74,6 +74,13 @@ pub fn doctor() -> u8 needs { System } {
     if failed == 0 { OK } else { 1 }
 }
 
+/// Taking over the socket of a process that runs on would put its tabs out of reach for good.
+priv fn still_answers(socket: str) -> bool needs { System } {
+    if !aimux.ipc.answers(socket) { return false }
+    std.sys.Stdio.eprintln("Something still answers on $socket and could not be stopped.")
+    true
+}
+
 pub fn restart_daemon() -> u8 needs { System } {
     let _ = aimux.usage.record_once(aimux.usage.DAEMON_RESTARTS, 1, aimux.usage.now_ms())
     let socket = aimux.ipc.daemon_socket()
@@ -82,7 +89,7 @@ pub fn restart_daemon() -> u8 needs { System } {
         let _ = aimux.ipc.stop_owner(socket)
         say("IPC daemon stopped.")
     } else { say("No running IPC daemon found.") }
-    std.sys.Fs.remove(socket) ?? ()
+    if still_answers(socket) { return 1 }
     say("Starting IPC daemon...")
     if aimux.ipc.start_and_wait("daemon", socket) {
         say("IPC daemon started on $socket.")
@@ -104,7 +111,7 @@ pub fn restart_manager() -> u8 needs { System } {
         let _ = aimux.ipc.stop_owner(socket)
         say("Terminal-manager stopped.")
     } else { say("No running terminal-manager found.") }
-    std.sys.Fs.remove(socket) ?? ()
+    if still_answers(socket) { return 1 }
     say("Starting terminal-manager...")
     if aimux.ipc.start_and_wait("terminal-manager", socket) {
         say("Terminal-manager started on $socket.")

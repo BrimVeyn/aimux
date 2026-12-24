@@ -5,6 +5,8 @@ namespace aimux.server
 priv const DEFAULT_IDLE_EXIT_MS: u64 = 60000
 priv const DEFAULT_DEBOUNCE_MS: u64 = 8
 priv const READ_CHUNK: u64 = 65536
+/// A client this far behind is stuck: screens kept for it would fill the memory every tab lives in.
+priv const MAX_BACKLOG: u64 = 67108864
 
 priv struct Client {
     fd: i32,
@@ -177,7 +179,7 @@ priv fn Server.deliver(mut s: Server) {
 priv fn Server.update_watches(mut s: Server) needs { std.sys.Poll, std.sys.Net } {
     let i: u64 = 0
     while i < s.clients.len() {
-        if !send(mut s.clients[i]) {
+        if !send(mut s.clients[i]) || s.clients[i].outbox.len() > MAX_BACKLOG {
             s.drop_client(i)
             continue
         }

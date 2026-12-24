@@ -91,6 +91,8 @@ pub fn read_counts() -> Vec<(str, f64)> needs { std.sys.Env, std.sys.Fs } {
 
 /// Adds one to a colour's tally. A decorative count: failing to write it is not a failure.
 pub fn record(color: str) needs { std.sys.Env, std.sys.Fs } {
+    // The tally of years is not started over because it cannot be read today.
+    if aimux.files.exists(counts_path()) && aimux.json.read_file(counts_path()).is_err() { return }
     let counts = read_counts()
     let found = false
     for c in mut counts {

@@ -64,6 +64,8 @@ pub fn read_prompt(path: str) -> str needs { std.sys.Fs } fails { Fail } {
     }
 }
 
+priv const PASTE_END: str = "\x1b[201~"
+
 /// What to write to a tab.
 pub struct Payload {
     pub data: str,
@@ -73,7 +75,10 @@ pub struct Payload {
 /// A text as it is typed, or pasted when it has several lines or is long.
 pub fn typed(text: str) -> Payload {
     if !text.contains("\n") && text.len() <= PASTE_MIN_BYTES { return Payload { data: text.clone() } }
-    Payload { data: "\x1b[200~$text\x1b[201~", pasted: true }
+    // The mark that ends a paste must not come from the text: what follows it would be typed keys.
+    let clean: str = text.clone()
+    while clean.contains(PASTE_END) { clean = clean.replace(PASTE_END, "") }
+    Payload { data: "\x1b[200~$clean$PASTE_END", pasted: true }
 }
 
 /// Key notation as the bytes of its keys.

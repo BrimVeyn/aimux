@@ -158,6 +158,16 @@ pub fn is_inside_root(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     target.starts_with("${plain_tmp(absolute(root()))}/") || target.starts_with("$LEGACY_ROOT/")
 }
 
+/// Whether `path` can be one worktree of ours: neither the root nor what holds a repository's
+/// worktrees, both of which are full of others.
+pub fn is_slot(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !is_inside_root(path) || absolute(path) == absolute(root()) { return false }
+    for entry in std.sys.Fs.list(path) ?? [] {
+        if aimux.files.exists("${absolute(path)}/${entry.name}/.git") { return false }
+    }
+    true
+}
+
 /// The colour a workspace of ours is named after.
 pub fn color_of(path: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if !is_inside_root(path) { return .None }

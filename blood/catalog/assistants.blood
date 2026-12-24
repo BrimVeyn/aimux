@@ -58,7 +58,10 @@ pub fn all(custom: Vec<(str, str)>) -> Vec<Assistant> needs { std.sys.Env } {
     for c in custom {
         if find(out, c.0) is .Some(_) { continue }
         let label: str = c.0.clone()
-        if label.len() > 0 { label = "${std.text.ascii_upper_str(label[0..1].clone())}${label[1..label.len()]}" }
+        if label.len() > 0 {
+            let head = std.text.decode_char(label, 0).len
+            label = "${std.text.ascii_upper_str(label[0..head].clone())}${label[head..label.len()]}"
+        }
         out.push(Assistant { id: c.0.clone(), label, command: c.1.clone(), description: "Custom (${c.1})" })
     }
     out

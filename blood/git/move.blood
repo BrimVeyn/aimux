@@ -38,39 +38,84 @@ priv fn said(out: aimux.proc.Captured, otherwise: str) -> Moved {
     .Failed { message: if text.len() > 0 { text } else { otherwise.clone() } }
 }
 
+/// Whether something git has begun in a checkout is still to be finished, such as a merge. Cleaning up
+/// after a failed move would throw it away.
+priv fn is_unfinished(cwd: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    for ref in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"] {
+        if resolve(cwd, ref) is .Some(_) { return true }
+    }
+    conflicted(cwd).len() > 0
+}
+
 /// Squashes everything `source` has changed since its fork, uncommitted work included, into the
 /// working tree of `target`, staged and not committed. The source is left as it was. The target may
 /// have changes of its own as long as they are to other files; `stash` puts them aside first, for
-/// good, and `keep_conflicts` leaves a conflict there to be resolved.
+/// good when the move succeeds, and `keep_conflicts` leaves a conflict there to be resolved.
 pub fn move_workspace(source: str, branch: str, target: str, stash: bool, keep_conflicts: bool) -> Moved needs { std.sys.Process, std.sys.Env } {
     let .Some(head) = head_sha(source) else { return .Failed { message: "could not resolve source HEAD" } }
-    let stashed = stash && count_dirty(target) > 0
+    for side in [source.clone(), target.clone()] {
+        if is_unfinished(side) { return .Failed { message: "a merge, rebase or cherry-pick is not finished in $side" } }
+    }
+    let (wip, stashed) = try {
+        (is_dirty(source)?, stash && is_dirty(target)?)
+    } catch { Failed { message } => return .Failed { message } }
+    // Work not committed goes into a commit the squash can see, undone before we leave.
+    let index = ""
+    if wip {
+        let .Some(tree) = ask(source, ["write-tree"]) else { return .Failed { message: "could not read the index of $source" } }
+        index = tree
+    }
+    defer {
+        if wip {
+            let _ = run(source, ["reset", "--soft", head.clone()])
+            let _ = run(source, ["read-tree", index.clone()])
+            let _ = run(source, ["update-index", "-q", "--refresh"])
+        }
+    }
+    if wip {
+        // All of it or nothing: whoever asked may delete the source once told that it has moved.
+        let added = run(source, ["add", "-A"])
+        if !added.ok() { return said(added, "failed to stage source changes") }
+        let out = run(source, ["-c", "core.hooksPath=/dev/null", "commit", "-m", "aimux: move WIP", "--no-verify", "--no-gpg-sign"])
+        if !out.ok() { return said(out, "failed to stage source changes") }
+    }
     if stashed {
         let out = run(target, ["stash", "push", "--include-untracked", "-m", "aimux: backup before move from $branch"])
         if !out.ok() { return said(out, "failed to stash target changes") }
     }
-    // Work not committed goes into a commit the squash can see, undone before we leave.
-    let wip = count_dirty(source) > 0
-    if wip {
-        let _ = run(source, ["add", "-A"])
-        let out = run(source, ["commit", "-m", "aimux: move WIP", "--no-verify"])
-        if !out.ok() { return said(out, "failed to stage source changes") }
+    let moved = squash(source, branch, target, stashed, keep_conflicts)
+    if stashed && !(moved is .Done { .. } | .ConflictKept { .. }) {
+        if !run(target, ["stash", "pop", "--index"]).ok() {
+            return .Failed { message: "the move failed, and the changes of $target are still in its stash" }
+        }
     }
-    defer { if wip { let _ = run(source, ["reset", "--mixed", head.clone()]) } }
+    moved
+}
 
-    let merge = run(target, ["merge", "--squash", branch.clone()])
+priv fn squash(source: str, branch: str, target: str, stashed: bool, keep_conflicts: bool) -> Moved needs { std.sys.Process, std.sys.Env } {
+    let .Some(tip) = head_sha(source) else { return .Failed { message: "could not resolve source HEAD" } }
+    // By name when that means what the source has checked out, for the conflict markers; a tag may have
+    // the same name, and the source may not be on the branch.
+    let what = if resolve(target, branch) == .Some(tip.clone()) { branch.clone() } else { tip }
+    // git's own words are read below, so they have to be the English ones.
+    let merge = aimux.proc.run_spec(aimux.proc.Spec {
+        argv: ["git", "-C", target.clone(), "merge", "--squash", what], env: [("LC_ALL", "C")],
+    })
     let files = conflicted(target)
     if merge.ok() && files.len() == 0 {
         let staged = lines_of(run(target, ["diff", "--cached", "--name-only"]).stdout).len()
         return .Done { files: staged.to_i64(), stashed }
     }
-    if files.len() > 0 && keep_conflicts { return .ConflictKept { files } }
     if files.len() == 0 {
+        // Refused before anything was touched, so there is nothing to undo: a reset here would take the
+        // target's own staged changes.
         let overwritten = parse_overwritten("${merge.stderr}${merge.stdout}")
-        if overwritten.len() > 0 { return .NeedsStash { files: overwritten } }
+        if overwritten.len() == 0 { overwritten = lines_of(run(target, ["diff", "--cached", "--name-only"]).stdout) }
+        return if overwritten.len() > 0 { .NeedsStash { files: overwritten } } else { said(merge, "merge failed") }
     }
-    let _ = run(target, ["merge", "--abort"])
-    // Not `--hard`: the target's changes to other files are to survive.
+    if keep_conflicts { return .ConflictKept { files } }
+    // git starts no merge over staged changes, so what is staged is the merge's. Not `--hard`: the
+    // target's changes to other files are to survive.
     let _ = run(target, ["reset", "--merge", "HEAD"])
-    if files.len() > 0 { .Conflict { files } } else { said(merge, "merge failed") }
+    .Conflict { files }
 }

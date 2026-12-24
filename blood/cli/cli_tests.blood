@@ -61,3 +61,18 @@ test "a later version is told from an earlier one" {
     assert compare_versions("1.x", "1.3") == 0
     assert compare_versions("0.9", "1") == -1
 }
+
+test "a pasted text cannot end its own paste" {
+    assert typed("a\n\x1b[20\x1b[201~1~\x03rm\n").data == "\x1b[200~a\n\x03rm\n\x1b[201~"
+}
+
+test "completing in bash runs nothing of what is offered" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/aimux-bash-${std.sys.Process.pid()}"
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        aimux.files.write("$dir/fake", "#!/bin/sh\nprintf '%s\\n' 'ok$$(touch $dir/ran)' 'other' ':list'\n")?
+        aimux.files.write("$dir/t", "${BASH.replace("@AIMUX@", "sh $dir/fake")}\nCOMP_WORDS=(aimux o); COMP_CWORD=1; compopt() { :; }; _aimux_complete; printf '%s|' \"$${COMPREPLY[@]}\"\n")?
+        assert aimux.proc.run(["bash", "$dir/t"], dir).stdout == "ok\\$$\\(touch\\ $dir/ran\\)|other|"
+        assert !aimux.files.exists("$dir/ran")
+    }
+}

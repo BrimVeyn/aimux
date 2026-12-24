@@ -7,6 +7,10 @@ pub struct Failed {
     pub message: str,
 }
 
+/// Before the command: its paths are names, not patterns. `[id].ts` as a pattern matches `i.ts`, and not
+/// itself. Not for a commit, whose hooks would inherit it.
+const LITERAL: str = "--literal-pathspecs"
+
 /// `git -C cwd args…`, to its end.
 pub fn run(cwd: str, args: Vec<str>) -> aimux.proc.Captured needs { std.sys.Process, std.sys.Env } {
     let argv: Vec<str> = ["git", "-C", cwd.clone()]
