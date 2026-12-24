@@ -1,0 +1,15 @@
+/// Asking git: how it is run and what its failures look like.
+namespace aimux.git
+
+/// Something git, or the rules around it, refused; `message` is for the user.
+@derive(Eq, Show)
+pub struct Failed {
+    pub message: str,
+}
+
+/// `git -C cwd args…`, to its end.
+pub fn run(cwd: str, args: Vec<str>) -> aimux.proc.Captured needs { std.sys.Process, std.sys.Env } {
+    let argv: Vec<str> = ["git", "-C", cwd.clone()]
+    for a in args { argv.push(a.clone()) }
+    aimux.proc.run(argv, "")
+}

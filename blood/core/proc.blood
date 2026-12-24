@@ -1,0 +1,155 @@
+/// Running other programs: at once, or in the background of an event loop.
+namespace aimux.proc
+
+/// What a program said and how it ended. `code` is 127 when it could not be started.
+@derive(Eq, Show)
+pub struct Captured {
+    pub code: i64 = 0,
+    pub stdout: str = "",
+    pub stderr: str = "",
+    /// Its time ran out and it was killed.
+    pub timed_out: bool = false,
+}
+
+pub fn Captured.ok(c: Captured) -> bool { c.code == 0 && !c.timed_out }
+
+/// The error to show: what it wrote to stderr, else how it ended.
+pub fn Captured.reason(c: Captured) -> str {
+    let said = c.stderr.trim()
+    if said.len() > 0 { said } else { "exit code ${c.code}" }
+}
+
+/// One program to run. `env` is on top of ours; an empty `cwd` is where we are.
+@derive(Eq, Show)
+pub struct Spec {
+    pub argv: Vec<str>,
+    pub cwd: str = "",
+    pub env: Vec<(str, str)> = [],
+    pub stdin: str = "",
+    pub timeout_ms: u64 = 0,
+}
+
+pub fn exit_code(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 128 + number.to_i64(),
+        .Unknown => 1,
+    }
+}
+
+/// Our environment with `extra` replacing or added to it.
+pub fn environment(extra: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key.view_of())
+        let replaced = false
+        for x in extra { if x.0 == key { replaced = true } }
+        if !replaced { out.push("$key=${std.text.from_utf8_lossy(e.value.view_of())}") }
+    }
+    for x in extra { out.push("${x.0}=${x.1}") }
+    out
+}
+
+priv fn command_of(s: Spec) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(s.argv.get_cloned(0) ?? "")
+    for i in 1..s.argv.len() { cmd.args.push(s.argv[i].clone()) }
+    cmd.cwd = s.cwd.clone()
+    cmd.timeout_ns = s.timeout_ms * 1000000
+    if s.env.len() > 0 { cmd.env = .Some(environment(s.env)) }
+    cmd
+}
+
+/// Runs `argv` in `cwd` to its end.
+pub fn run(argv: Vec<str>, cwd: str) -> Captured needs { std.sys.Process, std.sys.Env } {
+    run_spec(Spec { argv: argv.clone(), cwd: cwd.clone() })
+}
+
+pub fn run_spec(s: Spec) -> Captured needs { std.sys.Process, std.sys.Env } {
+    let job = Job.start(s)
+    Job.finish(move job)
+}
+
+/// A program running in the background. An event loop holds jobs, calls `poll` on each at every
+/// turn, keeps its own waits short (about 15 ms) while it has any, and takes the answer of those
+/// that are done with `finish`. Nothing here blocks before `finish`, and `finish` only when the
+/// job is not done.
+pub struct Job {
+    /// The one child, none when it never started.
+    child: Vec<std.sys.IoChild>,
+    ended: bool,
+    timed_out: bool,
+    /// Why it never started.
+    problem: str,
+}
+
+pub fn Job.start(s: Spec) -> Job needs { std.sys.Process, std.sys.Env } {
+    let piped = s.stdin.len() > 0
+    let options = std.sys.SpawnOptions {
+        stdin: if piped { .Pipe } else { .Null }, stdout: .Capture, stderr: .Capture,
+        own_group: false, reset_sigpipe: true,
+    }
+    try {
+        let child = std.sys.spawn_io(command_of(s), options)?
+        if piped {
+            // A program that does not read its input to the end still gets to answer.
+            child.write_all(std.bytes.of_str(s.stdin).view_of()) ?? ()
+            child.close_stdin()
+        }
+        let held: Vec<std.sys.IoChild> = Vec.new_linear()
+        held.push_linear(move child)
+        Job { child: move held, ended: false, timed_out: false, problem: "" }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let problem = "${s.argv.get_cloned(0) ?? ""}: ${aimux.files.why(kind)}"
+            Job { child: Vec.new_linear(), ended: true, timed_out: false, problem }
+        }
+    }
+}
+
+pub fn Job.done(j: Job) -> bool { j.ended }
+
+/// Takes what the program has said so far, without waiting; `true` once it has ended.
+pub fn Job.poll(mut j: Job) -> bool { j.wait_ms(0) }
+
+/// The same, waiting up to `ms` for the end.
+pub fn Job.wait_ms(mut j: Job, ms: u64) -> bool {
+    if j.ended { return true }
+    try {
+        if j.child[0].wait_within(ms * 1000000)? is .Some(_) { j.ended = true }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            j.ended = true
+            j.timed_out = kind is .TimedOut
+        }
+    }
+    j.ended
+}
+
+/// Its answer, waiting for the end if it has not come.
+pub fn Job.finish(move j: Job) -> Captured needs { std.sys.Process } {
+    while !j.ended { j.wait_ms(1000) }
+    let Job { child, timed_out, problem, .. } = move j
+    let ended = Captured { code: 127, stderr: problem }
+    let one = child.try_remove(0)
+    if move one is .Some(c) {
+        if timed_out {
+            std.sys.IoChild.abort(move c)
+            ended = Captured { code: 124, stderr: "timed out", timed_out: true }
+        } else {
+            ended = try {
+                let out = std.sys.IoChild.close(move c)?
+                Captured { code: exit_code(out.status), stdout: out.stdout, stderr: out.stderr }
+            } catch {
+                std.sys.IoError { kind, .. } => Captured { code: 127, stderr: aimux.files.why(kind) }
+            }
+        }
+    }
+    Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) }
+    ended
+}
+
+/// Ends the program and forgets it.
+pub fn Job.cancel(move j: Job) needs { std.sys.Process } {
+    let Job { child, .. } = move j
+    Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) }
+}
