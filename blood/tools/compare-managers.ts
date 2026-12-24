@@ -99,6 +99,8 @@ async function scenario(command: string[]): Promise<Record<string, unknown>> {
     let renders = 0
     client.on('render', (_p, tab, viewport, m) => {
       renders += 1
+      // Only the Blood manager says where the program works.
+      delete (viewport as { cwd?: string }).cwd
       screens.set(tab, viewport)
       modes.set(tab, m)
     })
