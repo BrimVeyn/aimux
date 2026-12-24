@@ -29,10 +29,9 @@ pub fn Link.new() -> Link {
 
 /// Connects, starting a manager when none answers. This one does wait: without a manager the daemon
 /// has nothing to do. `None` when all is well.
-pub fn Link.open(mut l: Link) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn Link.open(mut l: Link) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let path = aimux.ipc.manager_socket()
     if aimux.ipc.socket_issue(path) is .Some(_) || !aimux.ipc.answers(path) {
-        std.sys.Fs.remove(path) ?? ()
         if !aimux.ipc.start_and_wait("terminal-manager", path) { return .Some("Failed to start terminal manager") }
     }
     try {

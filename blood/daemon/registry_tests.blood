@@ -1,0 +1,60 @@
+namespace aimux.daemon
+
+const SCREEN: str = "{\"lines\":[{\"spans\":[{\"text\":\"  first\"}]},{\"spans\":[{\"text\":\" last  \"}]},{\"spans\":[]}],\"viewportY\":0,\"baseY\":0}"
+
+priv fn tab(id: str, project: str) -> Entry { Entry { id: id.clone(), project: project.clone(), assistant: "claude", command: "claude" } }
+
+test "an attach does not replace a screen that came meanwhile, but does replace the rest" {
+    let r = Registry { tabs: [] }
+    let live = tab("t", "p")
+    live.title = .Some("Old")
+    r.remember(move live)
+    r.tabs[0].show(SCREEN)
+    let late = tab("t", "p")
+    late.viewport = .Some("{}")
+    late.title = .Some("New")
+    late.workspace_id = .Some("w")
+    r.remember(move late)
+    assert r.tabs.len() == 1
+    assert r.tabs[0].viewport == .Some(SCREEN)
+    assert r.tabs[0].title == .Some("New") && r.tabs[0].workspace_id == .Some("w")
+    r.tabs[0].refresh()
+    assert r.tabs[0].look is .Some(look) && look.last_line == .Some("last")
+}
+
+test "a screen that comes with an attach is used when there is no other" {
+    let r = Registry { tabs: [] }
+    r.remember(tab("t", "p"))
+    let saved = tab("t", "p")
+    saved.viewport = .Some(SCREEN)
+    r.remember(move saved)
+    r.tabs[0].refresh()
+    assert r.tabs[0].look is .Some(look) && look.lines.len() == 2
+}
+
+test "a name somebody gave survives an attach with an older one" {
+    let r = Registry { tabs: [] }
+    let named = tab("t", "p")
+    named.title = .Some("Mine")
+    named.auto_rename = .Some("attempted")
+    r.remember(move named)
+    let stale = tab("t", "p")
+    stale.title = .Some("Claude")
+    stale.auto_rename = .Some("eligible")
+    r.remember(move stale)
+    assert r.tabs[0].title == .Some("Mine") && r.tabs[0].is_attempted()
+}
+
+test "worker names and workspaces are looked up within their project" {
+    let r = Registry { tabs: [] }
+    for x in [("a", "p"), ("b", "q"), ("c", "p")] {
+        let t = tab(x.0, x.1)
+        t.worker_name = .Some("bee")
+        t.workspace_id = .Some("w")
+        r.remember(move t)
+    }
+    assert r.worker("q", "bee") == .Some("b")
+    assert r.worker("q", "wasp") is .None
+    assert r.in_workspace("p", "w") == ["a", "c"]
+    assert r.projects() == ["p", "q"]
+}

@@ -61,8 +61,20 @@ pub fn detach(command: str) -> u8 needs { std.sys.Process } {
     }
 }
 
-/// Starts `command` and waits until something answers on `socket`.
-pub fn start_and_wait(command: str, socket: str) -> bool needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+/// Makes sure something answers on `socket`, by starting `command` if need be. Of several processes
+/// that find nobody there, one does the starting while the others wait for it.
+pub fn start_and_wait(command: str, socket: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    std.sys.Fs.make_dir_all(std.path.parent(socket) ?? ".") ?? ()
+    try {
+        std.sys.Fs.with_lock("$socket.lock", .Exclusive) { => start_unless_there(command, socket) }?
+    } catch {
+        std.sys.IoError { .. } => start_unless_there(command, socket),
+    }
+}
+
+priv fn start_unless_there(command: str, socket: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    if answers(socket) { return true }
+    std.sys.Fs.remove(socket) ?? ()
     if !start_detached(command) { return false }
     let deadline = std.sys.Clock.now() + BOOT_NS
     loop {
@@ -82,7 +94,7 @@ pub fn answers(path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
     }
 }
 
-priv fn start_daemon() -> Client needs { std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+priv fn start_daemon() -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
     if !start_and_wait("daemon", daemon_socket()) { fail .Unreachable { message: "failed to start aimux daemon" } }
     Client.connect(daemon_socket())?
 }

@@ -538,7 +538,7 @@ priv fn sized(move o: aimux.ipc.Obj, cols: u64, rows: u64) -> str {
     o.finish()
 }
 
-priv fn Server.attach(mut s: Server, i: u64, id: str, project: str, cols: u64, rows: u64, snapshot: Option<str>, thin: bool) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Denied } {
+priv fn Server.attach(mut s: Server, i: u64, id: str, project: str, cols: u64, rows: u64, snapshot: Option<str>, thin: bool) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } fails { Denied } {
     s.clients[i].project = .Some(project.clone())
     s.clients[i].thin = thin
     let size = (cols, rows)
@@ -575,7 +575,7 @@ priv fn Server.list_tabs(mut s: Server, project: str) -> aimux.ipc.Answer {
     .Tabs { tabs, active: s.active.get_cloned(project) ?? .None }
 }
 
-priv fn Server.create_tab(mut s: Server, i: u64, id: str, project: str, new: aimux.ipc.NewTab) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Denied } {
+priv fn Server.create_tab(mut s: Server, i: u64, id: str, project: str, new: aimux.ipc.NewTab) needs { aimux.paths.Posix, std.sys.Clock } fails { Denied } {
     if new.worker_name is .Some(name) {
         if !s.link.has("workerMetadata") {
             deny("the running terminal manager does not support worker metadata; restart aimux before creating named workers")?
@@ -668,7 +668,7 @@ priv fn Server.rename(mut s: Server, tab: str, title: str) needs { std.sys.Clock
     })
 }
 
-priv fn Server.change_projects(mut s: Server, request: aimux.ipc.Request) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Denied } {
+priv fn Server.change_projects(mut s: Server, request: aimux.ipc.Request) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Denied } {
     let relayed = s.has_ui()
     match request {
         .CreateProject { name, path, switch_to } => {
