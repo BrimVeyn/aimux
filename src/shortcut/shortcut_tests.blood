@@ -34,9 +34,9 @@ test "modifiers and fixed keys are those of Carbon" {
 }
 
 test "the key is the one with the letter on it, wherever the layout has it" {
-    assert find_key("a", { code, way => match code { 0 => "q", 12 => "a", _ => "" } }) == .Some(12)
+    assert find_key("a", { code, _way => match code { 0 => "q", 12 => "a", _ => "" } }) == .Some(12)
     assert find_key("1", { code, way => if code == 18 { if way == 1 { "1" } else { "&" } } else { "" } }) == .Some(18)
     // Russian: no Latin letter but on the layout beside it.
     assert find_key("s", { code, way => if code == 1 { if way == 2 { "s" } else { "ы" } } else { "" } }) == .Some(1)
-    assert find_key("ß", { code, way => "" }) is .None
+    assert find_key("ß", { _code, _way => "" }) is .None
 }

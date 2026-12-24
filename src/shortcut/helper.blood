@@ -25,26 +25,44 @@ priv struct Word { v: u64 }
 priv struct Half { v: u32 }
 
 pub shareable extern service Mac {
+    @target(os: "macos")
     fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
+    @target(os: "macos")
     fn dlsym(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    @target(os: "macos")
     fn peek(mut to: Word, from: u64, n: u64) -> u64 = "memcpy";
     @target(os: "macos")
     @c_symbol("aimux_shortcut_pressed")
     fn on_press() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @target(os: "macos")
     @indirect fn get(fp: u64) -> u64;
+    @target(os: "macos")
     @indirect fn get_byte(fp: u64) -> u8;
+    @target(os: "macos")
     @indirect fn give(fp: u64, a: u64);
+    @target(os: "macos")
     @indirect fn of(fp: u64, a: u64) -> u64;
+    @target(os: "macos")
     @indirect fn of_two(fp: u64, a: u64, b: u64) -> u64;
+    @target(os: "macos")
     @indirect fn string(fp: u64, allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64;
+    @target(os: "macos")
     @indirect fn is_true(fp: u64, a: u64) -> u8;
+    @target(os: "macos")
     @indirect fn number(fp: u64, a: u64, kind: i64, mut out: Half) -> u8;
+    @target(os: "macos")
     @indirect fn list(fp: u64, mut out: Word) -> i32;
+    @target(os: "macos")
     @indirect fn install(fp: u64, target: u64, handler: std.ffi.CFn<fn(u64, u64, u64) -> i32>, n: u64, kinds: EventType, data: u64, out: u64) -> i32;
+    @target(os: "macos")
     @indirect fn register(fp: u64, code: u32, modifiers: u32, id: u64, target: u64, options: u32, mut out: Word) -> i32;
+    @target(os: "macos")
     @indirect fn unregister(fp: u64, key: u64) -> i32;
+    @target(os: "macos")
     @indirect fn receive(fp: u64, n: u64, kinds: u64, seconds: f64, pull: u8, mut out: Word) -> i32;
+    @target(os: "macos")
     @indirect fn send(fp: u64, event: u64, target: u64) -> i32;
+    @target(os: "macos")
     @indirect fn translate(
         fp: u64, layout: u64, code: u16, action: u16, modifiers: u32, keyboard: u32, options: u32, mut dead: Half, most: u64, mut n: Word, mut out: Word,
     ) -> i32;
@@ -156,6 +174,7 @@ priv fn cf_string(carbon: u64, text: str) -> u64 needs { Mac } {
 }
 
 /// What the keys of the user's keyboard print.
+@derive(Copy)
 priv struct Board {
     current: u64,
     latin: u64,
