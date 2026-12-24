@@ -1,0 +1,107 @@
+/// The pictures of an assistant's tools: found, kept and told apart.
+namespace aimux.captures
+
+test "a tag says which picture and which line, and nothing else passes for one" {
+    for id in [0u64, 1, 0xffffffffff, 0x3f2a9c1e07] {
+        for row in 0..ROWS {
+            let t = tag(id, row)
+            assert std.text.str_width(t) == TAG_LENGTH
+            assert read_tag("     $t   ") == .Some((id, row, 5))
+        }
+    }
+    let t = tag(77, 3)
+    // Cut by a narrow pane, or with a dot changed.
+    assert read_tag(t[0..t.len() - 3]) is .None
+    assert read_tag(t.replace(std.text.from_scalar(BRAILLE + 77), std.text.from_scalar(BRAILLE + 78))) is .None
+    for other in ["", "⣶⣉", "⠋ Thinking…", "⣶⣉⣿⣿⣿⣿⣿⣿⣿"] { assert read_tag(other) is .None }
+    let message = rows_message([5, 6]).split("\n")
+    assert message.len() == 1 + 2 * ROWS && message[0] == "2 images" && read_tag(message[9]) == .Some((6, 0, 0))
+}
+
+/// One dot of red, as a PNG.
+priv const DOT: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+
+test "pictures are found in every shape of answer" {
+    let read = "{\"type\":\"image\",\"file\":{\"base64\":\"AA\",\"type\":\"image/png\"}}"
+    let api = "[{\"type\":\"text\",\"text\":\"x\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"BB\"}}]"
+    let mcp = "{\"content\":[{\"type\":\"image\",\"data\":\"CC\",\"mimeType\":\"image/jpeg\"},{\"type\":\"image\",\"data\":\"DD\"}]}"
+    assert pictures_in(std.json.Value.parse(read)?) == ["AA"]
+    assert pictures_in(std.json.Value.parse(api)?) == ["BB"]
+    assert pictures_in(std.json.Value.parse(mcp)?) == ["CC", "DD"]
+    for none in ["\"image\"", "{\"type\":\"text\",\"file\":{}}", "[]", "null", "{\"type\":\"image\",\"source\":{\"type\":\"url\"}}"] {
+        assert pictures_in(std.json.Value.parse(none)?).len() == 0
+    }
+}
+
+priv fn answer(call: str, data: str, kind: str) -> str {
+    "{\"type\":\"$kind\",\"timestamp\":\"2026-12-24T12:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"$call\",\"type\":\"tool_result\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"$data\"}}]}]},\"toolUseResult\":{\"type\":\"image\",\"file\":{\"base64\":\"$data\"}}}"
+}
+
+test "what the user attached is told apart" {
+    let line = "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-24T12:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"$DOT\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"$DOT\"}}]}}"
+    let found = spotted_in(std.bytes.of_str(line).view_of())
+    assert [s.id for s in found] == [picture_id("u1", 0), picture_id("u1", 1)] && found[0].attached
+    assert !spotted_in(std.bytes.of_str(answer("toolu_a", DOT, "user")).view_of())[0].attached
+}
+
+test "a conversation gives its pictures newest first, under the numbers the hook gives them" {
+    provide { std.sys.Host, aimux.paths.Posix } {
+        let dir = "/tmp/${aimux.ids.prefixed("aimux-test")}"
+        std.sys.Fs.create_dir(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let lines: Vec<str> = [
+            answer("toolu_a", DOT, "user"), "{\"type\":\"user\",\"message\":{\"content\":\"the word \\\"image\\\" and \\\"tool_result\\\"\"}}",
+            answer("toolu_b", DOT, "user"), answer("toolu_b", DOT, "api-request-blob"), "{\"type\":\"user\",\"tool_result\":\"image\"",
+        ]
+        std.sys.Fs.write_atomic("$dir/c.jsonl", std.bytes.of_str(std.text.join(lines, "\n")))?
+        let ids: Vec<u64> = []
+        assert look_back("$dir/c.jsonl", { s => { ids.push(s.id); true } })
+        assert ids == [picture_id("toolu_b", 0), picture_id("toolu_a", 0)]
+        let first: Vec<u64> = []
+        let _ = look_back("$dir/c.jsonl", { s => { first.push(s.id); false } })
+        assert first.len() == 1
+        assert !look_back("$dir/none.jsonl", { _ => true })
+
+        let kept = "$dir/kept"
+        let a = keep(kept, "tab/1", Spotted { id: ids[0], at: 5, data: DOT }).get()?
+        // Once for each number, and never anything but a picture.
+        let _ = keep(kept, "tab/1", Spotted { id: ids[0], at: 9, data: DOT })
+        assert keep(kept, "tab/1", Spotted { id: 3, at: 5, data: "AAAA" }) is .None
+        assert keep(kept, "tab/1", Spotted { id: 3, at: 5, data: std.enc.base64_str(std.bytes.of_str("#!/bin/sh and more"), .Standard) }) is .None
+        let _ = keep(kept, "other", Spotted { id: ids[1], at: 7, data: DOT })
+        let mine = list_agent(kept, "tab/1")
+        assert mine.len() == 1 && mine[0].tab == "tab_1" && has_id(mine[0].path, ids[0]) && has_id(a, ids[0])
+        assert list_agent(kept, "").len() == 2
+        assert std.sys.Fs.stat(a)?.mode & 511 == 384
+    }
+}
+
+priv fn screen(w: u32, h: u32, moved: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            // Lines of text on a page, one word of which moves.
+            let word = y >= 200 && y < 220 && x >= 300 + moved && x < 360 + moved
+            let ink = y / 20 % 2 == 1 && x / 9 % 3 != 0 && x > 40 && x < w / 2
+            let v: u8 = if word { 20 } else if ink { 90 } else { 240 }
+            for _ in 0..3 { pixels.push(v) }
+            pixels.push(255)
+        }
+    }
+    image.Image { w, h, pixels }
+}
+
+test "a thumbnail finds its original among screens nearly the same" {
+    let looks: Vec<(Look, u64)> = [(look_of(screen(1280, 800, m), 64, 40), m.to_u64()) for m in [0u32, 80, 400]]
+    let small = image.resize(screen(1280, 800, 80), 256, 160)?
+    assert best_of(look_of(small, 64, 40), looks) == .Some(1)
+    // Of a screen that is not there, none is shown.
+    let gone = image.resize(screen(1280, 800, 240), 256, 160)?
+    assert best_of(look_of(gone, 64, 40), looks) is .None
+    // Two that differ by nothing a thumbnail shows are left alone, unless they are the same file.
+    let twins: Vec<(Look, u64)> = [(look_of(screen(1280, 800, 80), 64, 40), 1), (look_of(screen(1280, 800, 81), 64, 40), 2)]
+    assert best_of(look_of(small, 64, 40), twins) is .None
+    twins[1].1 = 1
+    assert best_of(look_of(small, 64, 40), twins) is .Some(_)
+    assert alike(320, 200, 256, 160) && alike(1512, 982, 246, 160) && !alike(1280, 800, 160, 160) && !alike(390, 844, 256, 160)
+}

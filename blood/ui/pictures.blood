@@ -221,6 +221,14 @@ priv fn picture_at(u: Ui, x: i64, y: i64) -> Option<FoundPicture> {
 
 // Drawing ----------------------------------------------------------------------------------------
 
+/// The picture of a tab nearest the bottom of its pane.
+fn Ui.lowest_picture(u: Ui, tab: str) -> Option<FoundPicture> {
+    let best: Option<aimux.state.Rect> = .None
+    for l in u.pictures.lying { if l.tab == tab && (best is .None || best is .Some(b) && l.area.y + l.area.h >= b.y + b.h) { best = .Some(l.area) } }
+    let .Some(at) = best else { return .None }
+    picture_at(u, at.x, at.y + at.h - 1)
+}
+
 /// Draws the pictures of a tab over its cells, which are at `r`.
 fn Ui.draw_pictures(mut u: Ui, tab: str, screen: aimux.ipc.Screen, r: aimux.state.Rect) {
     if screen.pictures.len() == 0 && u.pictures.pins.len() == 0 || !u.draws_pictures() { return }
@@ -230,18 +238,16 @@ fn Ui.draw_pictures(mut u: Ui, tab: str, screen: aimux.ipc.Screen, r: aimux.stat
     }
     for p in u.pictures.pins.clone() {
         if p.tab != tab { continue }
-        for o in u.pictures.own.clone() {
-            if o.key != p.key { continue }
-            let s = aimux.pictures.Shown {
-                name: 0, row: p.line - screen.viewport_y, col: p.col, rows: p.rows, cols: p.cols, width: o.width, height: o.height,
-                part: .Cells { row: 0, col: 0, rows: p.rows, cols: p.cols },
-            }
-            u.draw_picture(tab, "${o.key}|${p.rows}x${p.cols}", s, r)
+        let .Some(o) = u.pictures.own.find_index({ o => o.key == p.key }) else { continue }
+        let s = aimux.pictures.Shown {
+            name: 0, row: p.line - screen.viewport_y, col: p.col, rows: p.rows, cols: p.cols, width: u.pictures.own[o].width, height: u.pictures.own[o].height,
+            part: .Cells { row: 0, col: 0, rows: p.rows, cols: p.cols },
         }
+        u.draw_picture(tab, "${p.key}|${p.rows}x${p.cols}", s, r)
     }
 }
 
-priv fn Ui.draw_picture(mut u: Ui, tab: str, key: str, s: aimux.pictures.Shown, r: aimux.state.Rect) {
+fn Ui.draw_picture(mut u: Ui, tab: str, key: str, s: aimux.pictures.Shown, r: aimux.state.Rect) {
     let whole = area(r.x + s.col, r.y + s.row, s.cols.to_i64(), s.rows.to_i64())
     let at = overlap(whole, overlap(r, area(0, 0, u.canvas.cols(), u.canvas.rows())))
     if at.w <= 0 || at.h <= 0 { return }
@@ -311,7 +317,7 @@ fn Canvas.veil(mut c: Canvas, r: aimux.state.Rect) -> Vec<Under> {
     out
 }
 
-priv fn Canvas.put_glyph(mut c: Canvas, x: u64, y: u64, glyph: u32) {
+fn Canvas.put_glyph(mut c: Canvas, x: u64, y: u64, glyph: u32) {
     let cell = terminal.cell(c.grid, x, y)
     let _ = terminal.put_lanes(mut c.grid, y, x, [terminal.pack_cell_a(glyph, terminal.unpack_attr(cell.a), 1)], [cell.b])
 }

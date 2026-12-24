@@ -12,7 +12,7 @@ pub fn main() -> u8 {
         if command == "daemon" {
             return provide { aimux.paths.Posix } { aimux.daemon.run(aimux.hooks.RenameConfig.load()) }
         }
-        if command == "aimux-agent-state" { return aimux.hooks.report_state() }
+        if command == "aimux-agent-state" { return provide { aimux.paths.Posix } { aimux.hooks.report_state() } }
         if command == "usage-rollup" { return aimux.usage.run_rollup() }
         if command == "usage-task" { return aimux.usage.serve_task(args.get_cloned(1) ?? "") }
         if aimux.cli.takes(command) { return aimux.cli.main(args) }

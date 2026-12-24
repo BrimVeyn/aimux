@@ -303,6 +303,7 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         .Gallery { own, seen } => u.hear_gallery(own, seen),
         .Ready { tab, pictures, text, problems } => u.hear_ready(tab, pictures, text, problems),
         .MovieStep { number, doing, done } => u.hear_movie_step(number, doing, done),
+        .Pictured { number, found } => u.hear_pictured(number, found),
         .Movie { number, read } => u.hear_movie(number, read),
         .Failed { message } => u.toast(.Error, message),
         .Found { found } => u.hear_links(found),

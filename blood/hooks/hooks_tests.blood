@@ -106,6 +106,20 @@ test "hook events" {
     assert e == .Ok(HookEvent { tab: "t", name: "UserPromptSubmit", from_subagent: true, prompt: .Some("hi") })
 }
 
+test "room is left for pictures only where they can show, and once" {
+    let classic: Vec<(str, bool)> = [("t", false)]
+    let full: Vec<(str, bool)> = [("t", true)]
+    let e = read_hook("{\"aimuxPaneId\":\"t\",\"hook_event_name\":\"PostToolUse\",\"aimuxPictures\":2,\"aimuxThumbnails\":true}").ok().get()?
+    assert e.pictures == 2 && has_room(e, classic)
+    assert !has_room(e, full) && !has_room(e, []) && !has_room(e, [("u", false)])
+    // Told to draw none itself.
+    e.thumbnails = false
+    assert has_room(e, full)
+    let sub = read_hook("{\"aimuxPaneId\":\"t\",\"hook_event_name\":\"PostToolUse\",\"aimuxPictures\":1,\"agent_id\":\"a\"}").ok().get()?
+    // The state of the tab still follows it, as before.
+    assert !has_room(sub, classic) && !sub.from_subagent
+}
+
 test "installing the hooks keeps the rest of the settings, and happens once" {
     let before = "{\"model\":\"opus\",\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"mine\"}]},{\"hooks\":[{\"type\":\"command\",\"command\":\"/x/aimux-agent-state.sh\"}]}],\"Other\":[1]}}"
     let after = with_hooks(before, "aimux aimux-agent-state").get()?

@@ -223,6 +223,7 @@ for (let seed = 1; seed <= seeds; seed++) {
   const mine = JSON.parse(run.stdout.toString())
   // Meant to differ: the section of plugins is gone, and what was a plugin there has rows here.
   const added = new Set([
+    'captures.conversation',
     'captures.folder',
     'captures.offer',
     'git.logCount',

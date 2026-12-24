@@ -45,7 +45,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
     }
     let .Some(hit) = spot else { return }
     if u.app.modal.is_open() && !(u.app.modal.kind is .FlashJump) {
-        if m.button == 0 { u.press_modal(hit.spot) }
+        if m.button == 0 { u.press_modal(m, hit.spot) }
         return
     }
     if m.button == 2 { u.press_right(m, hit.spot); return }
@@ -105,7 +105,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .PageFold { run } => u.open_page_fold(run),
         .Restart { tab, choice } => u.answer_restart(tab, choice),
         .Pane { tab } => u.press_pane(m, tab),
-        .SendCaptures | .RecordingNote => {}
+        .SendCaptures | .RecordingNote | .ViewPicture | .ViewMark { .. } => {}
         .Blocked | .SettingPage | .StatsBody | .LogList | .LogFiles | .Diff | .GitFiles | .AutoCommit | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } => {}
     }
 }
@@ -128,12 +128,14 @@ priv fn Ui.press_right(mut u: Ui, m: aimux.input.Mouse, spot: Spot) {
     u.open_menu(m.x, m.y, move items)
 }
 
-priv fn Ui.press_modal(mut u: Ui, spot: Spot) needs { Local } {
+priv fn Ui.press_modal(mut u: Ui, m: aimux.input.Mouse, spot: Spot) needs { Local } {
     let kind = u.app.modal.kind
     match spot {
         .AutoCommit => u.press_auto_commit(),
         .SendCaptures => u.send_captures(),
         .RecordingNote => u.app.modal.stage = "note",
+        .ViewPicture => u.press_picture(m.x, m.y),
+        .ViewMark { index } => { u.keep_note(); u.viewer.fresh = false; u.type_note(index) }
         .EditOption { index } => match kind {
             .NewTab => u.edit_command(index),
             .SnippetPicker => { u.app.select(index); u.run("edit-selected-snippet") }
@@ -177,6 +179,11 @@ priv fn Ui.press_pane(mut u: Ui, m: aimux.input.Mouse, tab: str) {
     let .Some(d) = u.pane_at(m.x, m.y) else { return }
     let .Some(i) = u.app.tab_index(tab) else { return }
     let .Some(screen) = u.app.tabs[i].screen.clone() else { return }
+    // A plain click on a picture opens it, whatever the program does with clicks.
+    if clicks == 1 && !m.ctrl && !m.shift && !m.alt && u.app.tabs[i].assistant != "terminal" && picture_at(u, m.x, m.y) is .Some(_) {
+        u.drag = .Picture { tab: tab.clone(), down: m, listening }
+        return
+    }
     let kept = u.links.first.take()
     let on_link = clicks == 1 && u.press_link(m, tab)
     if listening {
@@ -188,6 +195,10 @@ priv fn Ui.press_pane(mut u: Ui, m: aimux.input.Mouse, tab: str) {
         return
     }
     let unit: aimux.input.Unit = if clicks == 1 { .Char } else if clicks == 2 { .Word } else { .Line }
+    u.select_from(d, screen, tab, m, unit)
+}
+
+priv fn Ui.select_from(mut u: Ui, d: Drawn, screen: aimux.ipc.Screen, tab: str, m: aimux.input.Mouse, unit: aimux.input.Unit) {
     let rows = aimux.input.Rows.new()
     rows.see(screen)
     let at = cell_at(d, screen, m.x, m.y)
@@ -293,6 +304,16 @@ priv fn Ui.pull(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
             u.drag = .Project { id, drop }
         }
         .Select { .. } => u.extend_selection(),
+        .Picture { tab, down, listening } => {
+            if m.x == down.x && m.y == down.y { return }
+            // A drag after all: the program's, or a selection.
+            if listening { u.drag = .Program { tab }; u.to_program(down); u.pull(m); return }
+            let .Some(d) = u.pane_at(down.x, down.y) else { return }
+            let .Some(i) = u.app.tab_index(tab) else { return }
+            let .Some(screen) = u.app.tabs[i].screen.clone() else { return }
+            u.select_from(d, screen, tab, down, .Char)
+            u.extend_selection()
+        }
         .Link { tab, down } => {
             if m.x == down.x && m.y == down.y { return }
             // A drag after all, which is the program's.
@@ -335,6 +356,7 @@ priv fn Ui.release(mut u: Ui, m: aimux.input.Mouse) {
             u.save()
         }
         .Program { .. } => u.to_program(m),
+        .Picture { .. } => if picture_at(u, m.x, m.y) is .Some(f) { u.open_found(f) },
         .Link { down, .. } => if !down.ctrl { u.links.first = .Some(down) },
         .Select { .. } => {
             let text = if u.selection is .Some(s) && s.shown { s.rows.text(s.span) } else { "" }
@@ -368,6 +390,7 @@ priv fn Ui.wheel(mut u: Ui, m: aimux.input.Mouse) {
     let by = if m.kind is .WheelUp { 0 - WHEEL } else { WHEEL }
     if u.menu is .Some(_) { return }
     if u.app.modal.kind is .Captures | .Recording { u.wheel_captures(by); return }
+    if u.app.modal.kind is .Picture { return }
     if u.app.modal.is_open() { u.list_scroll.top += by; return }
     let .Some(hit) = u.canvas.under(m.x, m.y) else { return }
     match hit.spot {
