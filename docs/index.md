@@ -21,6 +21,7 @@ New here? Start with [Getting started](getting-started.md). Coming from 1.x? Rea
 - [Projects](guide/projects.md): the picker, the project bar, what is saved
 - [Workspaces](guide/workspaces.md): a git worktree per task, reviewed against its base
 - [Git mode](guide/git-mode.md): review, stage, commit, push
+- [Links](guide/links.md): open the addresses and files a program prints
 - [Keymaps](guide/keymaps.md): key notation, modes, your own keys
 - [Themes](guide/themes.md): the picker, and a theme of your own
 - [Snippets](guide/snippets.md): reusable text, triggers, variables

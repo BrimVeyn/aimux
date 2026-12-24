@@ -141,6 +141,7 @@ help views.
 - `r` - rename tab
 - `dd` - close tab
 - `S` - flash jump
+- `f` - follow a link: every link in the active pane gets a label to type
 - `Ctrl+N` - new tab (in the active workspace, the repo checkout included)
 - `Ctrl+P` - create workspace (asks what you want to work on, then names it)
 - `Ctrl+R` - restart tab
@@ -162,6 +163,7 @@ help views.
 - `Leader+|` - split vertical
 - `Leader+-` - split horizontal
 - `Leader+q` - close pane
+- `Leader+f` - follow a link
 
 ### Shared between `navigation` and `terminal-input`
 
