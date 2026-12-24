@@ -8,14 +8,17 @@ binary=${1:?usage: smoke.sh BINARY}
 binary=$(cd "$(dirname "$binary")" && pwd -P)/$(basename "$binary")
 # Short, because a Unix socket path has about 100 bytes; resolved, because /tmp is a link on macOS.
 root=$(cd "$(mktemp -d /tmp/axs.XXXXXX)" && pwd -P)
-mkdir -p "$root/home" "$root/run" "$root/work"
+mkdir -p "$root/home" "$root/run" "$root/work" "$root/bin"
+# A copy of our own: its path tells our processes from those of any other aimux, which we would stop.
+cp "$binary" "$root/bin/aimux"
+binary=$root/bin/aimux
 
 aimux() {
   (cd "$root/work" && env -i PATH="$PATH" HOME="$root/home" XDG_RUNTIME_DIR="$root/run" \
     AIMUX_PROFILE=smoke SHELL=/bin/sh TERM=xterm-256color "$binary" "$@")
 }
 
-# What we started is known by its command line: this binary, wherever it was unpacked.
+# What we started is known by its command line: our copy of the binary.
 ours() { ps -A -o pid= -o command= | awk -v b="$binary" '$2 == b && ($3 == "daemon" || $3 == "terminal-manager") { print $1 }'; }
 
 finish() {
@@ -45,9 +48,6 @@ shows() {
 }
 
 pid_of() { ps -A -o pid= -o command= | awk -v b="$binary" -v c="$1" '$2 == b && $3 == c { print $1; exit }'; }
-
-ours_before=$(ours)
-[ -z "$ours_before" ] || fail "this binary is already running (pid $ours_before)"
 
 version=$(aimux version) || fail "it does not start"
 ok "$version"
