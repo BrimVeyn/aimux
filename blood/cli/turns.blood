@@ -165,8 +165,9 @@ pub fn Turn.to_json(t: Turn, ms: u64, label: str) -> str {
         .Question { kind, text, options } => {
             o.text("kind", kind)
             if options is .Some(list) { o.texts("options", list) }
+            if label == "outcome" { o.text(label, "question") }
             o.text("question", text)
-            o.text(label, "question")
+            if label != "outcome" { o.text(label, "question") }
         }
     }
     o.finish()

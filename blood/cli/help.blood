@@ -92,7 +92,7 @@ pub fn help() -> str {
     }
     out.push("Shared flags (accepted by every command):\n")
     for f in SHARED { out.push(flag_line(f)) }
-    out.push("\n$CONTRACT\n$CODES$BOTTOM")
+    out.push("\n$CONTRACT\n\n$CODES\n$BOTTOM\n")
     out
 }
 
@@ -114,6 +114,6 @@ pub fn command_help(group: str, verb: str) -> str {
     out.push(if own.len() == 0 { "  (this command takes only the shared flags)\n" } else { own })
     out.push("\nShared flags:\n")
     for f in SHARED { out.push(flag_line(f)) }
-    out.push("\n$CONTRACT\n$CODES")
+    out.push("\n$CONTRACT\n\n$CODES\n")
     out
 }
