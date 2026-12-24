@@ -115,6 +115,8 @@ fn png_start(bytes: [u8]) -> Option<u64> {
 /// of its own and lets it hear the interrupt that has it finish the file.
 const RECORD: str = """
     stop=$$1 out=$$2 most=$$3 maker=$$4 id=$$5 adb=$$6 here=$$PPID
+    # Closing the terminal ends aimux, not this: it still has the recorder to stop.
+    trap '' HUP
     set -m
     if [ "$$maker" = ios ]; then
         xcrun simctl io "$$id" recordVideo --codec=h264 --force "$$out" >/dev/null 2>"$$stop.said" &
