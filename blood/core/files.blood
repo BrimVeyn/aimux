@@ -63,7 +63,9 @@ pub fn set_aside(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let to = "$path.unreadable"
     let n: u64 = 0
     while exists(to) {
-        if bytes is .Some(mine) && (std.sys.Fs.read(to) ?? Vec.new()) == mine { return }
+        if bytes is .Some(mine) {
+            if (std.sys.Fs.read(to) ?? Vec.new()) == mine { return }
+        }
         n += 1
         to = "$path.unreadable.$n"
     }
