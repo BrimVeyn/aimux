@@ -28,6 +28,8 @@ function right(what: string, got: unknown, wanted: unknown): void {
   if (!ok) say(`      wanted ${JSON.stringify(wanted)}`)
 }
 
+const runs: Run[] = []
+
 class Run {
   readonly side: Side
   private seen = 0
@@ -39,6 +41,7 @@ class Run {
     copyFileSync(binary, bin)
     chmodSync(bin, 0o755)
     this.side = new Side('bl', [bin], dir, 110, 32)
+    runs.push(this)
     this.side.write('aimux.json', { bars, prunedOrphanAimuxBranches: true, version: 1 })
     this.side.write('aimux-projects.json', catalog)
     if (toml !== '') this.side.write('aimux.toml', toml)
@@ -225,7 +228,6 @@ try {
   const before = s.output
   await Bun.sleep(1500)
   right('nothing is drawn when idle', s.output - before, 0)
-  await s.stop()
 
   const e = new Run('b', '[external_editor]\ncommand = "code"\n')
   e.side.put('docs/deep/x.ts', 'const a = 1\n')
@@ -239,11 +241,11 @@ try {
   await e.type('clear; echo at docs/deep/x.ts:12:7 page.html\r', 'at docs')
   right('editor', await e.click('docs/deep/x.ts'), ['code -g @/w/docs/deep/x.ts:12'])
   right('still a document', await e.click('page.html'), ['@/w/page.html'])
-  await e.side.stop()
 } catch (error) {
   failed++
   say(String(error))
 } finally {
+  for (const x of runs) await x.side.stop()
   rmSync(base, { force: true, recursive: true })
 }
 say(failed === 0 ? 'all right' : `${failed} wrong`)
