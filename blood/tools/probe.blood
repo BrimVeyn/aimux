@@ -11,12 +11,13 @@ pub fn main() -> u8 {
             "usage" => usage(rest),
             "diff" => diff(rest),
             "markdown" => markdown(rest),
+            "settings" => settings(rest),
             "mode" => mode(rest),
             "bench-diff" => bench_diff(rest),
             _ => "",
         }
         if out.len() == 0 {
-            std.sys.Stdio.eprintln("usage: probe usage | diff | markdown | mode | bench-diff …")
+            std.sys.Stdio.eprintln("usage: probe usage | diff | markdown | mode | settings | bench-diff …")
             return 2
         }
         std.sys.Stdio.write_out("$out\n") ?? ()
@@ -234,4 +235,83 @@ priv fn mode(args: Vec<str>) -> str needs { std.sys.Fs } {
         out.push(r)
     }
     std.json.encode(out)
+}
+
+@derive(std.Json)
+priv struct Step {
+    id: str,
+    /// `press`, `type` or `reset`.
+    how: str,
+    delta: i64 = 0,
+    text: str = "",
+}
+
+@derive(std.Json)
+priv struct SettingsAsk {
+    is_dark: bool,
+    is_transparent: bool,
+    theme: str,
+    tab_bar: bool,
+    left_bar: bool,
+    left_width: i64,
+    right_bar: bool,
+    right_width: i64,
+    tree: bool,
+    join_folders: bool,
+    snippets: u64,
+    commands: Vec<Vec<str>>,
+    /// Id, name and base branch.
+    projects: Vec<Vec<str>>,
+    queries: Vec<str>,
+    steps: Vec<Step>,
+}
+
+@derive(std.Json)
+priv struct SettingsReport {
+    sections: Vec<aimux.settings.Section>,
+    found: Vec<Vec<str>> = [],
+    down: Vec<u64> = [],
+    up: Vec<u64> = [],
+    acts: Vec<aimux.settings.Act> = [],
+    /// The stored rows after each step.
+    after: Vec<Vec<Vec<str>>> = [],
+}
+
+/// `settings ASK`: the settings screen of the profile of `HOME`, then what each step does to it.
+priv fn settings(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let q: SettingsAsk = std.json.decode(file(args.get_cloned(0) ?? "")) ?? { return "\"bad question\"" }
+    let live = aimux.settings.Live {
+        version: "V", theme: q.theme, is_dark: q.is_dark, is_transparent: q.is_transparent, tab_bar: q.tab_bar, left_bar: q.left_bar,
+        left_width: q.left_width, right_bar: q.right_bar, right_width: q.right_width, list: if q.tree { .Tree } else { .Flat },
+        join_folders: q.join_folders, snippets: q.snippets,
+    }
+    for p in q.projects { live.projects.push(aimux.settings.Project { id: p[0].clone(), name: p[1].clone(), base_ref: p[2].clone() }) }
+    for m in q.commands { live.commands.push((m[0].clone(), m[1].clone())) }
+    let c = aimux.config.load()
+    live.plugins = aimux.plugins.discover(c.plugins).plugins
+    let all = aimux.settings.sections(c, live, false)
+    let r = SettingsReport { sections: all.clone() }
+    for text in q.queries {
+        let ids: Vec<str> = []
+        for h in aimux.settings.search(all, text) { ids.push("${h.index}:${h.id}") }
+        r.found.push(ids)
+    }
+    for i in 0..aimux.settings.count(all) {
+        r.down.push(aimux.settings.jump(all, i, 1))
+        r.up.push(aimux.settings.jump(all, i, -1))
+    }
+    for s in q.steps {
+        let now = aimux.settings.sections(c, live, false)
+        let at = aimux.settings.index_of(now, s.id) ?? 0
+        let .Some(row) = aimux.settings.row_at(now, at) else { continue }
+        let act = match s.how { "press" => aimux.settings.press(row, s.delta), "type" => aimux.settings.typed(row, s.text), _ => aimux.settings.reset(row) }
+        if act is .Write { value, .. } { aimux.settings.apply(mut c, row, value) ?? () }
+        r.acts.push(act)
+        let state: Vec<Vec<str>> = []
+        for section in aimux.settings.sections(c, live, false) {
+            for x in section.rows { if x.home == .Stored { state.push([x.id.clone(), x.value.clone(), "${x.touched}"]) } }
+        }
+        r.after.push(state)
+    }
+    std.json.encode(r)
 }
