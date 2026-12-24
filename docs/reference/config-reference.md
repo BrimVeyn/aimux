@@ -191,6 +191,15 @@ What opens a file from the git pane, the snippet picker and the setup widget.
 | --------------------------- | ------- | ------- | -------------------------------------------------------------------------------------------------- |
 | `integrations.claude_hooks` | boolean | `false` | Learn what Claude Code is doing from its hooks. See [Claude Code](../guide/claude-integration.md). |
 
+## `page_captures`
+
+A web page at several sizes; see [Sharing images](../guide/sharing-images.md#a-web-page-at-three-sizes).
+
+| Key                     | Type   | Default                          |                                                             |
+| ----------------------- | ------ | -------------------------------- | ----------------------------------------------------------- |
+| `page_captures.sizes`   | string | `"390x844, 820x1180, 1440x900"`  | Width x height of each picture, six at most.                |
+| `page_captures.browser` | string | empty                            | The browser that takes them. Empty finds Chrome or its kin. |
+
 ## `web_picker`
 
 | Key                  | Type    | Default |                                                                                                     |
@@ -252,6 +261,8 @@ left out.
 | `cancel-edit-custom-command`             |                                  | Cancel                             |
 | `cancel-git-file-filter`                 |                                  | Cancel                             |
 | `cancel-new-tab-modal`                   |                                  | Cancel                             |
+| `capture-device`                         |                                  | Capture a simulator                |
+| `capture-page`                           |                                  | Capture a page at three sizes      |
 | `close-captures`                         |                                  | Close, Cancel                      |
 | `close-modal`                            |                                  | Close, Cancel, Hide                |
 | `close-overlay-modal`                    |                                  | Close                              |
@@ -352,6 +363,7 @@ left out.
 | `project-picker`                         |                                  | Project picker                     |
 | `project-picker-escape`                  |                                  | Cancel                             |
 | `quit`                                   |                                  | Quit                               |
+| `record-device`                          |                                  | Record a simulator, or stop        |
 | `reload-git-log`                         |                                  | Read again                         |
 | `rename-tab`                             |                                  | Rename tab                         |
 | `reorder-project`                        | `integer`                        | Move project down, Move project up |
@@ -391,6 +403,7 @@ left out.
 | `switch-project-by-index`                | `integer`                        |                                    |
 | `switch-tab-by-index`                    | `integer`                        | Tab 1, Tab 2, Tab 3                |
 | `take-capture`                           |                                  | Capture the screen                 |
+| `take-page`                              |                                  | Capture                            |
 | `theme-picker`                           |                                  | Theme picker                       |
 | `toggle-bar`                             | `left\|right`                    | Toggle right bar                   |
 | `toggle-capture`                         |                                  | Choose, Keep/drop                  |

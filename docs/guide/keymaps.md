@@ -56,7 +56,7 @@ Windows that open over the interface have modes of their own:
 - `modal.turn-review`, `modal.rename-tab`, `modal.split-picker`, `modal.flash-jump`
 - `modal.snippet-picker.filtering`, `modal.snippet-editor`
 - `modal.theme-picker.filtering`, `modal.help.filtering`, `modal.quotas`
-- `modal.captures`, `modal.recording`, `modal.recording.note`
+- `modal.page-sizes`, `modal.captures`, `modal.recording`, `modal.recording.note`
 - `modal.settings-search.filtering`, `modal.setting-text`
 - `modal.git-file-filter`, `modal.git-commit`, `modal.git-commit.confirm`,
   `modal.git-commit.generating`
@@ -176,6 +176,8 @@ help views.
 - `Leader+o` - open the git log
 - `Leader+u` - open the stats screen
 - `Leader+s` - take a picture of the screen for the assistant
+- `Leader+d`, `Leader+D` - capture or record a simulator or an Android device
+- `Leader+p` - capture a web page at three sizes
 - `Leader+a` - attach the screenshot or recording that was just saved
 - `Leader+g` - open the captures
 - `Leader+1` through `Leader+9` - switch tabs by index

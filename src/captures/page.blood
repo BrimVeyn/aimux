@@ -1,0 +1,199 @@
+/// Pictures of a web page at several sizes, taken by the Chrome that is installed, without a window and
+/// with an empty profile of its own: the user's Chrome, its cookies and its sign-ins are not touched.
+namespace aimux.captures
+
+const MS: u64 = 1000000
+/// The whole of it may take this long, and a page this long to load.
+const ALL_NS: u64 = 60000 * MS
+const LOAD_NS: u64 = 15000 * MS
+/// After it has loaded, for what the page draws by itself.
+const REST_NS: u64 = 900 * MS
+const MOST_SIZES: u64 = 6
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width: i64,
+    pub height: i64,
+}
+
+/// Sizes as the settings have them: `390x844, 820x1180`.
+pub fn read_sizes(text: str) -> Vec<Size> {
+    let out: Vec<Size> = []
+    for part in text.split(",") {
+        let two = std.text.ascii_lower_str(part.trim().clone()).split("x")
+        if two.len() != 2 { continue }
+        let width = std.num.parse_i64(two[0].trim()) ?? 0
+        let height = std.num.parse_i64(two[1].trim()) ?? 0
+        if width >= 200 && width <= 4000 && height >= 200 && height <= 4000 && out.len() < MOST_SIZES { out.push(Size { width, height }) }
+    }
+    out
+}
+
+/// What to call a width.
+pub fn Size.name(s: Size) -> str { if s.width < 600 { "mobile" } else if s.width < 1024 { "tablet" } else { "desktop" } }
+
+/// The address to open for what the user typed, or `None` when it is no web address.
+pub fn page_address(typed: str) -> Option<str> {
+    let text = typed.trim().clone()
+    for c in text.chars() { if c <= 32 || c >= 127 && c < 160 { return .None } }
+    let low = std.text.ascii_lower_str(text)
+    if low.starts_with("http://") || low.starts_with("https://") { return if text.len() > 8 { .Some(text) } else { .None } }
+    if text == "" || text.contains("://") { return .None }
+    // `:5173` and `5173` are this machine's.
+    if (std.num.parse_u64(text) ?? 0) > 0 { return .Some("http://localhost:$text") }
+    if text.starts_with(":") { return .Some("http://localhost$text") }
+    let local = low.starts_with("localhost") || low.starts_with("127.0.0.1") || low.starts_with("[::1]")
+    for scheme in ["javascript:", "data:", "file:", "about:", "chrome:", "view-source:"] { if low.starts_with(scheme) { return .None } }
+    .Some("${if local { "http" } else { "https" }}://$text")
+}
+
+/// Chrome, or a browser made from it.
+pub fn browser(set: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if set != "" { return if aimux.files.exists(set) { .Some(set.clone()) } else { .None } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if std.os.macos() {
+        for app in ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser", "Google Chrome Canary"] {
+            for root in ["/Applications", "$home/Applications"] {
+                let path = "$root/$app.app/Contents/MacOS/$app"
+                if aimux.files.exists(path) { return .Some(path) }
+            }
+        }
+    }
+    for name in ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"] {
+        if std.sys.which(name, .BinaryOnly) is .Some(path) { return .Some(path.clone()) }
+    }
+    .None
+}
+
+pub fn no_browser() -> str { "No Chrome was found. Install Google Chrome, or name another in page_captures.browser." }
+
+struct NoPage { message: str }
+
+/// A conversation with the browser: JSON messages, each ended by a zero byte.
+struct Talk {
+    child: std.sys.IoChild,
+    input: std.bytes.Bytes,
+    /// How much of `input` is known to have no end in it.
+    seen: u64 = 0,
+    last: i64,
+    until: u64,
+}
+
+/// The next message, or `None` when `by` is past.
+priv fn Talk.next(mut t: Talk, by: u64) -> Option<std.json.Value> needs { std.sys.Clock } fails { NoPage } {
+    loop {
+        let size = t.input.len()
+        while t.seen < size && t.input.view_of()[t.seen] != 0 { t.seen += 1 }
+        if t.seen < size {
+            let text = std.text.from_utf8_lossy(t.input.view_of()[0..t.seen])
+            t.input.consume(t.seen + 1)
+            t.seen = 0
+            return .Some(std.json.Value.parse(text) ?? .Null)
+        }
+        let now = std.sys.Clock.now()
+        if now >= t.until { fail NoPage { message: "the browser took too long" } }
+        if now >= by { return .None }
+        let got = true
+        try {
+            got = t.child.read_stdout_within(mut t.input, std.num.min(by, t.until) - now)? > 0
+        } catch {
+            std.sys.IoError { kind, .. } => if !(kind is .TimedOut) { fail NoPage { message: "the browser cannot be read" } },
+        }
+        if !got { fail NoPage { message: "the browser ended by itself" } }
+    }
+}
+
+/// Asks for something and waits for its answer. Events that come before are let go.
+priv fn Talk.ask(mut t: Talk, session: str, method: str, params: str) -> std.json.Value needs { std.sys.Clock } fails { NoPage } {
+    t.last += 1
+    let o = aimux.ipc.Obj.new()
+    o.number("id", t.last)
+    o.text("method", method)
+    o.raw("params", params)
+    if session != "" { o.text("sessionId", session) }
+    let out = std.bytes.of_str(o.finish())
+    out.push(0)
+    try { t.child.write_all(out.view_of())? } catch { std.sys.IoError { .. } => fail NoPage { message: "the browser does not listen" } }
+    loop {
+        let v = t.next(t.until)? ?? { continue }
+        if aimux.json.get_num(v, "id") != .Some(t.last.to_f64()) { continue }
+        if aimux.json.get_text(aimux.json.get(v, "error"), "message") is .Some(why) { fail NoPage { message: spoken(why) } }
+        return aimux.json.get(v, "result").clone()
+    }
+}
+
+/// Takes the page at each size, first to last. The files are ours.
+pub fn take_page(program: str, url: str, sizes: Vec<Size>) -> Result<Vec<str>, str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix }
+{
+    let dir = new_path("browser", "")
+    aimux.paths.ensure_private_dir(dir)
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let cmd = std.sys.command("/bin/sh")
+    // It listens on the descriptor 3 and speaks on 4: nothing else on the machine can reach it.
+    cmd.args.push("-c")
+    cmd.args.push("exec \"$$@\" 3<&0 4>&1 </dev/null >/dev/null 2>&1")
+    cmd.args.push("sh")
+    cmd.args.push(program.clone())
+    for a in [
+        "--headless=new", "--remote-debugging-pipe", "--user-data-dir=$dir", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
+        "--password-store=basic", "--disable-extensions", "--disable-sync", "--disable-background-networking", "--disable-component-update",
+        "--mute-audio", "--hide-scrollbars",
+    ] { cmd.args.push(a.clone()) }
+    // The certificate a dev server makes for itself is nobody's to vouch for.
+    if aimux.picker.local_port(url) is .Some(_) { cmd.args.push("--ignore-certificate-errors") }
+    cmd.args.push("about:blank")
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { kind, .. } => return .Err("the browser does not start: ${aimux.files.why(kind)}") }
+    let t = Talk { child: move child, input: std.bytes.Bytes.new(), last: 0, until: std.sys.Clock.now() + ALL_NS }
+    let out: Vec<str> = []
+    let problem = try { t.shoot(url, sizes, mut out)?; "" } catch { NoPage { message } => message }
+    t.until = std.sys.Clock.now() + 2000 * MS
+    // Asked, it puts its files away before they are removed.
+    if problem == "" { let _ = (try t.ask("", "Browser.close", "{}")).is_ok() }
+    let Talk { child: spent, .. } = move t
+    // With its helpers, whether it has ended or not.
+    std.sys.IoChild.abort(move spent)
+    if problem != "" {
+        for path in out { std.sys.Fs.remove(path) ?? () }
+        return .Err(problem)
+    }
+    prune(aimux.ids.now_ms())
+    .Ok(out)
+}
+
+priv fn Talk.shoot(mut t: Talk, url: str, sizes: Vec<Size>, mut out: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix } fails { NoPage } {
+    let _ = t.ask("", "Browser.setDownloadBehavior", "{\"behavior\":\"deny\"}")?
+    let page = aimux.json.get_text(t.ask("", "Target.createTarget", "{\"url\":\"about:blank\"}")?, "targetId") ?? ""
+    let session = aimux.json.get_text(t.ask("", "Target.attachToTarget", "{\"targetId\":\"$page\",\"flatten\":true}")?, "sessionId") ?? ""
+    let _ = t.ask(session, "Page.enable", "{}")?
+    for s in sizes {
+        // Each is a visit of its own: many pages decide what to show when they load.
+        let mobile = s.width < 600
+        let scale: i64 = if mobile { 2 } else { 1 }
+        let _ = t.ask(session, "Emulation.setDeviceMetricsOverride", "{\"width\":${s.width},\"height\":${s.height},\"deviceScaleFactor\":$scale,\"mobile\":$mobile}")?
+        let _ = t.ask(session, "Emulation.setTouchEmulationEnabled", "{\"enabled\":${s.width < 1024}}")?
+        let o = aimux.ipc.Obj.new()
+        o.text("url", url)
+        let went = t.ask(session, "Page.navigate", o.finish())?
+        if aimux.json.get_text(went, "errorText") is .Some(why) && why != "" { fail NoPage { message: "the page does not open: ${spoken(why)}" } }
+        // One that never finishes loading is taken as it is by then.
+        let by = std.sys.Clock.now() + LOAD_NS
+        loop {
+            let v = t.next(by)? ?? { break }
+            let what = aimux.json.get_text(v, "method") ?? ""
+            if what == "Page.loadEventFired" { break }
+            if what == "Page.javascriptDialogOpening" { let _ = t.ask(session, "Page.handleJavaScriptDialog", "{\"accept\":false}")? }
+        }
+        let rested = std.sys.Clock.now() + REST_NS
+        while t.next(rested)? is .Some(v) {
+            if aimux.json.get_text(v, "method") == .Some("Page.javascriptDialogOpening") { let _ = t.ask(session, "Page.handleJavaScriptDialog", "{\"accept\":false}")? }
+        }
+        let shot = aimux.json.get_text(t.ask(session, "Page.captureScreenshot", "{\"format\":\"png\"}")?, "data") ?? ""
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(shot).view_of(), .Standard) ?? { fail NoPage { message: "the browser gave no picture" } }
+        let path = new_path("page-${s.name()}-${s.width}x${s.height}", ".png")
+        try { std.sys.Fs.write(path, bytes)? } catch { std.sys.IoError { kind, .. } => fail NoPage { message: "the picture cannot be written: ${aimux.files.why(kind)}" } }
+        aimux.paths.chmod(path, 384)
+        out.push(path)
+    }
+}

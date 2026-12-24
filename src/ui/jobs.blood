@@ -64,6 +64,12 @@ pub enum Job {
     Judge { host: str, places: Vec<aimux.input.Place>, reveal: bool },
     /// Has the user draw an area of the screen.
     TakeCapture { terminal: str },
+    FindDevices { record: bool },
+    TakeDevice { device: aimux.captures.Device },
+    /// Records until there is a file called `stop`.
+    RecordDevice { device: aimux.captures.Device, stop: str },
+    /// Takes a web page at each size, for `tab`.
+    TakePage { tab: str, program: str, url: str, sizes: Vec<aimux.captures.Size> },
     /// Sees whether the folder of captures has moved on since `stamp`.
     LookForCaptures { setting: str, place: Option<aimux.captures.Place>, stamp: i64 },
     /// Everything the gallery shows.
@@ -101,6 +107,9 @@ pub enum Answer {
     Pruned { count: u64 },
     Update { latest: str },
     Taken { taken: aimux.captures.Taken },
+    Devices { record: bool, found: Result<Vec<aimux.captures.Device>, str> },
+    Recorded { taken: aimux.captures.Taken },
+    Page { tab: str, url: str, sizes: Vec<aimux.captures.Size>, taken: Result<Vec<str>, str> },
     Captures { setting: str, seen: Seen },
     Gallery { own: Vec<aimux.captures.Capture>, seen: Seen },
     Ready { tab: str, pictures: Vec<str>, text: str, problems: Vec<str> },
@@ -233,6 +242,10 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
         .Look { asks, home } => .Found { found: look(asks, home) }
         .Judge { host, places, reveal } => .Judged { verdict: judge(host, places, reveal) }
         .TakeCapture { terminal } => .Taken { taken: aimux.captures.take(terminal) },
+        .FindDevices { record } => .Devices { record, found: aimux.captures.devices() },
+        .TakeDevice { device } => .Taken { taken: aimux.captures.take_device(device) },
+        .RecordDevice { device, stop } => .Recorded { taken: aimux.captures.record_device(device, stop) },
+        .TakePage { tab, program, url, sizes } => .Page { tab: tab.clone(), url: url.clone(), sizes: sizes.clone(), taken: aimux.captures.take_page(program, url, sizes) },
         .LookForCaptures { setting, place, stamp } => .Captures { setting: setting.clone(), seen: look_for_captures(setting, place, stamp) },
         .ReadCaptures { setting } => {
             aimux.captures.prune(aimux.ids.now_ms())

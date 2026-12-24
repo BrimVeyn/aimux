@@ -8,6 +8,10 @@ pub struct Share {
     pub place: Option<aimux.captures.Place> = .None,
     /// The setting `place` came from.
     pub setting: str = "",
+    /// The device being recorded, and the file that ends it.
+    pub recording: Option<(aimux.captures.Device, str)> = .None,
+    /// The user asked for its end, which the time can also bring.
+    pub ended: bool = false,
     /// The folder is looked at next then; one look at a time.
     pub look_at: i64 = 0,
     pub looking: bool = false,
@@ -271,7 +275,7 @@ fn Ui.keys_of(u: Ui, action: str) -> str {
     ""
 }
 
-priv fn Ui.offer_toast(mut u: Ui) {
+fn Ui.offer_toast(mut u: Ui) {
     u.toasts.retain { t => !t.offer }
     let n = u.share.offer.len()
     let title = if n > 1 { "$n new captures" } else if u.share.offer[0].kind is .Recording { "New screen recording" } else { "New screenshot" }

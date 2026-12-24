@@ -32,6 +32,8 @@ pub enum ModalKind {
     Quotas,
     /// What the last turn of a tab changed; `about` is the tab.
     TurnReview,
+    /// The address of a page to take at several sizes; `about` is the tab the pictures are for.
+    PageSizes,
     /// Pictures and recordings of the screen, as a grid.
     Captures,
     /// The frames of a recording; `stage` is `note` while its text is typed.
@@ -249,6 +251,7 @@ pub fn App.option_count(a: App) -> u64 {
         .ThemePicker | .Help | .SettingSearch | .Captures | .Recording => m.count,
         .WorkspaceMove => a.move_targets().len(),
         .UpdateAvailable => 2,
+        .PageSizes => m.count,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
             | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas | .TurnReview => 0,
     }
@@ -300,7 +303,7 @@ priv fn App.after_edit(mut a: App) {
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
             | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate | .GitFilter | .GitCommit
-            | .SettingText | .Quotas | .TurnReview | .Captures | .Recording => {}
+            | .SettingText | .Quotas | .PageSizes | .TurnReview | .Captures | .Recording => {}
     }
 }
 

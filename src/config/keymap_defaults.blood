@@ -2,7 +2,7 @@
 namespace aimux.keymaps
 
 /// Mode, keys, action, description, and whether it repeats while the leader is not pressed again.
-pub const DEFAULTS: [(str, str, str, str, bool); 341] = [
+pub const DEFAULTS: [(str, str, str, str, bool); 351] = [
     ("navigation", "<C-c>", "quit", "Quit", false),
     ("navigation", "<C-n>", "new-tab", "New tab", false),
     ("navigation", "<C-p>", "create-workspace-modal", "Create workspace", false),
@@ -38,6 +38,9 @@ pub const DEFAULTS: [(str, str, str, str, bool); 341] = [
     ("navigation", "<Leader>b", "toggle-project-bar", "Toggle project bar", false),
     ("navigation", "<Leader>B", "toggle-bar right", "Toggle right bar", false),
     ("navigation", "<Leader>o", "enter-git-log", "Git log", false),
+    ("navigation", "<Leader>d", "capture-device", "Capture a simulator", false),
+    ("navigation", "<Leader>D", "record-device", "Record a simulator, or stop", false),
+    ("navigation", "<Leader>p", "capture-page", "Capture a page at three sizes", false),
     ("navigation", "<Leader>s", "take-capture", "Capture the screen", false),
     ("navigation", "<Leader>a", "attach-capture", "Attach new capture", false),
     ("navigation", "<Leader>g", "open-captures", "Captures", false),
@@ -71,6 +74,9 @@ pub const DEFAULTS: [(str, str, str, str, bool); 341] = [
     ("terminal-input", "<Leader>t", "review-turn", "Review the last turn", false),
     ("terminal-input", "<Leader>w", "open-server", "Open the workspace's server", false),
     ("terminal-input", "<Leader>o", "enter-git-log", "Git log", false),
+    ("terminal-input", "<Leader>d", "capture-device", "Capture a simulator", false),
+    ("terminal-input", "<Leader>D", "record-device", "Record a simulator, or stop", false),
+    ("terminal-input", "<Leader>p", "capture-page", "Capture a page at three sizes", false),
     ("terminal-input", "<Leader>s", "take-capture", "Capture the screen", false),
     ("terminal-input", "<Leader>a", "attach-capture", "Attach new capture", false),
     ("terminal-input", "<Leader>g", "open-captures", "Captures", false),
@@ -189,6 +195,10 @@ pub const DEFAULTS: [(str, str, str, str, bool); 341] = [
     ("stats", "<C-d>", "scroll-stats 10", "Page down", false),
     ("stats", "<C-u>", "scroll-stats -10", "Page up", false),
     ("stats", "?", "help-modal stats", "Help", false),
+    ("modal.page-sizes", "<CR>", "take-page", "Capture", false),
+    ("modal.page-sizes", "<Down>", "move-modal-selection 1", "Next server", false),
+    ("modal.page-sizes", "<Up>", "move-modal-selection -1", "Previous server", false),
+    ("modal.page-sizes", "<Esc>", "close-modal", "Cancel", false),
     ("modal.turn-review", "<CR>", "comment-turn", "Comment to the prompt", false),
     ("modal.turn-review", "<S-CR>", "snippet-editor-newline", "Newline", false),
     ("modal.turn-review", "<C-a>", "approve-turn", "Approve", false),
@@ -347,13 +357,14 @@ pub const DEFAULTS: [(str, str, str, str, bool); 341] = [
 ]
 
 /// Modes where a key nobody bound is typed into the field being edited.
-pub const PASSTHROUGH: [str; 21] = [
+pub const PASSTHROUGH: [str; 22] = [
     "modal.recording.note",
     "modal.git-file-filter",
     "modal.help.filtering",
     "modal.theme-picker.filtering",
     "modal.flash-jump",
     "modal.turn-review",
+    "modal.page-sizes",
     "modal.rename-tab",
     "modal.settings-search.filtering",
     "modal.setting-text",
@@ -373,7 +384,7 @@ pub const PASSTHROUGH: [str; 21] = [
 
 /// Every action a key can be bound to, and the arguments it takes: `integer`, `number`, `text`, `mode`,
 /// or the words to choose from. A `?` makes one optional.
-pub const ACTIONS: [(str, str); 169] = [
+pub const ACTIONS: [(str, str); 173] = [
     ("activate-settings-row", ""),
     ("adjust-settings-row", "integer"),
     ("approve-turn", ""),
@@ -383,6 +394,8 @@ pub const ACTIONS: [(str, str); 169] = [
     ("cancel-edit-custom-command", ""),
     ("cancel-git-file-filter", ""),
     ("cancel-new-tab-modal", ""),
+    ("capture-device", ""),
+    ("capture-page", ""),
     ("close-captures", ""),
     ("close-modal", ""),
     ("close-overlay-modal", ""),
@@ -483,6 +496,7 @@ pub const ACTIONS: [(str, str); 169] = [
     ("project-picker", ""),
     ("project-picker-escape", ""),
     ("quit", ""),
+    ("record-device", ""),
     ("reload-git-log", ""),
     ("rename-tab", ""),
     ("reorder-project", "integer"),
@@ -522,6 +536,7 @@ pub const ACTIONS: [(str, str); 169] = [
     ("switch-project-by-index", "integer"),
     ("switch-tab-by-index", "integer"),
     ("take-capture", ""),
+    ("take-page", ""),
     ("theme-picker", ""),
     ("toggle-bar", "left|right"),
     ("toggle-capture", ""),

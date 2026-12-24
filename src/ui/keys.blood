@@ -51,6 +51,7 @@ pub fn Ui.mode(u: Ui) -> str {
         .SettingText => "modal.setting-text",
         .Quotas => "modal.quotas",
         .TurnReview => "modal.turn-review",
+        .PageSizes => "modal.page-sizes",
         .Captures => "modal.captures",
         .Recording => if u.app.modal.stage == "note" { "modal.recording.note" } else { "modal.recording" },
     }
@@ -150,6 +151,10 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
         "open-flash-jump" => u.app.open_flash_jump(),
         "follow-link" => u.open_link_labels(),
         "open-server" => u.open_server(),
+        "capture-device" => u.capture_device(false),
+        "record-device" => u.capture_device(true),
+        "capture-page" => u.open_page_sizes(),
+        "take-page" => u.take_page(),
         "review-turn" => u.open_review(),
         "approve-turn" => u.approve_turn(),
         "comment-turn" => u.comment_turn(),

@@ -57,6 +57,7 @@ pub fn Ui.draw_modal(mut u: Ui) {
         .SettingText => (MEDIUM, u.name_lines(u.app.modal.reason)),
         .Quotas => (QUOTAS_WIDTH, u.quotas_modal()),
         .TurnReview => (wide, u.review_lines(wide)),
+        .PageSizes => (LARGE, u.page_lines()),
         .NewTab => (MEDIUM, u.new_tab_lines()),
         .SplitPicker => (MEDIUM, u.new_tab_lines()),
         .ProjectPicker => (LARGE, u.project_picker_lines()),

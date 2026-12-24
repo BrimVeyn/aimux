@@ -79,7 +79,7 @@ struct Told {
     restart: bool = false,
 }
 
-const TOLD: [Told; 37] = [
+const TOLD: [Told; 39] = [
     Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
     Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
     Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
@@ -93,6 +93,8 @@ const TOLD: [Told; 37] = [
     Told { id: "readyToTest.enabled", label: "Ready to test", description: "Mark a tab whose assistant changed files in its last turn, with what there is to look at." },
     Told { id: "panes.pictures", label: "Pictures in panes", description: "Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, not tmux. Claude notices when it starts." },
     Told { id: "webPicker.enabled", label: "Web element picker", description: "Let the browser extension send the element you point at to an assistant. Nothing listens while this is off." },
+    Told { id: "pageCaptures.sizes", label: "Page sizes", description: "Width x height of each picture of a web page, with commas between them.", placeholder: "390x844, 820x1180, 1440x900" },
+    Told { id: "pageCaptures.browser", label: "Browser for pages", description: "The program that takes them: Chrome or one made from it. Empty finds it.", placeholder: "found by itself" },
     Told { id: "git.diffCount", label: "Diff counts", description: "Added and removed line counts next to each file." },
     Told { id: "git.icons", label: "File icons", description: "A Nerd Font glyph by file type. Turn off when the font has none." },
     Told { id: "git.prefetchRadius", label: "Diff prefetch", description: "Load this many diffs either side of the cursor ahead of time. 0 disables it." },
@@ -263,7 +265,7 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
         Section { id: "setup", label: "Setup", glyph: "✦", rows: setup },
         Section { id: "workspace", label: "Workspaces", glyph: "⌂", rows: bases },
         Section { id: "git", label: "Git", glyph: "⎇", rows: git },
-        Section { id: "captures", label: "Captures", glyph: "▣", rows: all_stored(c, ["captures.offer", "captures.folder"]) },
+        Section { id: "captures", label: "Captures", glyph: "▣", rows: all_stored(c, ["captures.offer", "captures.folder", "pageCaptures.sizes", "pageCaptures.browser"]) },
         Section { id: "commands", label: "Commands", glyph: "❯", rows: commands },
         Section { id: "editor", label: "Editor", glyph: "✎", rows: all_stored(c, ["externalEditor.command", "externalEditor.kind"]) },
         Section { id: "statusBar", label: "Status bar", glyph: "▬", rows: all_stored(c, ["statusBar.separator", "statusBar.hints", "statusBar.aiUsage.enabled", "statusBar.aiUsage.pollSeconds"]) },

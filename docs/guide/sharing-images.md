@@ -13,6 +13,9 @@ its prompt and stops there: you write what you want about them, and you press `E
 | `Leader+s` | Draw an area of the screen, and attach it                      |
 | `Leader+a` | Attach the screenshot or recording that was just saved         |
 | `Leader+g` | Open the captures: yours and the ones aimux took, newest first |
+| `Leader+d` | Take the screen of a [simulator or an Android device](#simulators-and-android) |
+| `Leader+D` | Record it; the same key stops |
+| `Leader+p` | Take a [web page at three sizes](#a-web-page-at-three-sizes) |
 
 They work in `navigation` and in `terminal-input`, and you can [change them](keymaps.md#sharing-images).
 
@@ -26,6 +29,36 @@ Screen & System Audio Recording**. Allow the terminal aimux runs in, then restar
 that is what is missing.
 
 On Linux it uses `grim` with `slurp` on Wayland, `maim` on X11, else `gnome-screenshot` or `spectacle`.
+
+## Simulators and Android
+
+`Leader+d` attaches the screen of the booted iOS simulator, or of the Android device or emulator that is
+connected. With several, it asks which. `Leader+D` records it, and the same key stops, after 60 seconds at
+the latest; you then choose among [the frames](#recordings). aimux boots nothing and changes nothing on
+the device.
+
+- iOS needs Xcode. Only simulators: a real iPhone has no such tool.
+- Android needs `adb`, from `PATH`, `ANDROID_HOME`, or where Android Studio puts the SDK. A phone has to
+  allow USB debugging.
+- Recordings need `ffmpeg`, as all recordings do.
+
+## A web page at three sizes
+
+`Leader+p` asks for an address, and offers the [servers](servers.md) of the workspace: `Enter` alone
+takes the first. The page is opened at the size of a phone, a tablet and a desktop, and the three
+pictures are attached. Each shows what fits in the window, from the top.
+
+The pictures are taken by the Chrome you have, without a window and with an empty profile. So **a page you
+are logged in to appears logged out**, and nothing of your own Chrome is touched.
+
+```toml
+[page_captures]
+sizes = "390x844, 820x1180, 1440x900"
+browser = "/Applications/Chromium.app/Contents/MacOS/Chromium"  # when it is not found by itself
+```
+
+Up to six sizes, from 200 to 4000 pixels. Under 600 wide, a page is shown as a phone would, at twice the
+pixels.
 
 ## New screenshots and recordings
 

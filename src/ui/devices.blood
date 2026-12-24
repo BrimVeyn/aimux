@@ -1,0 +1,137 @@
+/// Pictures of simulators, Android devices and web pages, for the assistant in front.
+namespace aimux.ui
+
+const FILMING: str = "Recording"
+
+// Devices --------------------------------------------------------------------------------------------
+
+/// Captures or records the device that runs, or has the user choose. While one records, ends that.
+fn Ui.capture_device(mut u: Ui, record: bool) needs { std.sys.Fs, std.sys.Env } {
+    if record && u.share.recording is .Some(_) { u.stop_recording(); return }
+    if u.share.taking is .Some(_) { return }
+    if u.no_taker(u.app.active) is .Some(why) { u.toast(.Warning, "Not captured: $why"); return }
+    u.share.taking = .Some(u.app.active.clone() ?? "")
+    u.start(.FindDevices { record })
+}
+
+fn Ui.hear_devices(mut u: Ui, record: bool, found: Result<Vec<aimux.captures.Device>, str>) needs { std.sys.Random, std.sys.Env } {
+    match found {
+        .Err(why) => { u.share.taking = .None; u.toast(.Info, why) }
+        .Ok(all) => {
+            if all.len() == 1 { u.use_device(all[0], record); return }
+            // Until one is chosen nothing is being taken.
+            u.share.taking = .None
+            let at = u.places().panes
+            u.open_menu(at.x + 1, at.y, [(d.name.clone(), .UseDevice { device: d.clone(), record }) for d in all])
+        }
+    }
+}
+
+fn Ui.use_device(mut u: Ui, d: aimux.captures.Device, record: bool) needs { std.sys.Random, std.sys.Env } {
+    if !record {
+        u.share.taking = .Some(u.app.active.clone() ?? "")
+        u.start(.TakeDevice { device: d.clone() })
+        return
+    }
+    u.share.taking = .None
+    if u.share.recording is .Some(_) { return }
+    let stop = "${aimux.captures.own_dir()}/.stop-${aimux.ids.random_below(1000000000)}"
+    u.share.recording = .Some((d.clone(), stop.clone()))
+    u.share.ended = false
+    let keys = u.keys_of("record-device")
+    let how = if keys == "" { "" } else { "; $keys stops it" }
+    u.toasts.push(Toast { tone: .Info, title: "$FILMING ${d.name}", text: "Up to ${aimux.captures.RECORD_SECONDS} seconds$how", since: u.now, stay: aimux.captures.RECORD_SECONDS * 1000 })
+    u.start(.RecordDevice { device: d.clone(), stop })
+}
+
+priv fn Ui.stop_recording(mut u: Ui) needs { std.sys.Fs } {
+    let .Some((_, stop)) = u.share.recording else { return }
+    if u.share.ended { return }
+    u.share.ended = true
+    aimux.files.write(stop, "") ?? ()
+    u.toasts.retain { t => !t.title.starts_with(FILMING) }
+    u.toast(.Info, "Finishing the recording")
+}
+
+fn Ui.hear_recorded(mut u: Ui, taken: aimux.captures.Taken) {
+    let asked = u.share.ended
+    u.share.recording = .None
+    u.share.ended = false
+    u.toasts.retain { t => !t.title.starts_with(FILMING) }
+    match taken {
+        .Cancelled => {}
+        .Refused { why } => u.toasts.push(Toast { tone: .Error, text: why.clone(), since: u.now, stay: 10000 }),
+        .Got { path } => {
+            let c = aimux.captures.Capture { path: path.clone(), kind: .Recording, at: u.now, own: true }
+            // Its frames open when the user stopped it. When the time did, they are doing something else.
+            if asked && !u.app.modal.is_open() { u.open_movie(c); return }
+            u.share.offer = [c]
+            u.share.offer_until = u.now + OFFER_MS
+            u.offer_toast()
+        }
+    }
+}
+
+// Pages ----------------------------------------------------------------------------------------------
+
+/// Asks for the address, with the workspace's servers to choose from.
+fn Ui.open_page_sizes(mut u: Ui) {
+    let tab = u.app.active.clone()
+    if u.no_taker(tab) is .Some(why) { u.toast(.Warning, "Not captured: $why"); return }
+    let servers = u.page_servers()
+    u.app.open_modal(aimux.state.Modal { kind: .PageSizes, fields: [aimux.state.field("")], about: tab, count: servers.len() })
+}
+
+priv fn Ui.page_servers(u: Ui) -> Vec<aimux.servers.Server> {
+    if u.app.active_workspace() is .Some(w) { u.servers_of(w.id) } else { [] }
+}
+
+fn Ui.page_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let sizes = aimux.captures.read_sizes(u.config.text("pageCaptures.sizes"))
+    let words: Vec<str> = ["${s.name()} ${s.width}×${s.height}" for s in sizes]
+    let out: Vec<Line> = [line("Capture a page", p.text)]
+    for l in paragraph(std.text.join(words, " · "), p.muted, LARGE - 4) { out.push(l.clone()) }
+    out.push(blank())
+    let typed = u.app.modal.text() != ""
+    let servers = u.page_servers()
+    u.app.modal.count = servers.len()
+    out.push(line(if servers.len() > 0 { "Address, or a server below" } else { "Address" }, p.muted))
+    for l in text_box(p, u.app.modal.fields[0], true, "", 1, LARGE - 4) { out.push(l.clone()) }
+    if servers.len() > 0 { out.push(blank()) }
+    for i in 0..servers.len() {
+        for l in item(p, i, !typed && i == u.app.modal.selected, ItemText { title: [bit(servers[i].address, p.text)], right: [bit(servers[i].title, p.muted)] }) { out.push(l.clone()) }
+    }
+    out.push(blank())
+    for l in paragraph("Taken by a Chrome with an empty profile: a page you are logged in to appears logged out.", p.muted, LARGE - 4) { out.push(l.clone()) }
+    out
+}
+
+fn Ui.take_page(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
+    let typed = u.app.modal.text().trim().clone()
+    let servers = u.page_servers()
+    let url = typed.clone()
+    if typed == "" {
+        if u.app.modal.selected >= servers.len() { return }
+        url = servers[u.app.modal.selected].address.clone()
+    }
+    let address = aimux.captures.page_address(url) ?? { u.toast(.Warning, "That is no web address"); return }
+    let sizes = aimux.captures.read_sizes(u.config.text("pageCaptures.sizes"))
+    if sizes.len() == 0 { u.toast(.Error, "page_captures.sizes has no size in it, such as 390x844"); return }
+    let program = aimux.captures.browser(u.config.text("pageCaptures.browser")) ?? { u.toast(.Error, aimux.captures.no_browser()); return }
+    let tab = u.app.modal.about.clone() ?? ""
+    u.app.close_modal()
+    u.toast(.Info, "Capturing $address")
+    u.start(.TakePage { tab, program, url: address, sizes })
+}
+
+fn Ui.hear_page(mut u: Ui, tab: str, url: str, sizes: Vec<aimux.captures.Size>, taken: Result<Vec<str>, str>) {
+    match taken {
+        .Err(why) => u.toasts.push(Toast { tone: .Error, title: "No capture of the page", text: why.clone(), since: u.now, stay: 10000 }),
+        .Ok(paths) => {
+            if u.no_taker(.Some(tab.clone())) is .Some(why) { u.toast(.Info, "Kept among the captures: $why"); return }
+            let words: Vec<str> = ["${s.width}×${s.height}" for s in sizes]
+            u.hand_over(tab, paths, aimux.captures.spoken("$url at ${std.text.join(words, ", ")}; taken with no login:"))
+        }
+    }
+}

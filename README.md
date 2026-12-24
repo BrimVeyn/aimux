@@ -36,7 +36,8 @@ snippets, themes, and fully configurable keymaps.
 - the [dev servers](docs/guide/servers.md) your tabs run, listed under their workspace, one click
   from the browser
 - [sharing images](docs/guide/sharing-images.md): a screenshot, or the frames of a screen
-  recording, in the prompt of the assistant with one key
+  recording, in the prompt of the assistant with one key; also of an iOS simulator, an Android device,
+  or a web page at three sizes
 - built-in help generated from the resolved keymap
 - theme picker with 34 built-in [themes](docs/guide/themes.md), each dark and light
 

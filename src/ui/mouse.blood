@@ -164,6 +164,7 @@ priv fn Ui.press_modal(mut u: Ui, spot: Spot) needs { Local } {
                 .ThemePicker => u.confirm_theme(),
                 .CreateProject => u.app.take_directory(),
                 .WorkspaceMove => u.confirm_move(),
+                .PageSizes => u.take_page(),
                 .UpdateAvailable => u.confirm_update(),
                 .SettingSearch => u.confirm_setting_search(),
                 _ => {}
