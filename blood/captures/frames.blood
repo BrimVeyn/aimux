@@ -1,0 +1,233 @@
+/// A recording as a few pictures: the moments where the screen changed and came to rest.
+///
+/// `ffmpeg` reads the recording twice at the same even pace: once very small, to compare, and once to
+/// write the chosen moments in full. The pace is what makes a recording of variable rate, as macOS
+/// makes them, give the same picture for the same moment both times.
+namespace aimux.captures
+
+@derive(Copy, Eq, Show)
+pub struct Film {
+    /// 0 when the file does not say.
+    pub length_ms: i64 = 0,
+    pub width: i64 = 0,
+    pub height: i64 = 0,
+}
+
+@derive(Eq, Show)
+pub struct Frame {
+    pub path: str,
+    pub at: i64,
+}
+
+/// The side of the small picture, and its bytes in RGB.
+const SIDE: u64 = 128
+const SMALL: u64 = 49152
+/// How far a channel moves before a cell counts as changed, and how many cells make a change: a blinking
+/// cursor or a pointer on its way is one or two.
+const STEP: i64 = 10
+const LEAST: u64 = 32
+pub const MOST_FRAMES: u64 = 12
+/// Two chosen moments are at least this far apart.
+const GAP_MS: i64 = 500
+/// What keeps moving is shown this often.
+const RESTLESS_MS: i64 = 2000
+/// More than Claude looks at, so its own scaling decides.
+const LONGEST: u64 = 1920
+const FOREVER: u64 = 1000000
+
+/// Milliseconds between two looks.
+pub fn pace(length_ms: i64) -> i64 {
+    if length_ms <= 0 { 250 } else if length_ms <= 120000 { 125 } else if length_ms <= 600000 { 250 } else if length_ms <= 3600000 { 500 } else { 1000 }
+}
+
+/// How many cells differ between two small pictures.
+pub fn changed(a: Vec<u8>, b: Vec<u8>) -> u64 {
+    if a.len() != b.len() { return FOREVER }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i + 2 < a.len() {
+        let moved = false
+        for k in 0..3 {
+            let d = a[i + k].to_i64() - b[i + k].to_i64()
+            if d > STEP || d < 0 - STEP { moved = true }
+        }
+        if moved { n += 1 }
+        i += 3
+    }
+    n
+}
+
+/// Goes through the small pictures one by one and keeps the moments worth showing.
+pub struct Picker {
+    pub every: i64,
+    pub seen: i64 = 0,
+    pub before: Vec<u8> = [],
+    pub kept: Vec<u8> = [],
+    /// Which pictures were kept, and how much each differed from the one kept before.
+    pub found: Vec<(i64, u64)> = [],
+}
+
+pub fn Picker.see(mut p: Picker, move picture: Vec<u8>) {
+    let at = p.seen
+    p.seen += 1
+    if at == 0 {
+        p.found.push((0, FOREVER))
+        p.kept = picture.clone()
+        p.before = move picture
+        return
+    }
+    let since = (at - p.found[p.found.len() - 1].0) * p.every
+    let news = changed(p.kept, picture)
+    if news >= LEAST && since >= GAP_MS && (since >= RESTLESS_MS || changed(p.before, picture) < LEAST) {
+        p.found.push((at, news))
+        p.kept = picture.clone()
+    }
+    p.before = move picture
+}
+
+/// The chosen pictures: the first, the last, and in between those that changed the most, `most` at the most.
+pub fn Picker.moments(p: Picker, most: u64) -> Vec<i64> {
+    let all = p.found.clone()
+    let last = p.seen - 1
+    if all.len() > 0 && last > all[all.len() - 1].0 {
+        if (last - all[all.len() - 1].0) * p.every >= GAP_MS || changed(p.kept, p.before) >= LEAST { all.push((last, FOREVER)) }
+    }
+    while all.len() > std.num.max(most, 2) {
+        let least: u64 = 1
+        for i in 1..all.len() - 1 { if all[i].1 < all[least].1 { least = i } }
+        all.try_remove(least)
+    }
+    [m.0 for m in all]
+}
+
+pub fn read_film(json: str) -> Option<Film> {
+    let v = std.json.Value.parse(json) ?? { return .None }
+    let streams = aimux.json.items(aimux.json.get(v, "streams"))
+    if streams.len() == 0 { return .None }
+    let length = std.num.parse_f64(aimux.json.get_text(aimux.json.get(v, "format"), "duration") ?? "") ?? 0.0
+    .Some(Film {
+        length_ms: std.f64.round(length * 1000.0).to_i64(),
+        width: (aimux.json.get_num(streams[0], "width") ?? 0.0).to_i64(), height: (aimux.json.get_num(streams[0], "height") ?? 0.0).to_i64(),
+    })
+}
+
+pub fn no_ffmpeg() -> str {
+    "Reading a recording takes ffmpeg, which is not installed. ${if std.os.macos() { "Install it with: brew install ffmpeg" } else { "Your package manager has it." }}"
+}
+
+priv fn input(path: str, more: Vec<str>) -> Vec<str> {
+    // `file:` keeps a name with a colon from being read as a protocol.
+    let out: Vec<str> = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", "file:$path", "-map", "0:v:0", "-an", "-sn"]
+    for m in more { out.push(m.clone()) }
+    out
+}
+
+priv fn rate(every: i64) -> str { "fps=1000/$every:start_time=0" }
+
+pub fn small_args(path: str, every: i64) -> Vec<str> {
+    input(path, ["-vf", "${rate(every)},scale=$SIDE:$SIDE:flags=area,format=rgb24", "-f", "rawvideo", "-"])
+}
+
+pub fn frame_args(path: str, every: i64, moments: Vec<i64>, dir: str) -> Vec<str> {
+    let which: Vec<str> = [for_index(m) for m in moments]
+    // Given even times again, the writer neither drops nor repeats any.
+    input(path, ["-vf", "${rate(every)},select='${std.text.join(which, "+")}',setpts=N/(FRAME_RATE*TB),${within(LONGEST)}", "-frames:v", "${moments.len()}", "-q:v", "2", "$dir/%02d.jpg"])
+}
+
+priv fn for_index(n: i64) -> str { "eq(n,$n)" }
+
+/// Reads `path` into frames in a directory of their own. `tell` hears what is going on and how far it is, in
+/// percent (-1: no telling). `stopped` is asked often; when it says so, nothing is left behind.
+pub fn film_frames(path: str, tell: (str, i64) -> (), stopped: () -> bool) -> Result<(Film, Vec<Frame>), str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix }
+{
+    if std.sys.which("ffmpeg", .BinaryOnly) is .None || std.sys.which("ffprobe", .BinaryOnly) is .None { return .Err(no_ffmpeg()) }
+    let asked = aimux.proc.run_spec(aimux.proc.Spec { argv: [
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json", "file:$path",
+    ], timeout_ms: 20000 })
+    let name = spoken(std.path.file_name(path) ?? path)
+    if !asked.ok() { return .Err("$name cannot be read as a recording") }
+    let film = read_film(asked.stdout) ?? { return .Err("$name has no picture in it") }
+    let every = pace(film.length_ms)
+    let picker = Picker { every }
+    let whole = film.length_ms / every
+    if !compare(path, mut picker, { n => tell("Looking for what changes", if whole <= 0 { -1 } else { std.num.min(99, n * 100 / whole) }) }, stopped) { return .Err("") }
+    if picker.seen == 0 { return .Err("$name has no picture in it") }
+    if film.length_ms <= 0 { film.length_ms = picker.seen * every }
+    let moments = picker.moments(MOST_FRAMES)
+    let dir = new_path("frames", "")
+    aimux.paths.ensure_private_dir(dir)
+    let job = aimux.proc.Job.start(aimux.proc.Spec { argv: frame_args(path, every, moments, dir) })
+    while !job.wait_ms(150) {
+        if stopped() {
+            aimux.proc.Job.cancel(move job)
+            std.sys.Fs.remove_tree(dir) ?? ()
+            return .Err("")
+        }
+        let done = (std.sys.Fs.list(dir) ?? []).len().to_i64()
+        tell("Taking the frames", std.num.min(99, done * 100 / moments.len().to_i64()))
+    }
+    let said = aimux.proc.Job.finish(move job)
+    let out: Vec<Frame> = []
+    for i in 0..moments.len() {
+        let from = "$dir/${if i < 9 { "0" } else { "" }}${i + 1}.jpg"
+        if !aimux.files.exists(from) { continue }
+        // A last picture stays up to the next look, which is after the end.
+        let at = std.num.min(moments[i] * every, film.length_ms)
+        let to = "$dir/frame-${if i < 9 { "0" } else { "" }}${i + 1}-at-${at / 1000}.${at % 1000 / 100}s.jpg"
+        try { std.sys.Fs.rename(from, to)? } catch { std.sys.IoError { .. } => continue }
+        aimux.paths.chmod(to, 384)
+        out.push(Frame { path: to, at })
+    }
+    prune(aimux.ids.now_ms())
+    if out.len() > 0 && !stopped() { return .Ok((film, out)) }
+    std.sys.Fs.remove_tree(dir) ?? ()
+    .Err(if stopped() { "" } else { "ffmpeg: ${said.reason()}" })
+}
+
+/// Shows the picker every small picture. False when it was stopped on the way.
+priv fn compare(path: str, mut picker: Picker, tell: (i64) -> (), stopped: () -> bool) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("ffmpeg")
+    let argv = small_args(path, picker.every)
+    for i in 1..argv.len() { cmd.args.push(argv[i].clone()) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        let held = std.bytes.Bytes.new()
+        let going = true
+        while going {
+            going = (child.read_stdout_some(mut held) ?? 0) > 0
+            let at: u64 = 0
+            while held.len() - at >= SMALL {
+                picker.see(held.view_of()[at..at + SMALL].to_vec())
+                at += SMALL
+            }
+            if at > 0 {
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(held.view_of()[at..held.len()])
+                held = move rest
+                tell(picker.seen)
+            }
+            if stopped() { child.abort(); return false }
+        }
+        let _ = child.wait()?
+        true
+    } catch { std.sys.IoError { .. } => true }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `0:03.2`, or `1:02:03` past an hour.
+pub fn clock(ms: i64) -> str {
+    let s = ms / 1000
+    if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}.${ms % 1000 / 100}" }
+}
+
+/// What goes with the frames: which recording, how long, and when each one was.
+pub fn about_frames(name: str, length_ms: i64, times: Vec<i64>, note: str) -> str {
+    let when: Vec<str> = ["${i + 1} at ${clock(times[i])}" for i in 0..times.len()]
+    let one = times.len() == 1
+    let what = if one { "The image is a frame of it" } else { "The ${times.len()} images are frames of it, in order" }
+    let out = "Screen recording \"${spoken(name)}\", ${clock(length_ms)} long. $what: ${std.text.join(when, ", ")}."
+    if note.trim() == "" { out } else { "$out ${note.trim()}" }
+}

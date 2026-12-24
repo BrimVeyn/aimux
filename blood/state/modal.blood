@@ -30,6 +30,10 @@ pub enum ModalKind {
     /// `about` is the setting's id and `reason` its name.
     SettingText,
     Quotas,
+    /// Pictures and recordings of the screen, as a grid.
+    Captures,
+    /// The frames of a recording; `stage` is `note` while its text is typed.
+    Recording,
 }
 
 /// Where a flash-jump label leads.
@@ -129,7 +133,7 @@ pub fn Modal.takes_text(m: Modal) -> bool { m.fields.len() > 0 || m.kind is .Fla
 pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump | .GitFilter }
 
 /// The status bar calls the ones without a text field `MODAL`.
-pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate | .Quotas }
+pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate | .Quotas | .Captures | .Recording }
 
 pub fn App.open_modal(mut a: App, move m: Modal) {
     if !m.kind.is_overlay() { m.back = if a.focus is .Settings | .Git { a.focus } else { .Navigation } }
@@ -240,7 +244,7 @@ pub fn App.option_count(a: App) -> u64 {
         .SnippetPicker => a.matching_snippets(m.text()).len(),
         .CreateProject => if m.part == 0 { m.directories.len() } else { 0 },
         .CreateWorkspace => if m.part == 1 { a.bases().len() } else { 0 },
-        .ThemePicker | .Help | .SettingSearch => m.count,
+        .ThemePicker | .Help | .SettingSearch | .Captures | .Recording => m.count,
         .WorkspaceMove => a.move_targets().len(),
         .UpdateAvailable => 2,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
@@ -294,7 +298,7 @@ priv fn App.after_edit(mut a: App) {
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
             | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate | .GitFilter | .GitCommit
-            | .SettingText | .Quotas => {}
+            | .SettingText | .Quotas | .Captures | .Recording => {}
     }
 }
 

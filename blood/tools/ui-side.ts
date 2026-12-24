@@ -182,6 +182,14 @@ done
     writeFileSync(join(this.root, 'bin', 'open'), `#!/bin/sh\necho "$*" >> ${this.root}/opened\n`, {
       mode: 0o755,
     })
+    // Neither the settings of whoever runs this nor their screen are any of our business, and macOS
+    // answers for the user whatever HOME says.
+    this.program(
+      'defaults',
+      `case "$3" in location) echo '${this.root}/h/Shots é' ;; *) exit 1 ;; esac`
+    )
+    this.program('osascript', 'echo true')
+    this.program('screencapture', 'exit 0')
     // One repository for each project.
     for (const repo of ['w', 'x']) {
       const git = (...a: string[]): void => {
@@ -198,6 +206,135 @@ done
       git('commit', '-qm', 'first')
       git('branch', 'dev')
     }
+  }
+
+  /** Puts a program in reach, in front of the system's own. */
+  program(name: string, script: string): void {
+    writeFileSync(join(this.root, 'bin', name), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+  }
+
+  /** What went wrong that no screen shows. */
+  readonly problems: string[] = []
+
+  /** Where the system saves captures, for this side. */
+  get shots(): string {
+    return join(this.root, 'h', 'Shots é')
+  }
+
+  trash(path: string): void {
+    rmSync(path)
+  }
+
+  /** A picture of one colour, as large as asked. */
+  shot(path: string, colour: string, size = '640x400'): void {
+    const made = Bun.spawnSync([
+      join(this.root, 'bin', 'ffmpeg'),
+      '-loglevel',
+      'error',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      `testsrc2=s=${size}:d=1,drawbox=c=${colour}@0.6:t=fill`,
+      '-frames:v',
+      '1',
+      path,
+    ])
+    if (made.exitCode !== 0) throw new Error(made.stderr.toString())
+  }
+
+  /** A recording: `filter` is what ffmpeg is to draw. */
+  film(path: string, filter: string, ...more: string[]): void {
+    const made = Bun.spawnSync([
+      join(this.root, 'bin', 'ffmpeg'),
+      '-loglevel',
+      'error',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      filter,
+      '-pix_fmt',
+      'yuv420p',
+      ...more,
+      path,
+    ])
+    if (made.exitCode !== 0) throw new Error(made.stderr.toString())
+  }
+
+  sound(path: string): void {
+    const made = Bun.spawnSync([
+      join(this.root, 'bin', 'ffmpeg'),
+      '-loglevel',
+      'error',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=d=2',
+      path,
+    ])
+    if (made.exitCode !== 0) throw new Error(made.stderr.toString())
+  }
+
+  /** After `wait` milliseconds, that many pictures have to be on the screen. */
+  async placed(count: number, wait: number): Promise<void> {
+    await Bun.sleep(wait)
+    await this.settle(300)
+    if (this.shown.size !== count)
+      this.problems.push(`shows ${this.shown.size} pictures, not ${count}: ${this.pictures()}`)
+  }
+
+  /** Assistants that keep what is pasted into them, the tools for recordings, and a few captures. */
+  captures(): void {
+    for (const tool of ['ffmpeg', 'ffprobe']) {
+      const path = Bun.which(tool)
+      if (path === null) throw new Error(`${tool} is needed for this`)
+      symlinkSync(path, join(this.root, 'bin', tool))
+    }
+    for (const name of ['claude', 'opencode'])
+      this.program(
+        name,
+        `stty raw -echo; printf 'I am ${name}\\033[?2004h'; exec cat >> ${this.root}/pasted`
+      )
+    // The user draws an area: a picture lands where it was asked to.
+    this.program('screencapture', `echo "$*" >> ${this.root}/took; cp ${this.root}/area.png "$2"`)
+    this.shot(join(this.root, 'area.png'), 'orange', '900x500')
+    mkdirSync(this.shots, { recursive: true })
+    this.shot(join(this.shots, 'Capture d’écran 2026-12-24 à 10.10.54.png'), 'red')
+    this.shot(join(this.shots, 'Capture d\'écran it\'s "q" $b.png'), 'green', '300x700')
+    writeFileSync(join(this.shots, 'budget.png'), 'not a capture')
+    this.film(
+      join(this.shots, 'Screen Recording 2026.mov'),
+      "color=c=white:s=1280x720:r=30:d=6,drawbox=x=100:y=100:w=500:h=300:c=blue:t=fill:enable='gte(t,2)',drawbox=x=700:y=400:w=400:h=250:c=red:t=fill:enable='gte(t,4)'",
+      '-vf',
+      "select='not(mod(n,7))+eq(n,60)+eq(n,120)'",
+      '-fps_mode',
+      'vfr'
+    )
+  }
+
+  private read_to = 0
+
+  /** What was pasted since the last time, which has to be `wanted`; `@` is where captures are. */
+  pasted(...wanted: (RegExp | string)[]): void {
+    const file = join(this.root, 'pasted')
+    const all = existsSync(file) ? readFileSync(file) : Buffer.alloc(0)
+    const got = all.subarray(this.read_to).toString('utf8')
+    this.read_to = all.length
+    const parts = got.split('\u001b[201~').filter((p) => p !== '')
+    const bad =
+      parts.length !== wanted.length ||
+      parts.some((p, i) => {
+        const text = p.replace('\u001b[200~', '')
+        const w = wanted[i] ?? ''
+        return !p.startsWith('\u001b[200~') || (typeof w === 'string' ? text !== w : !w.test(text))
+      })
+    // Enter is the user's.
+    if (bad || got.includes('\r') || got.includes('\n'))
+      this.problems.push(
+        `pasted ${JSON.stringify(parts)}, wanted ${wanted.map(String).join(' and ')}`
+      )
   }
 
   /** On top of the environment both sides get. */

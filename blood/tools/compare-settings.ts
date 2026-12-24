@@ -107,6 +107,8 @@ for (const [id, text] of Object.entries(scripts)) {
   writeFileSync(getSetupScriptPath(id), text)
 }
 
+const NOWHERE = -1
+
 const KINDS: Record<string, string> = {
   action: 'Action',
   info: 'Info',
@@ -221,6 +223,8 @@ for (let seed = 1; seed <= seeds; seed++) {
   const mine = JSON.parse(run.stdout.toString())
   // Meant to differ: the section of plugins is gone, and what was a plugin there has rows here.
   const added = new Set([
+    'captures.folder',
+    'captures.offer',
     'git.logCount',
     'git.logLines',
     'git.logMerges',
@@ -236,8 +240,12 @@ for (let seed = 1; seed <= seeds; seed++) {
       .map((h) => `${moved(Number.parseInt(h, 10))}${h.slice(h.indexOf(':'))}`)
   )
   for (const way of ['down', 'up']) {
-    mine[way] = mine[way].filter((_: number, i: number) => !extra.includes(i)).map(moved)
+    // A jump into the section of captures has no counterpart.
+    mine[way] = mine[way]
+      .filter((_: number, i: number) => !extra.includes(i))
+      .map((n: number) => (extra.includes(n) ? NOWHERE : moved(n)))
   }
+  mine.sections = mine.sections.filter((s: any) => s.id !== 'captures')
   for (const s of mine.sections) s.rows = s.rows.filter((r: any) => !added.has(r.id))
   mine.after = mine.after.map((rows: string[][]) => rows.filter((r) => !added.has(r[0] ?? '')))
 
@@ -306,14 +314,15 @@ for (let seed = 1; seed <= seeds; seed++) {
     same(
       `seed ${seed} jumps ${delta}`,
       jumps,
-      jumps.map(
-        (_: number, rowIndex: number) =>
-          (
-            appReducer(
-              { ...open, settings: { rowIndex } },
-              { delta, type: 'settings-jump-section' }
-            ) as any
-          ).settings.rowIndex
+      jumps.map((to: number, rowIndex: number) =>
+        to === NOWHERE
+          ? to
+          : (
+              appReducer(
+                { ...open, settings: { rowIndex } },
+                { delta, type: 'settings-jump-section' }
+              ) as any
+            ).settings.rowIndex
       )
     )
   }

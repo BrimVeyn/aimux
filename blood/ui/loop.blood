@@ -13,7 +13,6 @@ const POLL_MS: i64 = 4000
 const PALETTE_MS: i64 = 200
 /// Between two looks at whether the quotas have come.
 const ASKING_MS: i64 = 100
-const HELPERS: u64 = 3
 
 /// The way to the daemon.
 struct Wire {
@@ -139,17 +138,23 @@ pub fn run(version: str) -> u8 needs {
     let loose: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<Answer> = std.sync.Channel.new(0)
     let dials: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let stopped = std.sync.Atomic.new(0u64)
     let env = std.sys.Env.snapshot()
     // Its directory in `PATH` and the shell's own files are only read and written, so it need not hold up the first frame.
     u.start(.Settle { claude_hooks: u.config.flag("integrations.claudeHooks") })
     scope {
         // Changes to repositories one at a time; everything else beside them.
-        let first = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(serial, answers, waker) } }
-        let a = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker) } }
-        let b = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker) } }
-        let c = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker) } }
+        let first = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(serial, answers, waker, stopped) } }
+        let a = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        let b = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        let c = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
         let d = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve_dials(dials, answers, waker) } }
-        let end = turn_until_done(mut u, move h, wake, serial, loose, dials, answers)
+        // Two more, as taking a capture waits for the user, and so may the first look at their desktop.
+        let e = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        let f = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        let end = turn_until_done(mut u, move h, wake, serial, loose, dials, answers, stopped)
+        // A recording being read is let go of, with what it had written.
+        if u.share.movie is .Some(m) && m.frames.len() == 0 { stopped.store(m.number, .Relaxed); std.sys.Clock.sleep(std.time.millis(400)) }
         let code = finish(end)
         // Work still running is not waited for: git leaves a repository whole when it is cut off.
         std.os.exit(code)
@@ -161,6 +166,8 @@ pub fn run(version: str) -> u8 needs {
         std.tasks.Task.join_ok(move b)
         std.tasks.Task.join_ok(move c)
         std.tasks.Task.join_ok(move d)
+        std.tasks.Task.join_ok(move e)
+        std.tasks.Task.join_ok(move f)
     }
     std.sync.Channel.release(move serial)
     std.sync.Channel.release(move loose)
@@ -170,12 +177,12 @@ pub fn run(version: str) -> u8 needs {
     0
 }
 
-priv fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker)
+priv fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker, stopped: std.sync.Atomic<u64>)
     needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net, terminal.TermWakeSys }
 {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
-        let last = work(job) { (move a: Answer) -> () => {
+        let last = work(job, stopped) { (move a: Answer) -> () => {
             let _ = answers.try_send(move a)
             let _ = waker.wake()
         } }
@@ -218,7 +225,7 @@ priv fn run_here(argv: Vec<str>, cwd: str) -> i64 needs { std.sys.Process } {
 
 priv fn turn_until_done(
     mut u: Ui, move h: terminal.Host, wake: terminal.WakeChannel, serial: std.sync.Channel<Job>, loose: std.sync.Channel<Job>,
-    dials: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>,
+    dials: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, stopped: std.sync.Atomic<u64>,
 ) -> Ending needs { Local, Wires, terminal.TermWakeCtlSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let wire = Wire {}
     let reader = aimux.input.Reader.new()
@@ -271,6 +278,7 @@ priv fn turn_until_done(
             for t in u.take_todo() {
                 match t {
                     .Send { request } => u.tell_daemon(mut wire, request),
+                    .StopMovie { number } => stopped.store(number, .Relaxed),
                     .ReplaceDaemon => { wire.dialling = true; u.start(.Connect { replace: true }) }
                     .Start { job } => {
                         let _ = if job is .Connect { .. } { dials.try_send(job.clone()) } else if job.changes_git() { serial.try_send(job.clone()) } else { loose.try_send(job.clone()) }
@@ -303,7 +311,7 @@ priv fn turn_until_done(
                 out.clear()
                 let _ = terminal.diff(mut u.canvas.grid, mut encoder, mut out)
                 if out.len() > 0 { let _ = h.write(out.view_of()) }
-                let pictures = u.media.changes(u.modal_focus() || u.app.modal.kind is .Help)
+                let pictures = u.media.changes(u.modal_focus() && !(u.app.modal.kind is .Captures | .Recording) || u.app.modal.kind is .Help)
                 if pictures != "" { let _ = h.write(std.bytes.of_str(pictures)) }
                 let want = u.cursor_shape()
                 if want != shape { let _ = h.set_cursor_shape(want); shape = want }
@@ -344,7 +352,12 @@ priv fn turn_until_done(
         if wire.client is .Some(c) && c.wants_write() { wire.flush() }
         loop {
             match move answers.try_recv() {
-                .Ok(a) => { u.take_or_connect(mut wire, move a); dirty = true }
+                .Ok(a) => {
+                    // The folder of captures is looked at all day long, mostly for nothing.
+                    let news = !(a is .Captures { seen, .. } && seen.found is .None)
+                    u.take_or_connect(mut wire, move a)
+                    if news { dirty = true }
+                }
                 .Err(_) => break
             }
         }
@@ -423,6 +436,8 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     if u.open_at.clone() is .Some((t, aim)) && now >= t { u.open_at = .None; u.follow(aim, false) }
     if u.waits.len() > 0 { u.look_at_waits() }
     u.look_at_git()
+    u.look_for_captures()
+    u.hand_out()
     if u.suggest_at is .Some(t) && now >= t { u.suggest_at = .None; u.suggest(false) }
     u.scroll_edge()
     if u.save_at is .Some(t) && now >= t { u.write_out(); changed = changed || u.toasts.len() > 0 }
@@ -450,7 +465,7 @@ priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
     if u.open_at is .Some((t, _)) { due = std.num.min(due, t) }
     if u.save_at is .Some(t) { due = std.num.min(due, t) }
     if u.suggest_at is .Some(t) { due = std.num.min(due, t) }
-    due = std.num.min(due, u.git_due())
+    due = std.num.min(due, std.num.min(u.git_due(), u.share_due()))
     for w in u.waits { due = std.num.min(due, w.at) }
     if u.edge_scroll != 0 && !u.edge_busy { due = std.num.min(due, u.edge_at) }
     due
