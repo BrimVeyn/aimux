@@ -225,7 +225,11 @@ async function scenario(command: string[]): Promise<Record<string, unknown>> {
   return seen
 }
 
-const ts = await scenario(['bun', 'src/index.tsx', 'terminal-manager'])
+const ts = await scenario([
+  'bun',
+  new URL('../../src/index.tsx', import.meta.url).pathname,
+  'terminal-manager',
+])
 const blood = await scenario([binary, 'terminal-manager'])
 let differing = 0
 for (const key of new Set([...Object.keys(ts), ...Object.keys(blood)])) {

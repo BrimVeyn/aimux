@@ -31,12 +31,13 @@ One owner per directory; nobody edits another's. Need something there? Merge the
 write a small local version and say so in your final report. `main.blood` and `package.blood` are
 shared: add only your lines. Commit small and often on your branch.
 
-| Branch         | Directories                                                               |
-| -------------- | ------------------------------------------------------------------------- |
-| `blood/daemon` | `ipc/` (messages, codec, blocking client), `daemon/`, `hooks/`, `status/` |
-| `blood/cli`    | `core/`, `config/`, `catalog/`, `git/`, `cli/`                            |
-| `blood/ui`     | `state/`, `input/`, `ui/`, `theme/`                                       |
-| (done)         | `tm/`                                                                     |
+| Branch           | Directories                                                                                                                 |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `blood/daemon`   | `ipc/` (messages, codec, blocking client), `daemon/`, `hooks/`, `status/`                                                   |
+| `blood/cli`      | `core/`, `config/`, `catalog/`, `git/`, `cli/`                                                                              |
+| `blood/ui`       | `state/`, `input/`, `ui/`, `theme/`                                                                                         |
+| `blood/services` | `usage/`, `diff/`, `settings/`, `plugins/`; and, now that their first owner is done, `ipc/`, `daemon/`, `hooks/`, `status/` |
+| (done)           | `tm/`                                                                                                                       |
 
 Namespaces follow directories: `aimux.ipc`, `aimux.catalog`, …
 
