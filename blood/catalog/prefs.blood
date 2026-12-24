@@ -1,0 +1,334 @@
+/// `aimux.json`: what the app itself remembers for a profile.
+namespace aimux.catalog
+
+/// The file as read. Members are looked at one by one, so a bad one costs itself alone, and what
+/// this build does not know stays.
+pub struct Prefs {
+    pub raw: std.json.Value,
+    /// What was wrong with it, for the doctor.
+    pub issues: Vec<str> = [],
+    /// There was a file and it parsed.
+    pub from_file: bool = false,
+}
+
+pub fn prefs_path() -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/aimux.json" }
+
+pub fn load_prefs() -> Prefs needs { std.sys.Env, std.sys.Fs } {
+    let path = prefs_path()
+    if !aimux.files.exists(path) { return empty_prefs() }
+    match aimux.json.read_file(path) {
+        .Err(why) => {
+            let p = empty_prefs()
+            p.issues.push("failed to load config: $why")
+            p
+        }
+        .Ok(v) => {
+            if v.is_object() { return Prefs { raw: v.clone(), issues: prefs_issues(v), from_file: true } }
+            let p = empty_prefs()
+            p.issues.push("failed to load config: not an object")
+            p
+        }
+    }
+}
+
+priv fn empty_prefs() -> Prefs {
+    let raw = aimux.json.obj()
+    aimux.json.set(mut raw, "customCommands", aimux.json.obj())
+    aimux.json.set(mut raw, "version", aimux.json.int(2))
+    Prefs { raw: move raw }
+}
+
+/// Writes it back. A file that did not parse is set aside first.
+pub fn Prefs.save(p: Prefs) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = prefs_path()
+    if !p.from_file { set_aside_if_bad(path) }
+    let v = p.raw.clone()
+    aimux.json.set(mut v, "version", aimux.json.int(2))
+    aimux.files.write(path, aimux.json.pretty(v))?
+}
+
+priv fn set_aside_if_bad(path: str) needs { std.sys.Fs } {
+    if !aimux.files.exists(path) || aimux.json.read_file(path).is_ok() { return }
+    let bytes = std.sys.Fs.read(path) ?? { return }
+    std.sys.Fs.write_atomic("$path.unreadable", bytes.view_of()) ?? ()
+}
+
+priv fn within(v: std.json.Value, key: str, ok: |f64| -> bool) -> bool {
+    if !aimux.json.has(v, key) { return true }
+    if aimux.json.get_num(v, key) is .Some(n) { ok(n) } else { false }
+}
+
+priv fn one_of(v: std.json.Value, key: str, allowed: Vec<str>) -> bool {
+    if !aimux.json.has(v, key) { return true }
+    if aimux.json.get_text(v, key) is .Some(s) { allowed.contains(s) } else { false }
+}
+
+priv fn flag_or_absent(v: std.json.Value, key: str) -> bool {
+    !aimux.json.has(v, key) || aimux.json.get_bool(v, key) is .Some(_)
+}
+
+priv fn is_git_pane(v: std.json.Value) -> bool {
+    if !v.is_object() { return false }
+    for key in ["ratio", "paneRatio", "embeddedRatio", "diffModeRatio"] {
+        if !within(v, key, { n => n > 0.0 && n < 1.0 }) { return false }
+    }
+    one_of(v, "mode", ["embedded", "pane"]) && one_of(v, "position", ["top", "bottom", "left", "right"])
+        && one_of(v, "fileListMode", ["tree", "flat"]) && flag_or_absent(v, "visible")
+        && flag_or_absent(v, "treeCompaction") && within(v, "prefetchRadius", { n => n >= 0.0 && n <= 50.0 })
+}
+
+priv fn is_sidebar(v: std.json.Value) -> bool {
+    aimux.json.get_bool(v, "visible") is .Some(_) && (aimux.json.get_num(v, "width") ?? 0.0) > 0.0
+}
+
+@derive(Eq, Show)
+pub struct BarWidget {
+    pub id: str,
+    pub grow: f64,
+    pub visible: bool = true,
+    /// A plugin put it here and the user has not moved it.
+    pub placed_by_plugin: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct Bar {
+    pub visible: bool,
+    pub width: f64,
+    pub widgets: Vec<BarWidget>,
+}
+
+/// What stands on either side of the panes.
+@derive(Eq, Show)
+pub struct Bars {
+    pub left: Bar,
+    pub right: Bar,
+}
+
+priv fn read_bar(v: std.json.Value) -> Option<Bar> {
+    if !is_sidebar(v) || !aimux.json.get(v, "widgets").is_array() { return .None }
+    let widgets: Vec<BarWidget> = []
+    for w in aimux.json.items(aimux.json.get(v, "widgets")) {
+        let id = aimux.json.get_text(w, "id") ?? ""
+        let grow = aimux.json.get_num(w, "grow") ?? 0.0
+        let .Some(visible) = aimux.json.get_bool(w, "visible") else { return .None }
+        if id.len() == 0 || grow <= 0.0 || !one_of(w, "placedBy", ["plugin"]) { return .None }
+        widgets.push(BarWidget { id, grow, visible, placed_by_plugin: aimux.json.has(w, "placedBy") })
+    }
+    .Some(Bar {
+        visible: aimux.json.get_bool(v, "visible") ?? true, width: aimux.json.get_num(v, "width") ?? 28.0,
+        widgets: move widgets,
+    })
+}
+
+priv fn read_bars(v: std.json.Value) -> Option<Bars> {
+    let left = read_bar(aimux.json.get(v, "left"))?
+    let right = read_bar(aimux.json.get(v, "right"))?
+    .Some(Bars { left: move left, right: move right })
+}
+
+priv fn Bar.to_value(b: Bar) -> std.json.Value {
+    let widgets: Vec<std.json.Value> = []
+    for w in b.widgets {
+        let v = aimux.json.obj()
+        aimux.json.set(mut v, "grow", aimux.json.num(w.grow))
+        aimux.json.set_text(mut v, "id", w.id)
+        if w.placed_by_plugin { aimux.json.set_text(mut v, "placedBy", "plugin") }
+        aimux.json.set(mut v, "visible", aimux.json.boolean(w.visible))
+        widgets.push(move v)
+    }
+    let v = aimux.json.obj()
+    aimux.json.set(mut v, "visible", aimux.json.boolean(b.visible))
+    aimux.json.set(mut v, "widgets", aimux.json.list(move widgets))
+    aimux.json.set(mut v, "width", aimux.json.num(b.width))
+    v
+}
+
+/// The `gitPane` block, `Null` when it is absent or malformed; the oldest spelling was two members at
+/// the top.
+pub fn Prefs.git_pane(p: Prefs) -> std.json.Value {
+    let v = aimux.json.get(p.raw, "gitPane")
+    if is_git_pane(v) { return v }
+    let visible = aimux.json.get_bool(p.raw, "gitPanelVisible")
+    let ratio = aimux.json.get_num(p.raw, "gitPanelRatio")
+    if ratio is .Some(n) && (n <= 0.0 || n >= 1.0) { ratio = .None }
+    if visible is .None && ratio is .None { return .Null }
+    let out = aimux.json.obj()
+    let share = aimux.json.num(ratio ?? 0.5)
+    aimux.json.set(mut out, "embeddedRatio", share.clone())
+    aimux.json.set_text(mut out, "mode", "embedded")
+    aimux.json.set(mut out, "paneRatio", share.clone())
+    aimux.json.set_text(mut out, "position", "bottom")
+    aimux.json.set(mut out, "ratio", move share)
+    aimux.json.set(mut out, "visible", aimux.json.boolean(visible ?? true))
+    out
+}
+
+/// The bars, or the ones an install from before them had: a sidebar and a git pane.
+pub fn Prefs.bars(p: Prefs) -> Bars {
+    if read_bars(aimux.json.get(p.raw, "bars")) is .Some(b) { return b }
+    let sidebar = aimux.json.get(p.raw, "sidebar")
+    let has_sidebar = is_sidebar(sidebar)
+    let git = p.git_pane()
+    let ratio = aimux.json.get_num(git, "ratio")
+    let position = aimux.json.get_text(git, "position") ?? ""
+    let grow = std.f64.floor((aimux.json.get_num(git, "embeddedRatio") ?? (ratio ?? 0.5)) * 100.0 + 0.5)
+    if grow < 1.0 { grow = 1.0 }
+    let rest = if 100.0 - grow < 1.0 { 1.0 } else { 100.0 - grow }
+    let git_widget = BarWidget { id: "git", grow, visible: aimux.json.get_bool(git, "visible") ?? true }
+    let projects = BarWidget { id: "projects", grow: rest }
+    let width = if has_sidebar { aimux.json.get_num(sidebar, "width") ?? 28.0 } else { 28.0 }
+    let visible = if has_sidebar { aimux.json.get_bool(sidebar, "visible") ?? true } else { true }
+    if (aimux.json.get_text(git, "mode") ?? "") == "pane" && position == "right" {
+        projects.grow = 100.0
+        git_widget.grow = 100.0
+        let share = aimux.json.get_num(git, "paneRatio") ?? (ratio ?? 0.5)
+        return Bars {
+            left: Bar { visible, width, widgets: [projects] },
+            right: Bar { visible: true, width: std.f64.floor(share * 80.0 + 0.5), widgets: [git_widget] },
+        }
+    }
+    let widgets: Vec<BarWidget> = if position == "top" { [git_widget, projects] } else { [projects, git_widget] }
+    Bars { left: Bar { visible, width, widgets }, right: Bar { visible: false, width: 40.0, widgets: [] } }
+}
+
+/// Also writes the `sidebar` an older build looks for.
+pub fn Prefs.set_bars(mut p: Prefs, b: Bars) {
+    let v = aimux.json.obj()
+    aimux.json.set(mut v, "left", b.left.to_value())
+    aimux.json.set(mut v, "right", b.right.to_value())
+    aimux.json.set(mut p.raw, "bars", move v)
+    let side = aimux.json.obj()
+    aimux.json.set(mut side, "visible", aimux.json.boolean(b.left.visible))
+    aimux.json.set(mut side, "width", aimux.json.num(b.left.width))
+    aimux.json.set(mut p.raw, "sidebar", move side)
+}
+
+/// Replaces the git panel's block with the three preferences that still live there.
+pub fn Prefs.set_git_pane(mut p: Prefs, file_list_mode: str, diff_mode_ratio: f64, tree_compaction: bool) {
+    let v = aimux.json.obj()
+    aimux.json.set(mut v, "diffModeRatio", aimux.json.num(diff_mode_ratio))
+    aimux.json.set_text(mut v, "fileListMode", file_list_mode)
+    aimux.json.set(mut v, "treeCompaction", aimux.json.boolean(tree_compaction))
+    aimux.json.set(mut p.raw, "gitPane", move v)
+}
+
+/// The command line each assistant was last started with, by assistant id.
+pub fn Prefs.custom_commands(p: Prefs) -> Vec<(str, str)> {
+    let v = aimux.json.get(p.raw, "customCommands")
+    let out: Vec<(str, str)> = []
+    if !is_text_map(v) { return out }
+    for m in aimux.json.into_members(v) { out.push((m.0.clone(), m.1.as_str() ?? "")) }
+    out
+}
+
+pub fn Prefs.set_custom_command(mut p: Prefs, assistant: str, command: str) {
+    let v = aimux.json.get(p.raw, "customCommands")
+    if !v.is_object() { v = aimux.json.obj() }
+    aimux.json.set_text(mut v, assistant, command)
+    aimux.json.set(mut p.raw, "customCommands", move v)
+}
+
+priv fn is_text_map(v: std.json.Value) -> bool {
+    if !v.is_object() { return false }
+    for m in aimux.json.into_members(v.clone()) {
+        if m.0.len() == 0 || !m.1.is_str() { return false }
+    }
+    true
+}
+
+/// The theme as stored. Ids of themes since renamed are the theme owner's to translate.
+pub fn Prefs.theme_id(p: Prefs) -> Option<str> { aimux.json.get_text(p.raw, "themeId") }
+
+pub fn Prefs.set_theme_id(mut p: Prefs, id: str) { aimux.json.set_text(mut p.raw, "themeId", id) }
+
+pub fn Prefs.theme_transparent(p: Prefs) -> Option<bool> { aimux.json.get_bool(p.raw, "themeTransparent") }
+
+pub fn Prefs.set_theme_transparent(mut p: Prefs, on: bool) {
+    aimux.json.set(mut p.raw, "themeTransparent", aimux.json.boolean(on))
+}
+
+/// `dark` or `light`.
+pub fn Prefs.theme_mode(p: Prefs) -> Option<str> {
+    if aimux.json.get_text(p.raw, "themeMode") is .Some(m) && (m == "dark" || m == "light") { .Some(m) } else { .None }
+}
+
+pub fn Prefs.set_theme_mode(mut p: Prefs, mode: str) { aimux.json.set_text(mut p.raw, "themeMode", mode) }
+
+pub fn Prefs.project_bar_visible(p: Prefs) -> Option<bool> {
+    let key = if aimux.json.has(p.raw, "projectBarVisible") { "projectBarVisible" } else { "sessionBarVisible" }
+    aimux.json.get_bool(p.raw, key)
+}
+
+pub fn Prefs.set_project_bar_visible(mut p: Prefs, on: bool) {
+    aimux.json.set(mut p.raw, "projectBarVisible", aimux.json.boolean(on))
+}
+
+pub fn Prefs.skipped_update(p: Prefs) -> Option<str> {
+    if aimux.json.get_text(p.raw, "skippedUpdateVersion") is .Some(v) && v.len() > 0 { .Some(v) } else { .None }
+}
+
+pub fn Prefs.set_skipped_update(mut p: Prefs, version: str) {
+    aimux.json.set_text(mut p.raw, "skippedUpdateVersion", version)
+}
+
+/// Whether branches left behind by old worktrees were cleaned up, which is done once.
+pub fn Prefs.pruned_branches(p: Prefs) -> bool { aimux.json.get_bool(p.raw, "prunedOrphanAimuxBranches") ?? false }
+
+pub fn Prefs.set_pruned_branches(mut p: Prefs) {
+    aimux.json.set(mut p.raw, "prunedOrphanAimuxBranches", aimux.json.boolean(true))
+}
+
+/// The snapshot of the only project there was before the catalog.
+pub fn Prefs.project_snapshot(p: Prefs) -> Option<std.json.Value> {
+    let v = aimux.json.get(p.raw, "projectSnapshot")
+    if v.is_object() && is_snapshot(v) { .Some(v) } else { .None }
+}
+
+/// What the settings screen stored for a row: a flag, a number or a text. `None` means the user never
+/// touched it, which is not the same as off.
+pub fn Prefs.setting(p: Prefs, id: str) -> Option<std.json.Value> {
+    let v = aimux.json.get(aimux.json.get(p.raw, "settings"), id)
+    if v.is_bool() || v.is_str() || v.is_number() { .Some(v) } else { .None }
+}
+
+/// Stores a row's value, or with `None` goes back to the default.
+pub fn Prefs.set_setting(mut p: Prefs, id: str, value: Option<std.json.Value>) {
+    let v = aimux.json.get(p.raw, "settings")
+    if !v.is_object() { v = aimux.json.obj() }
+    aimux.json.set_opt(mut v, id, value)
+    aimux.json.set(mut p.raw, "settings", move v)
+}
+
+priv fn prefs_issues(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let version = aimux.json.get(v, "version")
+    if aimux.json.has(v, "version") && (version.as_f64() ?? 0.0) != 2.0 {
+        out.push("unsupported config version ${if version.as_str() is .Some(s) { s } else { version.encode() }}")
+    }
+    let check: Vec<(str, bool)> = [
+        ("customCommands", is_text_map(aimux.json.get(v, "customCommands"))),
+        ("themeId", aimux.json.get(v, "themeId").is_str()),
+        ("themeTransparent", aimux.json.get(v, "themeTransparent").is_bool()),
+        ("themeMode", one_of(v, "themeMode", ["dark", "light"])),
+        ("gitPane", is_git_pane(aimux.json.get(v, "gitPane"))),
+        ("sidebar", is_sidebar(aimux.json.get(v, "sidebar"))),
+        ("bars", read_bars(aimux.json.get(v, "bars")) is .Some(_)),
+        ("projectBarVisible", aimux.json.get(v, "projectBarVisible").is_bool()),
+        ("projectSnapshot", is_snapshot(aimux.json.get(v, "projectSnapshot"))),
+    ]
+    for c in check { if aimux.json.has(v, c.0) && !c.1 { out.push("ignored invalid ${c.0}") } }
+    let settings = aimux.json.get(v, "settings")
+    if aimux.json.has(v, "settings") && !settings.is_object() { out.push("ignored invalid settings") }
+    let dropped: u64 = 0
+    for m in aimux.json.into_members(move settings) {
+        if !m.1.is_bool() && !m.1.is_str() && !m.1.is_number() { dropped += 1 }
+    }
+    if dropped > 0 { out.push("ignored $dropped invalid setting(s)") }
+    if aimux.json.has(v, "skippedUpdateVersion") && (aimux.json.get_text(v, "skippedUpdateVersion") ?? "").len() == 0 {
+        out.push("ignored invalid skippedUpdateVersion")
+    }
+    if aimux.json.has(v, "workspaceTemplates") || aimux.json.has(v, "worktreeTemplates") {
+        out.push("workspaceTemplates was removed — use a per-project setup script instead")
+    }
+    out
+}

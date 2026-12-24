@@ -1,0 +1,198 @@
+/// Where aimux puts the worktrees it makes, and how it names them.
+namespace aimux.worktrees
+
+/// Where worktrees went before they moved out of `/tmp`. Still recognised, never used.
+const LEGACY_ROOT: str = "/tmp/aimux-wt"
+const MAX_SLUG: u64 = 24
+/// Inside `<root>/<project>`: the repository that owns the name, so a second checkout called the same
+/// takes `<project>-1`.
+const MARKER: str = ".aimux-repo"
+const MAX_PROJECT_SUFFIX: u64 = 100
+
+/// Letters with a diacritic, in the order of `PLAIN`, the letters without.
+const ACCENTED: str = "ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿĀāĂăĄąĆćĈĉĊċČčĎďĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĨĩĪīĬĭĮįİĴĵĶķĹĺĻļĽľŃńŅņŇňŌōŎŏŐőŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžƠơƯưǍǎǏǐǑǒǓǔǕǖǗǘǙǚǛǜǞǟǠǡǦǧǨǩǪǫǬǭǰǴǵǸǹǺǻȀȁȂȃȄȅȆȇȈȉȊȋȌȍȎȏȐȑȒȓȔȕȖȗȘșȚțȞȟȦȧȨȩȪȫȬȭȮȯȰȱȲȳḀḁḂḃḄḅḆḇḈḉḊḋḌḍḎḏḐḑḒḓḔḕḖḗḘḙḚḛḜḝḞḟḠḡḢḣḤḥḦḧḨḩḪḫḬḭḮḯḰḱḲḳḴḵḶḷḸḹḺḻḼḽḾḿṀṁṂṃṄṅṆṇṈṉṊṋṌṍṎṏṐṑṒṓṔṕṖṗṘṙṚṛṜṝṞṟṠṡṢṣṤṥṦṧṨṩṪṫṬṭṮṯṰṱṲṳṴṵṶṷṸṹṺṻṼṽṾṿẀẁẂẃẄẅẆẇẈẉẊẋẌẍẎẏẐẑẒẓẔẕẖẗẘẙẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹ"
+const PLAIN: str = "AAAAAACEEEEIIIINOOOOOUUUUYaaaaaaceeeeiiiinooooouuuuyyAaAaAaCcCcCcCcDdEeEeEeEeEeGgGgGgGgHhIiIiIiIiIJjKkLlLlLlNnNnNnOoOoOoRrRrRrSsSsSsSsTtTtUuUuUuUuUuUuWwYyYZzZzZzOoUuAaIiOoUuUuUuUuUuAaAaGgKkOoOojGgNnAaAaAaEeEeIiIiOoOoRrRrUuUuSsTtHhAaEeOoOoOoOoYyAaBbBbBbCcDdDdDdDdDdEeEeEeEeEeFfGgHhHhHhHhHhIiIiKkKkKkLlLlLlLlMmMmMmNnNnNnNnOoOoOoOoPpPpRrRrRrRrSsSsSsSsSsTtTtTtTtUuUuUuUuUuVvVvWwWwWwWwWwXxXxYyZzZzZzhtwyAaAaAaAaAaAaAaAaAaAaAaAaEeEeEeEeEeEeEeEeIiIiOoOoOoOoOoOoOoOoOoOoOoOoUuUuUuUuUuUuUuYyYyYyYy"
+
+pub fn root() -> str needs { std.sys.Env } {
+    let asked = std.sys.Env.var("AIMUX_WORKTREE_ROOT") ?? ""
+    if asked.len() > 0 { return asked }
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if data.len() == 0 { data = "${std.sys.Env.var("HOME") ?? "."}/.local/share" }
+    std.path.normalize("$data/aimux/worktrees")
+}
+
+/// `améliorer` becomes `ameliorer`: accents slug as letters, not as separators.
+pub fn fold_diacritics(input: str) -> str {
+    let table: Vec<u32> = []
+    for c in ACCENTED.chars() {
+        let cp: u32 = c
+        table.push(cp)
+    }
+    let out: str = ""
+    for c in input.chars() {
+        let cp: u32 = c
+        if cp == 94 || cp == 96 || (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x2b0 && cp <= 0x2ff) { continue }
+        if cp == 0xa8 || cp == 0xaf || cp == 0xb4 || cp == 0xb7 || cp == 0xb8 { continue }
+        if cp >= 0xc0 && (try table.index_of(cp)).ok() is .Some(at) {
+            out.push(PLAIN[at..at + 1])
+        } else {
+            out.push_scalar(cp)
+        }
+    }
+    out
+}
+
+priv fn is_plain(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '.' || b == '_' || b == '-' }
+
+/// A name as one directory of a path, `worktree` when nothing of it can be kept.
+pub fn sanitize_segment(input: str) -> str { sanitize_to(input, MAX_SLUG) }
+
+pub fn sanitize_to(input: str, max: u64) -> str {
+    let folded = fold_diacritics(input).trim()
+    let kept = std.bytes.Bytes.new()
+    let in_run = false
+    for i in 0..folded.len() {
+        let b = folded.byte(i)
+        if is_plain(b) {
+            kept.push_byte(b)
+            in_run = false
+        } else if !in_run {
+            kept.push_byte('-')
+            in_run = true
+        }
+    }
+    // Two dots or more would climb out of the directory.
+    let text = kept.to_str() ?? ""
+    let out: str = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let j = i
+        while j < text.len() && text.byte(j) == '.' { j += 1 }
+        if j - i >= 2 {
+            out.push("-")
+            i = j
+        } else {
+            out.push(text[i..i + 1])
+            i += 1
+        }
+    }
+    out = out.trim_bytes({ b => b == '-' })
+    if out.len() == 0 { out = "worktree" }
+    if out.len() > max { out = out[0..max].clone() }
+    let end = out.rskip_bytes(out.len(), { b => b == '-' || b == '_' || b == '.' })
+    if end == 0 { "worktree" } else { out[0..end].clone() }
+}
+
+/// The first `length` hex digits of a SHA-1.
+pub fn short_hash(input: str, length: u64) -> str {
+    let digest = std.crypto.sha1(std.bytes.of_str(input).view_of())
+    let out: str = ""
+    for b in digest { out.push_hex_u64(b.to_u64(), 2) }
+    out[0..length].clone()
+}
+
+/// A path made absolute and folded, without following links.
+pub fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if std.path.is_abs(path) { return std.path.normalize(path) }
+    std.path.normalize("${std.sys.Fs.resolve(".") ?? "/"}/$path")
+}
+
+/// The hashed place a worktree gets when no colour is free.
+pub fn hashed_path(repo_root: str, workspace_name: str, workspace_id: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let repo = short_hash(absolute(repo_root), 8)
+    "${root()}/r-$repo/${sanitize_segment(workspace_name)}-${short_hash(workspace_id, 5)}"
+}
+
+/// `<root>/<project>`, or the first `<project>-N` no other repository owns; made and marked as ours.
+priv fn project_dir(repo_root: str, project: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let base = sanitize_segment(project)
+    let owner = absolute(repo_root)
+    for suffix in 0..MAX_PROJECT_SUFFIX {
+        let dir = if suffix == 0 { "${root()}/$base" } else { "${root()}/$base-$suffix" }
+        let marker = "$dir/$MARKER"
+        let claimed = (aimux.files.read(marker) ?? "").trim()
+        if claimed == owner { return .Some(dir) }
+        if claimed.len() > 0 { continue }
+        if (try aimux.files.write(marker, owner)).is_err() { return .None }
+        return .Some(dir)
+    }
+    .None
+}
+
+/// Where a new worktree goes, and the colour that names it if one was free.
+@derive(Eq, Show)
+pub struct Slot {
+    pub path: str,
+    pub color: Option<str> = .None,
+}
+
+/// Picks a free colour for a new worktree of `project`. The directory listing is the register, so a
+/// colour is free again once its workspace is gone; `reserved` are names taken elsewhere, such as
+/// branches that outlived their worktree. Anything going wrong means the hashed path.
+pub fn allocate(repo_root: str, project: str, workspace_name: str, workspace_id: str, reserved: Vec<str>) -> Slot needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if project_dir(repo_root, project) is .Some(dir) {
+        let taken: Set<str> = Set.new()
+        for name in reserved { taken.insert(name.clone()) }
+        let entries = std.sys.Fs.list(dir) ?? []
+        for e in entries { taken.insert(e.name.clone()) }
+        let free: Vec<str> = []
+        for c in aimux.colors.COLORS {
+            if !taken.contains(c.0) { free.push(c.0.clone()) }
+        }
+        if free.len() > 0 {
+            let color = free[aimux.ids.random_below(free.len())].clone()
+            aimux.colors.record(color)
+            return Slot { path: "$dir/$color", color: .Some(color) }
+        }
+    }
+    Slot { path: hashed_path(repo_root, workspace_name, workspace_id) }
+}
+
+/// macOS keeps `/tmp` under `/private`: both spellings name the same place.
+priv fn plain_tmp(path: str) -> str {
+    if path == "/private/tmp" || path.starts_with("/private/tmp/") { path[8..path.len()].clone() } else { path.clone() }
+}
+
+pub fn is_inside_root(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let target = "${plain_tmp(absolute(path))}/"
+    target.starts_with("${plain_tmp(absolute(root()))}/") || target.starts_with("$LEGACY_ROOT/")
+}
+
+/// The colour a workspace of ours is named after.
+pub fn color_of(path: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if !is_inside_root(path) { return .None }
+    let name = std.path.file_name(absolute(path)) ?? ""
+    if aimux.colors.hex(name) is .Some(_) { .Some(name) } else { .None }
+}
+
+/// Makes the directory a worktree goes in, refusing one that leads outside our root.
+pub fn check_path(path: str) needs { std.sys.Env, std.sys.Fs } fails { aimux.git.Failed } {
+    let top = root()
+    std.sys.Fs.make_dir_all(top) ?? ()
+    let real = try { std.sys.Fs.stat(top)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+    if !real { fail aimux.git.Failed { message: "unsafe Aimux worktree root: $top" } }
+    if !is_inside_root(path) {
+        fail aimux.git.Failed { message: "refusing worktree path outside Aimux worktree root: $path" }
+    }
+    let parent = std.path.parent(absolute(path)) ?? top
+    try {
+        std.sys.Fs.make_dir_all(parent)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail aimux.git.Failed { message: "${aimux.files.why(kind)}, mkdir '$parent'" }
+    }
+    let real_root = std.sys.Fs.resolve(top) ?? top
+    let real_parent = std.sys.Fs.resolve(parent) ?? parent
+    if !"$real_parent/".starts_with("$real_root/") {
+        fail aimux.git.Failed { message: "unsafe Aimux worktree parent: $real_parent" }
+    }
+}
+
+/// Drops the per-repository directory of a removed worktree when nothing but our marker is left.
+pub fn prune_empty_parent(path: str) needs { std.sys.Env, std.sys.Fs } {
+    if !is_inside_root(path) { return }
+    let parent = std.path.parent(absolute(path)) ?? ""
+    if parent.len() == 0 || parent == absolute(root()) || !is_inside_root(parent) { return }
+    let entries = std.sys.Fs.list(parent) ?? []
+    if entries.len() == 1 && entries[0].name == MARKER { std.sys.Fs.remove("$parent/$MARKER") ?? () }
+    std.sys.Fs.remove(parent) ?? ()
+}

@@ -1,0 +1,46 @@
+/// Worktrees and branches.
+namespace aimux.git
+
+/// One entry of `git worktree list`. The repository's own checkout comes first.
+@derive(Eq, Show)
+pub struct Worktree {
+    pub path: str,
+    pub head: Option<str> = .None,
+    pub branch: Option<str> = .None,
+    pub bare: bool = false,
+    pub detached: bool = false,
+    pub locked: bool = false,
+    /// Its directory is gone and git would forget it.
+    pub prunable: bool = false,
+}
+
+priv fn after(line: str, prefix: str) -> Option<str> {
+    if line.starts_with(prefix) { .Some(line[prefix.len()..line.len()].clone()) } else { .None }
+}
+
+pub fn parse_worktrees(porcelain: str) -> Vec<Worktree> {
+    let out: Vec<Worktree> = []
+    for line in porcelain.split("\n") {
+        if after(line, "worktree ") is .Some(path) {
+            out.push(Worktree { path })
+            continue
+        }
+        if out.len() == 0 { continue }
+        let at = out.len() - 1
+        if after(line, "HEAD ") is .Some(head) { out[at].head = .Some(head) }
+        if after(line, "branch ") is .Some(name) {
+            out[at].branch = .Some(after(name, "refs/heads/") ?? name.clone())
+        }
+        if line == "bare" { out[at].bare = true }
+        if line == "detached" { out[at].detached = true }
+        if line.starts_with("locked") { out[at].locked = true }
+        if line.starts_with("prunable") { out[at].prunable = true }
+    }
+    out
+}
+
+/// Every worktree of the repository `cwd` is in; none when it is not in one.
+pub fn list_worktrees(cwd: str) -> Vec<Worktree> needs { std.sys.Process, std.sys.Env } {
+    let out = run(cwd, ["worktree", "list", "--porcelain"])
+    if out.ok() { parse_worktrees(out.stdout) } else { [] }
+}
