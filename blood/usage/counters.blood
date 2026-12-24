@@ -1,0 +1,143 @@
+/// What aimux counts about its own use, per local day, in `usage-counters.json`. Counts and nothing
+/// else: `keys` is a number of key presses, with no idea of which. Nothing of it leaves the machine.
+namespace aimux.usage
+
+pub const COUNTERS_VERSION: i64 = 1
+priv const FLUSH_EVERY_MS: i64 = 30000
+
+/// The counters, by the names they have in the file. Each adds up over the day, except the longest
+/// run, which is the largest seen.
+pub const DAEMON_RESTARTS: str = "daemonRestarts"
+pub const KEYS: str = "keys"
+pub const RUNS_STARTED: str = "runsStarted"
+pub const SCROLL_LINES: str = "scrollLines"
+pub const SNIPPETS_FIRED: str = "snippetsFired"
+pub const SPLITS_HORIZONTAL: str = "splitsHorizontal"
+pub const SPLITS_VERTICAL: str = "splitsVertical"
+pub const TABS_OPENED: str = "tabsOpened"
+pub const UPTIME_MS: str = "uptimeMs"
+pub const WORKSPACES_CREATED: str = "workspacesCreated"
+pub const LONGEST_RUN_MS: str = "longestRunMs"
+
+pub fn counters_path() -> str needs { std.sys.Env } { "${aimux.env.home()}/.config/aimux/usage-counters.json" }
+
+/// `YYYY-MM-DD` to the counters of that day; empty when there is no file, or none that can be read.
+pub fn read_counters() -> Map<str, Map<str, i64>> needs { std.sys.Fs, std.sys.Env } {
+    let (v, _) = read_versioned(counters_path(), "days", COUNTERS_VERSION)
+    let out: Map<str, Map<str, i64>> = Map.new()
+    for d in aimux.json.into_members(aimux.json.get(v, "days")) { out.insert(d.0.clone(), read_counts(d.1)) }
+    out
+}
+
+/// Adds `deltas` to a day of the file, and raises its longest run. Two instances may do so in turn:
+/// each brings its own share. `false` when nothing was written.
+pub fn save_counters(day: str, deltas: Map<str, i64>, longest_run: i64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = counters_path()
+    let (file, version) = read_versioned(path, "days", COUNTERS_VERSION)
+    if version > COUNTERS_VERSION || version < 1 { return false }
+    let days = aimux.json.get(file, "days")
+    if !(days is .Object { .. }) { days = aimux.json.obj() }
+    let of_day = aimux.json.get(days, day)
+    if !(of_day is .Object { .. }) { of_day = aimux.json.obj() }
+    for i in 0..deltas.len() {
+        let by = deltas.values_view()[i]
+        let key = deltas.keys_view()[i]
+        if by != 0 { aimux.json.set(mut of_day, key, aimux.json.int(whole(of_day, key) + by)) }
+    }
+    if longest_run > 0 {
+        aimux.json.set(mut of_day, LONGEST_RUN_MS, aimux.json.int(std.num.max(whole(of_day, LONGEST_RUN_MS), longest_run)))
+    }
+    aimux.json.set(mut days, day, of_day)
+    aimux.json.set(mut file, "days", days)
+    aimux.json.set(mut file, "version", aimux.json.int(COUNTERS_VERSION))
+    try { aimux.files.write(path, aimux.json.pretty(file))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Counts for a command that ends at once, straight to the file.
+pub fn record_once(key: str, by: i64, now: i64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let one: Map<str, i64> = Map.new()
+    one.insert(key.clone(), by)
+    save_counters(day_key(Zone.load().day(now)), one, 0)
+}
+
+/// The counters of a running UI. `add` only adds in memory, so it may sit on the path of every key;
+/// the loop calls `tick` when it likes and `flush` on its way out.
+pub struct Counters {
+    pending: Map<str, i64>,
+    started: i64,
+    accrued: i64,
+    zone: Zone,
+}
+
+pub fn Counters.start(now: i64, move zone: Zone) -> Counters {
+    let c = Counters { pending: Map.new(), started: now, accrued: now, zone }
+    c.add(RUNS_STARTED, 1)
+    c
+}
+
+pub fn Counters.add(mut c: Counters, key: str, by: i64) { if by != 0 { bump(mut c.pending, key, by) } }
+
+/// Writes what is pending if half a minute went by since the last time.
+pub fn Counters.tick(mut c: Counters, now: i64) needs { std.sys.Fs, std.sys.Env } {
+    if now - c.accrued >= FLUSH_EVERY_MS { c.flush(now) }
+}
+
+/// Writes what is pending and the time since the last write; keeps it for later if that fails.
+pub fn Counters.flush(mut c: Counters, now: i64) needs { std.sys.Fs, std.sys.Env } {
+    let deltas = c.pending.clone()
+    let elapsed = std.num.max(now - c.accrued, 0)
+    if elapsed > 0 { bump(mut deltas, UPTIME_MS, elapsed) }
+    if deltas.len() == 0 { return }
+    if save_counters(day_key(c.zone.day(now)), deltas, now - c.started) {
+        c.pending = Map.new()
+        c.accrued = now
+    }
+}
+
+// ---- Adding up
+
+pub fn counted(days: Map<str, Map<str, i64>>, day: str, key: str) -> i64 {
+    if days.get_view_str(day) is .Some(d) { d.lookup_str(key) ?? 0 } else { 0 }
+}
+
+@derive(Eq, Show)
+pub struct CounterSummary {
+    pub best: Peak = Peak {},
+    /// Days with any.
+    pub days: i64 = 0,
+    pub today: i64 = 0,
+    pub total: i64 = 0,
+}
+
+pub fn counter_summary(days: Map<str, Map<str, i64>>, key: str, today: str) -> CounterSummary {
+    let out = CounterSummary { best: counter_peak(days, key), today: counted(days, today, key) }
+    for d in days.values_view() {
+        let value = d.lookup_str(key) ?? 0
+        if value <= 0 { continue }
+        out.days += 1
+        out.total += value
+    }
+    out
+}
+
+pub fn counter_peak(days: Map<str, Map<str, i64>>, key: str) -> Peak {
+    let out = Peak {}
+    for i in 0..days.len() {
+        let value = (days.values_view()[i].lookup_str(key) ?? 0).to_f64()
+        if value > out.value { out = Peak { day: days.keys_view()[i].clone(), value } }
+    }
+    out
+}
+
+pub fn counter_total(days: Map<str, Map<str, i64>>, key: str) -> i64 {
+    let out: i64 = 0
+    for d in days.values_view() { out += d.lookup_str(key) ?? 0 }
+    out
+}
+
+/// One value for each of the `count` days ending `today`, oldest first.
+pub fn counter_days(days: Map<str, Map<str, i64>>, count: u64, today: std.time.Date, key: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..count { out.push(counted(days, day_key(std.time.add_days(today, i.to_i64() + 1 - count.to_i64())), key)) }
+    out
+}

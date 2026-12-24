@@ -14,9 +14,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
-const binary = process.argv[2]
+const binary = process.argv[2] === undefined ? undefined : resolve(process.argv[2])
 if (binary === undefined) throw new Error('usage: compare-cli.ts BINARY [ts|blood] [WORD]')
 const daemonSide = process.argv[3] ?? 'ts'
 const word = process.argv[4] ?? ''
@@ -95,8 +95,17 @@ const catalogue = (projects: Json[]): void =>
 /** What help no longer lists: the commands for plugins written in JavaScript. */
 const dropped = /^ +aimux plugin (new|search|services|restart-service|reload|doctor) .*\n/gm
 
-/** What only plugins written in JavaScript have, and the ones aimux has built in now. */
-const gone = new Set(['daemon', 'error', 'errors', 'halves', 'missing', 'running', 'state'])
+/** What is only said of plugins written in JavaScript, and the ones aimux has built in now. */
+const gone = new Set([
+  'daemon',
+  'error',
+  'errors',
+  'halves',
+  'missing',
+  'running',
+  'state',
+  'unsupported',
+])
 function onlyPrograms(value: any, key = ''): any {
   if (Array.isArray(value)) {
     return value

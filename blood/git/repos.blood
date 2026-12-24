@@ -40,8 +40,26 @@ priv fn descend(root: str, rel: str, left: i64, mut out: Vec<Repo>) needs { std.
     }
 }
 
-/// The order people expect of names: letters before their case, `a B c`.
+/// ASCII marks in the order dictionaries of names put them: before digits, which come before letters.
+const MARKS: str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+
+priv fn sort_weight(b: u8) -> u64 {
+    if b >= 'a' && b <= 'z' { return 200 + (b - 'a').to_u64() }
+    if b >= '0' && b <= '9' { return 100 + (b - '0').to_u64() }
+    if b >= 128 { return 300 + (b).to_u64() }
+    if b == ' ' { return 1 }
+    let at = std.bytes.find_byte(MARKS, 0, MARKS.len(), b)
+    if at < MARKS.len() { 2 + at } else { 0 }
+}
+
+/// The order people expect of names: marks, digits, letters before their case, `_ - . / 1 a B c`.
 pub fn locale_cmp(a: str, b: str) -> Ordering {
-    let folded = std.text.cmp(std.text.ascii_lower_str(a), std.text.ascii_lower_str(b))
-    if folded is .Equal { std.text.cmp(b, a) } else { folded }
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let x = sort_weight(std.text.ascii_lower(a.byte(i)))
+        let y = sort_weight(std.text.ascii_lower(b.byte(i)))
+        if x != y { return if x < y { .Less } else { .Greater } }
+    }
+    if a.len() != b.len() { return if a.len() < b.len() { .Less } else { .Greater } }
+    std.text.cmp(b, a)
 }

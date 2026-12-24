@@ -1,0 +1,317 @@
+/// Prints what the modules without a screen work out, as JSON, for the comparison scripts beside this
+/// file. It is a program of its own (`blood build aimux.probe.main`), and no part of `aimux`.
+namespace aimux.probe
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let part = args.get_cloned(0) ?? ""
+        let rest = args.slice(std.num.min(1, args.len()), args.len())
+        let out = match part {
+            "usage" => usage(rest),
+            "diff" => diff(rest),
+            "markdown" => markdown(rest),
+            "settings" => settings(rest),
+            "mode" => mode(rest),
+            "bench-diff" => bench_diff(rest),
+            _ => "",
+        }
+        if out.len() == 0 {
+            std.sys.Stdio.eprintln("usage: probe usage | diff | markdown | mode | settings | bench-diff …")
+            return 2
+        }
+        std.sys.Stdio.write_out("$out\n") ?? ()
+        0
+    }
+}
+
+@derive(std.Json)
+priv struct UsageReport {
+    pages: Vec<aimux.usage.Page>,
+    calendar: aimux.usage.Calendar,
+    palette: aimux.usage.Palette,
+    days: Vec<aimux.usage.DayDetails>,
+    lines: Vec<Vec<str>>,
+    quotas: Vec<aimux.usage.ToolQuota>,
+}
+
+/// `usage NOW_MS WIDTH DAY…`: the pages over the files of `HOME`, and the quotas in its cache.
+priv fn usage(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let now = std.num.parse_i64(args.get_cloned(0) ?? "") ?? 0
+    let width = std.num.parse_u64(args.get_cloned(1) ?? "") ?? 120
+    let data = aimux.usage.StatsData.load(now)
+    let days: Vec<aimux.usage.DayDetails> = []
+    let lines: Vec<Vec<str>> = []
+    for i in 2..args.len() {
+        let d = data.day_details(args[i])
+        lines.push(d.fact_lines(width - 2))
+        days.push(d)
+    }
+    let snapshots: Vec<aimux.usage.Snapshot> = []
+    for tool in ["claude", "codex"] {
+        if aimux.usage.load_cached(tool, std.i64.MAX, now) is .Some(c) { snapshots.push(c.snapshot.clone()) }
+    }
+    std.json.encode(UsageReport {
+        pages: [data.page(0, width), data.page(1, width), data.page(2, width)],
+        calendar: data.calendar(aimux.usage.split(width).usable), palette: data.palette(aimux.usage.split(width).usable), days, lines,
+        quotas: aimux.usage.quotas(snapshots, now, true, aimux.usage.Zone.load()),
+    })
+}
+
+priv fn file(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+@derive(std.Json)
+priv struct RowReport {
+    kind: aimux.diff.RowKind,
+    old: u64,
+    new: u64,
+    height: u64,
+    top: u64,
+    hidden: u64,
+    shown_top: u64,
+    shown_bottom: u64,
+    left: str = "",
+    right: str = "",
+    header: str = "",
+}
+
+@derive(std.Json)
+priv struct DiffReport {
+    name: str,
+    old_name: Option<str>,
+    kind: aimux.diff.ChangeKind,
+    gutter: u64,
+    rows: Vec<RowReport> = [],
+    height: u64,
+    tops: Vec<u64>,
+    first: Option<u64>,
+    blocks: Vec<aimux.diff.Block>,
+    quotes: Vec<str> = [],
+}
+
+/// `diff FILE split|stacked|whole LEFT RIGHT [HUNK:PART:TOP:BOTTOM… | all]`: a diff laid out.
+priv fn diff(args: Vec<str>) -> str needs { std.sys.Fs } {
+    let .Some(p) = aimux.diff.parse(file(args.get_cloned(0) ?? "")) else { return "null" }
+    let shape: aimux.diff.Shape = match args.get_cloned(1) ?? "" { "stacked" => .Stacked, "whole" => .Whole, _ => .Split }
+    let widths = aimux.diff.Widths { left: std.num.parse_u64(args[2]) ?? 0, right: std.num.parse_u64(args[3]) ?? 0 }
+    let folds = aimux.diff.Folds {}
+    for i in 4..args.len() {
+        if args[i] == "all" { folds.toggle_all(p) } else {
+            let n: Vec<u64> = []
+            for s in args[i].split(":") { n.push(std.num.parse_u64(s) ?? 0) }
+            folds.set(n[0], n[1], aimux.diff.Fold { top: n[2], bottom: n[3] })
+        }
+    }
+    let l = aimux.diff.lay_out(p, shape, folds, widths)
+    let r = DiffReport {
+        name: p.name.clone(), old_name: p.old_name.clone(), kind: p.kind, gutter: p.gutter(), height: l.height, tops: l.block_tops(),
+        first: l.first_change(), blocks: p.blocks(),
+    }
+    for row in l.rows {
+        let (old, new) = p.numbers(row)
+        let out = RowReport {
+            kind: row.kind, old, new, height: row.height, top: row.top, hidden: row.hidden, shown_top: row.shown_top,
+            shown_bottom: row.shown_bottom,
+        }
+        if row.old >= 0 { out.left = p.old_line(row.old.to_u64()).to_owned() }
+        if row.new >= 0 { out.right = p.new_line(row.new.to_u64()).to_owned() }
+        if row.kind == .Header { out.header = "${p.hunks[row.hunk].header()}|${p.hunks[row.hunk].context}" }
+        r.rows.push(out)
+    }
+    for b in r.blocks { r.quotes.push(p.quote(b, "src/x.ts")) }
+    std.json.encode(r)
+}
+
+@derive(std.Json)
+priv struct MarkdownReport {
+    units: Vec<aimux.diff.Unit>,
+    entries: Vec<aimux.diff.Entry>,
+    /// For each modified entry with text, its words.
+    pieces: Vec<Vec<aimux.diff.Piece>> = [],
+    shown: Vec<aimux.diff.Shown>,
+}
+
+/// `markdown BEFORE AFTER`: two documents compared.
+priv fn markdown(args: Vec<str>) -> str needs { std.sys.Fs } {
+    let before = aimux.diff.units(file(args.get_cloned(0) ?? ""))
+    let after = aimux.diff.units(file(args.get_cloned(1) ?? ""))
+    let entries = aimux.diff.compare_units(before, after)
+    let r = MarkdownReport { shown: aimux.diff.fold_entries(entries, [], false), units: after, entries }
+    for e in r.entries {
+        if e.change != .Modified { continue }
+        if e.old is .Some(a) && e.new is .Some(b) { r.pieces.push(aimux.diff.compare_spans(a.spans, b.spans)) }
+    }
+    std.json.encode(r)
+}
+
+/// `bench-diff FILE`: how long each step takes, in microseconds.
+priv fn bench_diff(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let text = file(args.get_cloned(0) ?? "")
+    let t0 = std.sys.Clock.now()
+    let .Some(p) = aimux.diff.parse(text) else { return "null" }
+    let t1 = std.sys.Clock.now()
+    let l = aimux.diff.lay_out(p, .Split, aimux.diff.Folds {}, aimux.diff.Widths { left: 80, right: 80 })
+    let t2 = std.sys.Clock.now()
+    let c = aimux.diff.Paint.new(args.get_cloned(1) ?? "a.ts")
+    c.cover(p, l, 0, 60)
+    let t3 = std.sys.Clock.now()
+    c.cover(p, l, 0, l.rows.len())
+    let t4 = std.sys.Clock.now()
+    let next = l.step(l.height / 2, 1) is .Some(_)
+    let t5 = std.sys.Clock.now()
+    "{\"lines\":${p.old.len() + p.new.len()},\"rows\":${l.rows.len()},\"next\":$next,\"parse\":${(t1 - t0) / 1000},\"layout\":${(t2 - t1) / 1000},\"first_colours\":${(t3 - t2) / 1000},\"all_colours\":${(t4 - t3) / 1000},\"step\":${(t5 - t4) / 1000}}"
+}
+
+@derive(std.Json)
+priv enum Act {
+    Refresh { files: Vec<aimux.git.FileChange> },
+    Enter, Leave, Reset, Fail,
+    Move { by: i64, files_only: bool },
+    Select { key: str },
+    Toggle { key: str },
+    Collapse, Expand, Reviewed, HideReviewed, List, Join,
+    Type { text: str },
+    Apply, Cancel, Clear,
+    Shape, Base,
+    Offset { to: i64 },
+    MoveFile { path: str, from: str, to: str },
+    Diff { key: str, path: str, text: str },
+}
+
+@derive(std.Json)
+priv struct ModeReport {
+    selected: str,
+    rows: Vec<aimux.diff.TreeRow>,
+    files: Vec<str>,
+    reviewed: Vec<str>,
+    filter: str,
+    offset: i64,
+    base: bool,
+    docs: Vec<str>,
+    split: bool,
+}
+
+/// `mode FILE`: the git screen's model after each of the acts of a JSON list.
+priv fn mode(args: Vec<str>) -> str needs { std.sys.Fs } {
+    let m = aimux.diff.GitMode {}
+    let out: Vec<ModeReport> = []
+    let acts: Vec<Act> = std.json.decode(file(args.get_cloned(0) ?? "")) ?? { return "\"bad acts\"" }
+    for a in acts {
+        match a {
+            .Refresh { files } => m.refresh(aimux.git.Status { files: files.clone() })
+            .Enter => m.enter()
+            .Leave => m.leave()
+            .Reset => m.reset()
+            .Fail => m.fail("not-a-repo")
+            .Move { by, files_only } => { let _ = m.move_by(by, files_only) }
+            .Select { key } => { let _ = m.select(key) }
+            .Toggle { key } => { let _ = m.toggle_folder(key) }
+            .Collapse => { let _ = m.collapse() }
+            .Expand => { let _ = m.expand() }
+            .Reviewed => { let _ = m.toggle_reviewed() }
+            .HideReviewed => m.toggle_hide_reviewed()
+            .List => m.set_list(if m.list == .Tree { .Flat } else { .Tree }, m.join)
+            .Join => {
+                let list = m.list
+                m.set_list(list, !m.join)
+            }
+            .Type { text } => m.type_filter(text)
+            .Apply => m.apply_filter()
+            .Cancel => m.cancel_filter()
+            .Clear => m.clear_filter()
+            .Shape => m.toggle_shape()
+            .Base => m.toggle_base()
+            .Offset { to } => { let _ = m.set_offset(to) }
+            .MoveFile { path, from, to } => { let _ = m.move_file(path, from, to) }
+            .Diff { key, path, text } => m.set_diff(key, aimux.git.Diff { path: path.clone(), kind: .Modified, text: text.clone() })
+        }
+        let r = ModeReport {
+            selected: m.selected.clone(), rows: m.rows.clone(), files: [], reviewed: m.reviewed.keys(), filter: m.filter.clone(),
+            offset: m.head_offset, base: m.against_base, docs: m.docs.keys(), split: m.shape == .Split,
+        }
+        for f in m.files { r.files.push(aimux.diff.key_of(f)) }
+        r.reviewed.sort()
+        r.docs.sort()
+        out.push(r)
+    }
+    std.json.encode(out)
+}
+
+@derive(std.Json)
+priv struct Step {
+    id: str,
+    /// `press`, `type` or `reset`.
+    how: str,
+    delta: i64 = 0,
+    text: str = "",
+}
+
+@derive(std.Json)
+priv struct SettingsAsk {
+    is_dark: bool,
+    is_transparent: bool,
+    theme: str,
+    tab_bar: bool,
+    left_bar: bool,
+    left_width: i64,
+    right_bar: bool,
+    right_width: i64,
+    tree: bool,
+    join_folders: bool,
+    snippets: u64,
+    commands: Vec<Vec<str>>,
+    /// Id, name and base branch.
+    projects: Vec<Vec<str>>,
+    queries: Vec<str>,
+    steps: Vec<Step>,
+}
+
+@derive(std.Json)
+priv struct SettingsReport {
+    sections: Vec<aimux.settings.Section>,
+    found: Vec<Vec<str>> = [],
+    down: Vec<u64> = [],
+    up: Vec<u64> = [],
+    acts: Vec<aimux.settings.Act> = [],
+    /// The stored rows after each step.
+    after: Vec<Vec<Vec<str>>> = [],
+}
+
+/// `settings ASK`: the settings screen of the profile of `HOME`, then what each step does to it.
+priv fn settings(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let q: SettingsAsk = std.json.decode(file(args.get_cloned(0) ?? "")) ?? { return "\"bad question\"" }
+    let live = aimux.settings.Live {
+        version: "V", theme: q.theme, is_dark: q.is_dark, is_transparent: q.is_transparent, tab_bar: q.tab_bar, left_bar: q.left_bar,
+        left_width: q.left_width, right_bar: q.right_bar, right_width: q.right_width, list: if q.tree { .Tree } else { .Flat },
+        join_folders: q.join_folders, snippets: q.snippets,
+    }
+    for p in q.projects { live.projects.push(aimux.settings.Project { id: p[0].clone(), name: p[1].clone(), base_ref: p[2].clone() }) }
+    for m in q.commands { live.commands.push((m[0].clone(), m[1].clone())) }
+    let c = aimux.config.load()
+    live.plugins = aimux.plugins.discover(c.plugins).plugins
+    let all = aimux.settings.sections(c, live, false)
+    let r = SettingsReport { sections: all.clone() }
+    for text in q.queries {
+        let ids: Vec<str> = []
+        for h in aimux.settings.search(all, text) { ids.push("${h.index}:${h.id}") }
+        r.found.push(ids)
+    }
+    for i in 0..aimux.settings.count(all) {
+        r.down.push(aimux.settings.jump(all, i, 1))
+        r.up.push(aimux.settings.jump(all, i, -1))
+    }
+    for s in q.steps {
+        let now = aimux.settings.sections(c, live, false)
+        let at = aimux.settings.index_of(now, s.id) ?? 0
+        let .Some(row) = aimux.settings.row_at(now, at) else { continue }
+        let act = match s.how { "press" => aimux.settings.press(row, s.delta), "type" => aimux.settings.typed(row, s.text), _ => aimux.settings.reset(row) }
+        if act is .Write { value, .. } { aimux.settings.apply(mut c, row, value) ?? () }
+        r.acts.push(act)
+        let state: Vec<Vec<str>> = []
+        for section in aimux.settings.sections(c, live, false) {
+            for x in section.rows { if x.home == .Stored { state.push([x.id.clone(), x.value.clone(), "${x.touched}"]) } }
+        }
+        r.after.push(state)
+    }
+    std.json.encode(r)
+}

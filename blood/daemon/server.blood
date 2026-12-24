@@ -85,6 +85,7 @@ priv struct Server {
     renamer: aimux.hooks.Renamer,
     door: aimux.hooks.Door,
     hook_file: str,
+    plugins: aimux.plugins.Runner,
     next_tick: u64,
 }
 
@@ -153,6 +154,7 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
         renamer: aimux.hooks.Renamer.new(move rename),
         door: move door,
         hook_file,
+        plugins: aimux.plugins.Runner.new(EVENT_NAMES.split("|")),
         next_tick: 0,
     }
     s.watch_fd(s.listener, false)
@@ -164,8 +166,9 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
     } catch {
         err => .Some(err),
     }
-    let Server { poll, clients, link, renamer, door, .. } = move s
+    let Server { poll, clients, link, renamer, door, plugins, .. } = move s
     renamer.shut_down()
+    plugins.shut_down()
     link.close()
     door.close()
     for c in clients { close_fd(c.fd) }
@@ -212,6 +215,7 @@ priv fn Server.timeout(s: Server, now: u64) -> Option<u64> {
     if s.pending.len() > 0 { due = std.num.min(due, s.pending[0].deadline) }
     if s.asked.len() > 0 { due = std.num.min(due, s.asked[0].deadline) }
     if s.renamer.next_due(now) is .Some(at) { due = std.num.min(due, at) }
+    if s.plugins.next_due(now) is .Some(at) { due = std.num.min(due, at) }
     if s.door.is_busy() { due = std.num.min(due, now + TICK_NS) }
     if due == std.u64.MAX { return .None }
     .Some(if due > now { due - now } else { 0 })
@@ -241,6 +245,9 @@ priv fn Server.loop_until_told(mut s: Server) needs { aimux.paths.Posix, std.sys
             s.next_tick = now + TICK_NS
             s.look_around(now)
         }
+        s.plugins.set_audience(s.has_ui())
+        s.plugins.tick(now)
+        if s.plugins.take_news() is .Some(all) { s.tell(.Uis, .Readouts { all }) }
     }
 }
 
@@ -361,8 +368,10 @@ priv fn Server.tell(mut s: Server, whom: Whom, event: aimux.ipc.Event) {
     }
 }
 
-/// Tells the followers of the daemon's own events. Comes before the message to the other clients.
+/// Tells the plugins and the followers of the daemon's own events. Comes before the message to the
+/// other clients.
 priv fn Server.emit(mut s: Server, name: str, payload: str) needs { std.sys.Clock } {
+    s.plugins.on_event(name, payload, aimux.ids.now_iso(), std.sys.Clock.now())
     let json = ""
     for c in mut s.clients {
         if !c.follows { continue }
@@ -436,6 +445,7 @@ priv fn Server.handle(mut s: Server, i: u64, id: str, request: aimux.ipc.Request
             s.answer(me, id, .Result { json: "{\"events\":${aimux.ipc.text_list(EVENT_NAMES.split("|"))},\"subscribed\":true}" })
             return
         }
+        .ReloadPlugins => { s.plugins.reload_soon(std.sys.Clock.now()); s.answer(me, id, .Ok); return }
         .AskUi { verb, payload } => { s.ask_ui(i, id, verb, payload); return }
         .UiReply { call, outcome } => { s.take_ui_reply(call, outcome); s.answer(me, id, .Result { json: "{}" }); return }
         _ => {}
@@ -830,6 +840,11 @@ priv fn Server.finish(mut s: Server, move p: Pending, kind: str, json: str) need
         .Attach { project } => {
             let answer = s.finish_attach(p.client, project, json)
             s.answer(p.client, p.request, answer)
+            let all = s.plugins.shown()
+            if all.len() > 0 && s.client(p.client) is .Some(i) && !s.clients[i].thin {
+                let event: aimux.ipc.Event = .Readouts { all }
+                aimux.protocol.push_frame(mut s.clients[i].outbox, event.to_json())
+            }
         }
         .Sweep => { s.end_sweep(p.client, p.request); return }
     }

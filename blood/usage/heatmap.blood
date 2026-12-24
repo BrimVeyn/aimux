@@ -1,0 +1,115 @@
+/// The activity calendar: seven rows, Sunday first, by as many weeks as are recorded.
+namespace aimux.usage
+
+@derive(std.Json, Eq, Show)
+pub struct Cell {
+    /// Empty for a day still to come.
+    pub day: str = "",
+    /// 0 for no prompt, then 1 to 4.
+    pub level: u8 = 0,
+    pub value: i64 = 0,
+}
+
+/// The quartiles of what is not zero. A ramp up to the largest day would let one exception flatten
+/// the whole year.
+pub fn cut_points(values: Vec<i64>) -> [i64; 3] {
+    let sorted: Vec<i64> = []
+    for v in values { if v > 0 { sorted.push(v) } }
+    if sorted.len() == 0 { return [0, 0, 0] }
+    sorted.sort()
+    let n = sorted.len()
+    let at = [n / 4, n / 2, n * 3 / 4]
+    [sorted[at[0]], sorted[at[1]], sorted[at[2]]]
+}
+
+priv fn level_of(value: i64, cuts: [i64; 3]) -> u8 {
+    if value <= 0 { return 0 }
+    if value <= cuts[0] { return 1 }
+    if value <= cuts[1] { return 2 }
+    if value <= cuts[2] { 3 } else { 4 }
+}
+
+/// How many weeks it takes to show every recorded day, between 4 and `max`.
+pub fn covered_weeks(days: Map<str, Day>, today: std.time.Date, max: u64) -> u64 {
+    let first = ""
+    for key in days.keys_view() { if first.len() == 0 || key < first { first = key.clone() } }
+    if first.len() == 0 { return std.num.min(max, 12) }
+    let elapsed = std.num.max(days_between(key_day(first), today) + 1, 0).to_u64()
+    std.num.max(std.num.min(max, (elapsed + 6) / 7 + 1), 4)
+}
+
+/// Seven rows of `weeks` cells. The last column is the week in progress.
+pub fn heatmap(days: Map<str, Day>, weeks: u64, today: std.time.Date) -> Vec<Vec<Cell>> {
+    let prompts: Vec<i64> = []
+    for d in days.values_view() { prompts.push(d.prompts) }
+    let cuts = cut_points(prompts)
+    let start = std.time.add_days(today, 7 - weekday_index(today).to_i64() - (weeks * 7).to_i64())
+    let rows: Vec<Vec<Cell>> = []
+    for row in 0..7 {
+        let cells: Vec<Cell> = []
+        for column in 0..weeks {
+            let date = std.time.add_days(start, (column * 7 + row).to_i64())
+            if date > today {
+                cells.push(Cell {})
+                continue
+            }
+            let day = day_key(date)
+            let value: i64 = if days.get_view_str(day) is .Some(d) { d.prompts } else { 0 }
+            cells.push(Cell { day, level: level_of(value, cuts), value })
+        }
+        rows.push(cells)
+    }
+    rows
+}
+
+/// A month's name and how many columns from the left edge of the grid it starts.
+@derive(std.Json, Eq, Show)
+pub struct MonthLabel {
+    /// 1 to 12.
+    pub month: u8,
+    pub name: str,
+    pub offset: u64,
+}
+
+/// One name per month of the grid, centred over the columns it covers. `cell_width` is how many
+/// columns of the screen one week takes.
+pub fn month_labels(grid: Vec<Vec<Cell>>, cell_width: u64) -> Vec<MonthLabel> {
+    let weeks = if grid.len() == 0 { 0 } else { grid[0].len() }
+    let spans: Vec<(std.time.Month, u64, u64)> = []
+    for column in 0..weeks {
+        let day = ""
+        for row in grid { if day.len() == 0 { day = row[column].day.clone() } }
+        if day.len() == 0 { continue }
+        let month = key_day(day).month
+        let last = spans.len()
+        if last > 0 && spans[last - 1].0 == month { spans[last - 1].2 = column } else { spans.push((month, column, column)) }
+    }
+    let out: Vec<MonthLabel> = []
+    let used: u64 = 0
+    for s in spans {
+        let name = std.time.month_short(s.0)
+        let width = (s.2 - s.1 + 1) * cell_width
+        // A month narrower than its name starts before its own columns, if the last name leaves room.
+        let from = (s.1 * cell_width).to_i64() + (width.to_i64() - name.len().to_i64()).div_floor(2)
+        let half = std.num.max(from, 0).to_u64()
+        let offset = std.num.max(used, half)
+        if offset + name.len() > weeks * cell_width { continue }
+        used = offset + name.len() + 1
+        out.push(MonthLabel { month: s.0, name, offset })
+    }
+    out
+}
+
+/// The five steps from an empty day to a full one, between two theme colours (`0xrrggbb`).
+pub fn ramp(empty: u32, hue: u32) -> [u32; 5] { [empty, mix(empty, hue, 0.35), mix(empty, hue, 0.6), mix(empty, hue, 0.82), hue] }
+
+/// The colour `ratio` of the way from one to the other.
+pub fn mix(from: u32, to: u32, ratio: f64) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let a = ((from >> shift) & 255).to_f64()
+        let b = ((to >> shift) & 255).to_f64()
+        out = (out << 8) | round(a + (b - a) * ratio).to_u32()
+    }
+    out
+}

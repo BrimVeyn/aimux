@@ -11,12 +11,13 @@ pub const VERSION: u64 = 19
 pub const MIN_VERSION: u64 = 17
 
 /// What this daemon offers. Next to the TypeScript daemon's, `hotReexec` and `pluginRpc` are gone;
-/// `eventStream` (`FollowEvents`) and `uiControl` (`AskUi`) name what is left of the plugin channel.
+/// `eventStream` (`FollowEvents`) and `uiControl` (`AskUi`) name what is left of the plugin channel,
+/// and `pluginPrograms` is new: `ReloadPlugins` and `Event.Readouts`.
 pub fn capabilities() -> Vec<str> {
     [
         "listTabs", "thinAttach", "createTabSizeFallback", "tabLifecycleEvents", "createTabWorkspaceId",
         "projectLifecycle", "workspaceLifecycleEvents", "tabTail", "turnLifecycle", "questionEvents",
-        "listTabsLastLine", "tabMetadata", "workerMetadata", "eventStream", "uiControl",
+        "listTabsLastLine", "tabMetadata", "workerMetadata", "eventStream", "uiControl", "pluginPrograms",
     ]
 }
 
@@ -112,6 +113,8 @@ pub enum Request {
     AskUi { verb: str, payload: str },
     /// A UI's answer to `Event.UiAsked`: JSON, or what went wrong.
     UiReply { call: str, outcome: Result<str, str> },
+    /// Plugins were added, removed, switched or configured: the daemon is to read them again.
+    ReloadPlugins,
 }
 
 /// A tab as an attach returns it.
@@ -172,6 +175,22 @@ pub struct Attached {
     pub projects: Vec<(str, ProjectStatus)>,
 }
 
+/// What a plugin has to show, now.
+@derive(Eq, Show)
+pub struct Readout {
+    pub plugin: str,
+    /// Its name among those of the plugin.
+    pub id: str,
+    /// `status`, one line for the status bar, or `panel`, lines for a panel.
+    pub place: str = "status",
+    /// What a panel is headed with.
+    pub title: str = "",
+    /// Plain text; empty when there is nothing to show.
+    pub text: str = "",
+    /// Why the program last failed.
+    pub error: Option<str> = .None,
+}
+
 /// What a request came back with.
 @derive(Eq, Show)
 pub enum Answer {
@@ -210,6 +229,9 @@ pub enum Event {
     Daemon { at: str, name: str, payload: str },
     /// A question for this UI, from `AskUi`. Answer with `UiReply` and the same `call`.
     UiAsked { call: str, verb: str, payload: str },
+    /// All readouts of all plugins, in order. Said to UIs after an attach when there are any, and
+    /// whenever one changes; what is not in it any more is gone.
+    Readouts { all: Vec<Readout> },
     /// A type this side does not know.
     Other { kind: str },
 }

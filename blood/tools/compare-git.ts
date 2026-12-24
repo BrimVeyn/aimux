@@ -4,9 +4,9 @@
 //   bun blood/tools/compare-git.ts BINARY
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
-const binary = process.argv[2]
+const binary = process.argv[2] === undefined ? undefined : resolve(process.argv[2])
 if (binary === undefined) throw new Error('usage: compare-git.ts BINARY')
 
 // `Bun.which` looks along the PATH it started with, so a `gh` of ours has to be on it from the start.

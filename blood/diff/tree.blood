@@ -1,0 +1,189 @@
+/// The list of changed files beside a diff: by section, as a tree of folders or flat.
+namespace aimux.diff
+
+const SECTIONS: [str; 4] = ["historical", "staged", "unstaged", "untracked"]
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ListMode { Tree, Flat }
+
+/// A row of the list. A folder has a `name`, which holds slashes when folders were joined; a file has
+/// its place in the list the rows were made from.
+@derive(std.Json, Eq, Show)
+pub struct TreeRow {
+    pub key: str,
+    pub section: str,
+    pub depth: u64 = 0,
+    pub parent: str = "",
+    pub name: str = "",
+    /// The folder's path; empty for a file.
+    pub folder: str = "",
+    pub closed: bool = false,
+    pub file: Option<u64> = .None,
+    /// The lines that tie it to its folder, two columns a level: `│ ├ `.
+    pub guide: str = "",
+}
+
+pub fn TreeRow.is_folder(r: TreeRow) -> bool { r.file is .None }
+
+/// Names a changed file: the same path staged and unstaged is two files.
+pub fn file_key(section: str, repo: str, path: str) -> str {
+    if repo.len() > 0 { "$section:$repo:$path" } else { "$section:$path" }
+}
+
+pub fn folder_key(section: str, folder: str) -> str { "$section:dir:$folder" }
+
+pub fn key_of(f: aimux.git.FileChange) -> str { file_key(f.section, f.repo, f.path) }
+
+/// Names a file for its review mark: by path, so staging it keeps the mark.
+pub fn review_key(f: aimux.git.FileChange) -> str { "${f.repo}:${f.path}" }
+
+priv fn count(n: Option<i64>) -> str { if n is .Some(v) { "$v" } else { "-" } }
+
+/// What a review mark remembers of a file: its line counts then. Once they move, the mark is void.
+pub fn review_signature(f: aimux.git.FileChange) -> str { "${count(f.added)}|${count(f.removed)}" }
+
+/// Sections in their order, then repositories, then paths.
+pub fn sort_files(files: Vec<aimux.git.FileChange>) -> Vec<aimux.git.FileChange> {
+    let out = files.clone()
+    out.sort_by { a, b =>
+        let x = rank(a.section)
+        let y = rank(b.section)
+        if x < y { .Less } else if x > y { .Greater } else {
+            let by_repo = aimux.git.locale_cmp(a.repo, b.repo)
+            if by_repo is .Equal { aimux.git.locale_cmp(a.path, b.path) } else { by_repo }
+        }
+    }
+    out
+}
+
+priv fn rank(section: str) -> u64 {
+    for i in 0..SECTIONS.len() { if SECTIONS[i] == section { return i } }
+    SECTIONS.len()
+}
+
+/// The places in `files` of those whose path holds `filter`, whatever the case, and that `hidden`,
+/// when set, does not mark as reviewed.
+pub fn filter_files(files: Vec<aimux.git.FileChange>, filter: str, hidden: Option<Map<str, str>>) -> Vec<u64> {
+    let wanted = std.text.lower(filter)
+    let out: Vec<u64> = []
+    for i in 0..files.len() {
+        if wanted.len() > 0 && !std.text.lower(files[i].path).contains(wanted) { continue }
+        if hidden is .Some(marks) {
+            if marks.lookup_str(review_key(files[i])) == .Some(review_signature(files[i])) { continue }
+        }
+        out.push(i)
+    }
+    out
+}
+
+priv struct Folder {
+    priv path: str,
+    priv name: str,
+    priv folders: Vec<u64> = [],
+    priv files: Vec<u64> = [],
+}
+
+/// The rows of the list, `shown` being places in `files`. Folders come before files, both in the
+/// order of the files; with `join`, a folder that only holds a folder is told on one row with it.
+pub fn tree_rows(files: Vec<aimux.git.FileChange>, shown: Vec<u64>, closed: Set<str>, mode: ListMode, join: bool) -> Vec<TreeRow> {
+    let out: Vec<TreeRow> = []
+    for section in SECTIONS {
+        let from = out.len()
+        let all: Vec<Folder> = [Folder { path: "", name: "" }]
+        let known: Map<str, u64> = Map.new()
+        for i in shown {
+            if files[i].section != section { continue }
+            if mode == .Flat {
+                out.push(TreeRow { key: key_of(files[i]), section: section.clone(), file: .Some(i) })
+                continue
+            }
+            let at: u64 = 0
+            let path = files[i].path.clone()
+            let start: u64 = 0
+            while start < path.len() {
+                let slash = std.bytes.find_byte(path, start, path.len(), '/')
+                if slash >= path.len() { break }
+                let name = path[start..slash].clone()
+                start = slash + 1
+                if name.len() == 0 { continue }
+                let folder = if all[at].path.len() > 0 { "${all[at].path}/$name" } else { name.clone() }
+                if known.lookup_str(folder) is .Some(k) { at = k } else {
+                    let k = all.len()
+                    known.insert(folder.clone(), k)
+                    all.push(Folder { path: folder, name })
+                    all[at].folders.push(k)
+                    at = k
+                }
+            }
+            all[at].files.push(i)
+        }
+        if mode == .Tree { flatten(files, all, 0, section, closed, join, 0, "", mut out) }
+        add_guides(mut out, from)
+    }
+    out
+}
+
+priv fn flatten(files: Vec<aimux.git.FileChange>, all: Vec<Folder>, at: u64, section: str, closed: Set<str>, join: bool, depth: u64, parent: str, mut out: Vec<TreeRow>) {
+    for child in all[at].folders {
+        let last = child
+        let name = all[last].name.clone()
+        while join && all[last].files.len() == 0 && all[last].folders.len() == 1 {
+            last = all[last].folders[0]
+            name = "$name/${all[last].name}"
+        }
+        let key = folder_key(section, all[last].path)
+        let is_closed = closed.contains_str(key)
+        out.push(TreeRow {
+            key: key.clone(), section: section.clone(), depth, parent: parent.clone(), name, folder: all[last].path.clone(),
+            closed: is_closed,
+        })
+        if !is_closed { flatten(files, all, last, section, closed, join, depth + 1, key, mut out) }
+    }
+    for i in all[at].files {
+        out.push(TreeRow { key: key_of(files[i]), section: section.clone(), depth, parent: parent.clone(), file: .Some(i) })
+    }
+}
+
+/// Read backwards, so that whether a row has a sibling still to come is known when it is reached:
+/// `later[k]` says a row at depth `k` follows before anything shallower closes that folder.
+priv fn add_guides(mut rows: Vec<TreeRow>, from: u64) {
+    let later: Vec<bool> = []
+    let i = rows.len()
+    while i > from {
+        i -= 1
+        let depth = rows[i].depth
+        while later.len() <= depth { later.push(false) }
+        let guide: str = ""
+        for k in 1..depth { guide.push(if later[k] { "│ " } else { "  " }) }
+        if depth > 0 { guide.push(if later[depth] { "├ " } else { "└ " }) }
+        rows[i].guide = guide
+        later[depth] = true
+        later.truncate(depth + 1)
+    }
+}
+
+/// Where the selection goes when the list changes under it. A row still there keeps it; one that went
+/// hands it to its neighbour in the list as it was: the next file that is left, else the one before,
+/// then folders, and the top of the list as a last resort.
+pub fn settle(rows: Vec<TreeRow>, selected: str, preferred: str, before: Vec<str>) -> str {
+    if rows.len() == 0 { return "" }
+    let present: Set<str> = Set.new()
+    for r in rows { present.insert(r.key.clone()) }
+    if preferred.len() > 0 && present.contains_str(preferred) { return preferred.clone() }
+    if selected.len() > 0 && present.contains_str(selected) { return selected.clone() }
+    for at in 0..before.len() {
+        if before[at] != selected { continue }
+        for folders in [false, true] {
+            for i in at + 1..before.len() {
+                if present.contains_str(before[i]) && (folders || !before[i].contains(":dir:")) { return before[i].clone() }
+            }
+            let i = at
+            while i > 0 {
+                i -= 1
+                if present.contains_str(before[i]) && (folders || !before[i].contains(":dir:")) { return before[i].clone() }
+            }
+        }
+        break
+    }
+    rows[0].key.clone()
+}

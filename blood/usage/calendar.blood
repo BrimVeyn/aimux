@@ -1,0 +1,89 @@
+/// The user's calendar: which local day and minute an instant falls on.
+///
+/// Everything recorded is keyed by local day, so everything here takes the zone it is read in. That
+/// keeps the arithmetic free of clocks, and tests free of the machine's own zone.
+namespace aimux.usage
+
+pub const HOURS: u64 = 24
+pub const MINUTE_MS: i64 = 60000
+pub const HOUR_MS: i64 = 3600000
+
+pub struct Zone {
+    tz: time.TimeZone,
+}
+
+/// The zone `TZ` names, else the machine's, else UTC.
+pub fn Zone.load() -> Zone needs { std.sys.Fs, std.sys.Env } {
+    let name = std.sys.Env.var("TZ") ?? ""
+    if name.starts_with(":") { name = name[1..name.len()].clone() }
+    if name.len() > 0 {
+        let named = try { Option.Some(time.load_system(name)?) } catch { _ => .None }
+        return Zone { tz: named ?? time.TimeZone.utc() }
+    }
+    let bytes = std.sys.Fs.read(std.sys.Fs.resolve("/etc/localtime") ?? "/etc/localtime") ?? []
+    Zone { tz: time.TimeZone.parse(bytes.view_of()) ?? time.TimeZone.utc() }
+}
+
+/// The named zone, as `Europe/Paris`; UTC when there is no such thing.
+pub fn Zone.named(name: str) -> Zone needs { std.sys.Fs } {
+    Zone { tz: time.load_system(name) ?? time.TimeZone.utc() }
+}
+
+pub fn Zone.utc() -> Zone { Zone { tz: time.TimeZone.utc() } }
+
+/// The wall clock at `ms` since the epoch.
+pub fn Zone.at(z: Zone, ms: i64) -> std.time.DateTime { z.tz.date_time_at(stamp(ms)) }
+
+pub fn Zone.day(z: Zone, ms: i64) -> std.time.Date { z.at(ms).date }
+
+pub fn Zone.minutes(z: Zone, ms: i64) -> i64 {
+    let t = z.at(ms).time
+    t.hour.to_i64() * 60 + t.minute.to_i64()
+}
+
+/// `ms` as a timestamp, held inside what nanoseconds can say (1677 to 2262).
+priv fn stamp(ms: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: std.num.clamp(ms, -9223372036854, 9223372036854) * 1000000 }
+}
+
+/// `2026-03-14`: how a day is written in every file.
+pub fn day_key(d: std.time.Date) -> str { std.time.format_date(d) }
+
+/// The day a key names; the first of 1970 for what is not one.
+pub fn key_day(key: str) -> std.time.Date { std.time.parse_date(key) ?? std.time.civil_from_days(0) }
+
+pub fn days_between(from: std.time.Date, to: std.time.Date) -> i64 {
+    std.time.days_from_civil(to) - std.time.days_from_civil(from)
+}
+
+/// Sunday is 0, as the calendar draws its rows.
+pub fn weekday_index(d: std.time.Date) -> u64 {
+    // The first of 1970 was a Thursday.
+    let n = (std.time.days_from_civil(d) + 4) % 7
+    (if n < 0 { n + 7 } else { n }).to_u64()
+}
+
+/// Milliseconds since the epoch of an ISO instant, `None` when it is not one.
+pub fn parse_ms(iso: str) -> Option<i64> {
+    let t = std.time.parse_rfc3339(iso) ?? { return .None }
+    .Some(t.ns.div_floor(1000000))
+}
+
+/// `2026-03-14T09:12:00.000Z`, as JavaScript writes it.
+pub fn iso(ms: i64) -> str {
+    let d = std.time.utc(stamp(ms))
+    let milli = pad((d.time.nano / 1000000).to_i64(), 3)
+    "${std.time.format_date(d.date)}T${pad(d.time.hour.to_i64(), 2)}:${pad(d.time.minute.to_i64(), 2)}:${pad(d.time.second.to_i64(), 2)}.${milli}Z"
+}
+
+/// `n` in at least `width` digits.
+pub fn pad(n: i64, width: u64) -> str { pad_left("$n", width, "0") }
+
+/// `s` with `fill` before it up to `width` characters.
+pub fn pad_left(s: str, width: u64, fill: str) -> str {
+    let have = std.text.char_count(s)
+    if have >= width { return s.clone() }
+    "${std.text.repeat(fill, width - have)}$s"
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1000000 }

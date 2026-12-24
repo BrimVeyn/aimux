@@ -1,0 +1,313 @@
+/// The settings screen's rows, as data: what each is called, what it holds now, and where that came
+/// from. The list is made anew after a change, which costs well under a millisecond plus one small
+/// file per project.
+namespace aimux.settings
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Kind { Toggle, Select, Number, Text, Key, Action, Info }
+
+/// Who keeps a row's value. `Stored` is the `settings` block of `aimux.json` and `Plugin` the plugin
+/// registry: `apply` writes both. `App` belongs to the running interface, which does as it does for
+/// the key or the command of the same effect.
+@derive(std.Json, Copy, Eq, Show)
+pub enum Home { Stored, Plugin, App }
+
+@derive(std.Json, Eq, Show)
+pub struct Row {
+    /// For a stored row, also its key in `aimux.json`.
+    pub id: str,
+    pub label: str,
+    pub description: str = "",
+    pub kind: Kind,
+    pub home: Home = .App,
+    /// What it holds, as text: `true`, `60000`, `arrow`. A secret is told as `<secret>`.
+    pub value: str = "",
+    pub placeholder: str = "",
+    pub options: Vec<str> = [],
+    pub min: i64 = 0,
+    pub max: i64 = 0,
+    pub step: i64 = 1,
+    /// A change takes effect at the next start only.
+    pub restart: bool = false,
+    pub secret: bool = false,
+    /// It has a value of its own that `reset` removes.
+    pub touched: bool = false,
+    /// `aimux.toml` gives it a value, which comes back at the next start.
+    pub from_config: bool = false,
+    /// For a plugin's row: the plugin, and its setting or key. Without either it is its switch.
+    pub plugin: str = "",
+    pub setting: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Section {
+    pub id: str,
+    pub label: str,
+    pub glyph: str,
+    pub description: str = "",
+    pub rows: Vec<Row> = [],
+}
+
+@derive(Eq, Show)
+pub struct Project {
+    pub id: str,
+    pub name: str,
+    pub base_ref: str = "",
+}
+
+/// What the running interface owns and the screen shows.
+pub struct Live {
+    pub version: str = "",
+    pub theme: str = "",
+    pub is_dark: bool = true,
+    pub is_transparent: bool = false,
+    pub tab_bar: bool = true,
+    pub left_bar: bool = true,
+    pub left_width: i64 = 28,
+    pub right_bar: bool = true,
+    pub right_width: i64 = 28,
+    pub list: aimux.diff.ListMode = .Tree,
+    pub join_folders: bool = true,
+    pub snippets: u64 = 0,
+    /// The commands that replace the assistants' own, by assistant.
+    pub commands: Vec<(str, str)> = [],
+    pub projects: Vec<Project> = [],
+    pub plugins: Vec<aimux.plugins.Plugin> = [],
+    /// The plugins whose rows are unfolded, by id. A search looks into all of them.
+    pub open_plugins: Vec<str> = [],
+}
+
+/// Label, description and the rest of the stored rows; ranges, choices and defaults are the config's.
+struct Told {
+    id: str,
+    label: str,
+    description: str = "",
+    placeholder: str = "",
+    step: i64 = 1,
+    restart: bool = false,
+}
+
+const TOLD: [Told; 28] = [
+    Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
+    Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
+    Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
+    Told { id: "autoRename.settleMs", label: "Auto-rename settle", description: "Quiet period after a prompt before a title is generated, in milliseconds.", step: 500, restart: true },
+    Told { id: "autoRename.maxAttempts", label: "Auto-rename attempts", description: "Tries before falling back to a title derived from the prompt itself.", restart: true },
+    Told { id: "autoRename.minPromptWords", label: "Auto-rename minimum words", description: "Shorter prompts are menu answers, not something to name a tab after.", restart: true },
+    Told { id: "autoRename.timeoutMs", label: "Auto-rename timeout", step: 5000, restart: true },
+    Told { id: "autoRename.branchInstructions", label: "Branch naming rules", description: "Your own rules for generated workspace branch names, e.g. \"prefix with the ticket id: ABC-123/short-subject\".", placeholder: "type/kebab-subject, in English" },
+    Told { id: "notifications.sound", label: "Sound" },
+    Told { id: "notifications.volume", label: "Volume", description: "Percent of the file's own level. Ignored by `aplay` and by Windows, which play at the system volume.", step: 5 },
+    Told { id: "git.diffCount", label: "Diff counts", description: "Added and removed line counts next to each file." },
+    Told { id: "git.icons", label: "File icons", description: "A Nerd Font glyph by file type. Turn off when the font has none." },
+    Told { id: "git.prefetchRadius", label: "Diff prefetch", description: "Load this many diffs either side of the cursor ahead of time. 0 disables it." },
+    Told { id: "git.fetchBase", label: "Refresh the base branch", description: "Fetch the base branch before forking from it. Off forks from your local copy." },
+    Told { id: "git.worktreeCopyFiles", label: "Seed new workspaces with", description: "Untracked files copied into each new workspace. Globs from the repo root: **/.env for nested ones.", placeholder: "nothing" },
+    Told { id: "multiRepo.enabled", label: "Multi-repo", description: "Aggregate the status of git repos nested under the project." },
+    Told { id: "multiRepo.maxDepth", label: "Multi-repo depth", description: "How far below the project to look for them. 1 = its direct children." },
+    Told { id: "snippets.triggerChar", label: "Snippet trigger", description: "Type this, then a trigger, to expand a snippet. One character." },
+    Told { id: "autoCommit.models.claude", label: "Auto-commit model (claude)", description: "Model that writes the commit message when claude is the active tab.", placeholder: "the built-in default" },
+    Told { id: "autoCommit.models.codex", label: "Auto-commit model (codex)", description: "Model that writes the commit message when codex is the active tab.", placeholder: "the built-in default" },
+    Told { id: "externalEditor.command", label: "Command", description: "Overrides $$VISUAL and $$EDITOR. Empty falls back to them.", placeholder: "$$VISUAL / $$EDITOR" },
+    Told { id: "externalEditor.kind", label: "Window", description: "gui spawns detached, tui hands over the terminal. auto decides from the command." },
+    Told { id: "statusBar.separator", label: "Separator", description: "Glyph between sections. All but \"none\" need a nerd font." },
+    Told { id: "statusBar.hints", label: "Keybinding hints", description: "The keybinding row under the bar. Off frees a line." },
+    Told { id: "statusBar.aiUsage.pollSeconds", label: "AI usage refresh", description: "How often the AI usage indicator asks how much quota is left. Claude's endpoint rate-limits anything faster.", step: 60 },
+    Told { id: "integrations.claudeHooks", label: "Claude Code hooks", description: "Drive per-tab activity from Claude Code events instead of reading the screen.", restart: true },
+    Told { id: "theme.beta.experimentalSyntaxHighlight", label: "Syntax highlight from the theme", description: "Turn off Claude's own highlighting and re-colour diffs from the aimux theme.", restart: true },
+    Told { id: "theme.beta.experimentalActivitySprites", label: "Activity sprites (Kitty or Ghostty, not tmux)", description: "A little animation per agent state, instead of the spinner and the dots." },
+]
+
+/// A value as a row shows it.
+pub fn shown(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) { return s.clone() }
+    if v.is_null() { "" } else { v.encode() }
+}
+
+priv fn stored(c: aimux.config.Config, id: str) -> Row {
+    let told = Told { id: id.clone(), label: id.clone() }
+    for t in TOLD { if t.id == id { told = t.clone() } }
+    let r = Row {
+        id: id.clone(), label: told.label.clone(), description: told.description.clone(), placeholder: told.placeholder.clone(),
+        kind: .Text, home: .Stored, step: told.step, restart: told.restart, value: shown(c.value(id)), touched: c.is_stored(id),
+        from_config: c.is_declared(id),
+    }
+    if aimux.config.row(id) is .Some(of) {
+        r.min = of.min
+        r.max = of.max
+        r.kind = match of.kind { .Flag => .Toggle, .Number => .Number, .Choice => .Select, .Text => .Text }
+        if of.kind == .Choice { for o in of.options.split("|") { r.options.push(o.clone()) } }
+    }
+    r
+}
+
+priv fn flag(on: bool) -> str { if on { "true" } else { "false" } }
+
+priv fn toggle(id: str, label: str, description: str, on: bool) -> Row {
+    Row { id: id.clone(), label: label.clone(), description: description.clone(), kind: .Toggle, value: flag(on) }
+}
+
+priv fn width(id: str, label: str, now: i64) -> Row {
+    Row { id: id.clone(), label: label.clone(), description: "Columns. Clamped to what the terminal can spare.", kind: .Number, value: "$now", min: 10, max: 80, step: 2 }
+}
+
+priv fn info(id: str, label: str, description: str, value: str) -> Row {
+    Row { id: id.clone(), label: label.clone(), description: description.clone(), kind: .Info, value: value.clone() }
+}
+
+const SOUND_FILES: [str; 7] = [".wav", ".m4a", ".mp3", ".aiff", ".aif", ".ogg", ".flac"]
+
+/// `off`, the shipped sounds, and the files in the profile's `sounds` directory.
+pub fn sounds() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let own: Vec<str> = []
+    let none: Vec<std.sys.DirEntry> = []
+    for e in std.sys.Fs.list("${aimux.paths.config_dir()}/sounds") ?? none {
+        let name = e.name.clone()
+        for ext in SOUND_FILES {
+            if !std.text.ascii_lower_str(name).ends_with(ext) || name.len() == ext.len() { continue }
+            let id = name[0..name.len() - ext.len()].clone()
+            if id != "plane" && id != "bell" && id != "ding" && !own.contains(id) { own.push(id) }
+        }
+    }
+    own.sort()
+    let out: Vec<str> = ["off", "plane", "bell", "ding"]
+    out.append_move(own)
+    out
+}
+
+priv fn plugin_rows(p: aimux.plugins.Plugin, open: bool) -> Vec<Row> {
+    let name = p.manifest.name.clone() ?? p.id.clone()
+    let why = if p.manifest.unsupported.len() > 0 { " — ${p.manifest.unsupported[0]}" } else { "" }
+    let out: Vec<Row> = [Row {
+        id: "plugins.${p.id}", label: name, kind: .Action, value: if open { "▾" } else { "▸" },
+        description: "${if p.enabled { "enabled" } else { "disabled" }} · ${p.source} · ${p.manifest.version}$why",
+    }]
+    if !open { return out }
+    out.push(Row {
+        id: "plugins.${p.id}.enabled", label: "  Enabled", kind: .Toggle, home: .Plugin, value: flag(p.enabled),
+        from_config: p.is_pinned, touched: p.enabled_from == "registry", plugin: p.id.clone(),
+    })
+    for s in p.settings {
+        let kind: Kind = match s.field.kind { "boolean" => .Toggle, "number" => .Number, _ => .Text }
+        let value = if s.value is .Some(v) { shown(v) } else { match kind { .Toggle => "false", .Number => "0", _ => "" } }
+        out.push(Row {
+            id: "plugin.${p.id}.${s.field.key}", label: "  ${s.field.label}", description: s.field.description.clone() ?? "", kind, home: .Plugin,
+            value: if s.field.secret && value.len() > 0 { SECRET } else { value }, secret: s.field.secret,
+            placeholder: if s.field.secret { SECRET } else { "" }, min: -9007199254740991, max: 9007199254740991,
+            touched: s.origin == "registry", from_config: s.origin == "config", plugin: p.id.clone(),
+            setting: s.field.key.clone(),
+        })
+    }
+    for k in p.keys {
+        out.push(Row {
+            id: "plugin.${p.id}.keymap.${k.spec.id}", label: "  ${k.spec.description.clone() ?? k.spec.action.clone()}", description: k.spec.mode.clone(),
+            kind: .Key, home: .Plugin, value: k.key.clone() ?? "", touched: k.origin == "registry", from_config: k.origin == "config", plugin: p.id.clone(),
+            setting: k.spec.id.clone(),
+        })
+    }
+    out.push(info("plugins.${p.id}.detail", "  ${p.id}", p.root, "aimux plugin show ${p.id}"))
+    out
+}
+
+const SECRET: str = "<secret>"
+
+priv fn all_stored(c: aimux.config.Config, ids: Vec<str>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for id in ids { out.push(stored(c, id)) }
+    out
+}
+
+/// Every section of the screen, in its order. With `unfolded`, the rows of every plugin are there, as a
+/// search wants them.
+pub fn sections(c: aimux.config.Config, live: Live, unfolded: bool) -> Vec<Section> needs { std.sys.Env, std.sys.Fs } {
+    let dir = aimux.paths.config_dir()
+    let sound = stored(c, "notifications.sound")
+    sound.kind = .Select
+    sound.options = sounds()
+    sound.description = "\"off\" disables it. Drop your own in $dir/sounds."
+    let setup: Vec<Row> = []
+    let bases: Vec<Row> = []
+    for p in live.projects {
+        let lines = aimux.catalog.setup_lines(p.id)
+        let row = Row {
+            id: "setup.script.${p.id}", label: p.name.clone(), description: "Runs once in each new workspace, from its root.", kind: .Text,
+            placeholder: "nothing yet", value: lines.get_cloned(0) ?? "",
+        }
+        if lines.len() > 1 {
+            row.kind = .Action
+            row.placeholder = ""
+            row.description = "${lines.len()} lines — too much for one field. Opens your editor."
+            row.value = "${lines.len()} lines ›"
+        }
+        setup.push(row)
+        bases.push(Row {
+            id: "workspace.defaultBaseRef.${p.id}", label: p.name.clone(), kind: .Text, value: p.base_ref.clone(),
+            description: "Branch new workspaces fork from. Empty follows the repo's own default.", placeholder: "the repo's default",
+        })
+    }
+    let git: Vec<Row> = [
+        Row {
+            id: "git.fileListMode", label: "File list", description: "Show changed files as a tree, or as one flat list of paths.",
+            kind: .Select, options: ["tree", "flat"], value: if live.list == .Tree { "tree" } else { "flat" },
+        },
+        toggle("git.treeCompaction", "Compact the tree", "Collapse folder chains with a single child into one line.", live.join_folders),
+    ]
+    git.append_move(all_stored(c, ["git.diffCount", "git.icons", "git.prefetchRadius", "git.fetchBase", "git.worktreeCopyFiles", "multiRepo.enabled", "multiRepo.maxDepth"]))
+    let commands: Vec<Row> = [
+        stored(c, "snippets.triggerChar"),
+        Row {
+            id: "snippets.manage", label: "Snippets", kind: .Action, value: "${live.snippets} ›",
+            description: "The picker owns them: create, edit, delete, and see the config-pinned ones.",
+        },
+        stored(c, "autoCommit.models.claude"), stored(c, "autoCommit.models.codex"),
+    ]
+    for a in aimux.assistants.builtin() {
+        let own: str = ""
+        for m in live.commands { if m.0 == a.id { own = m.1.clone() } }
+        commands.push(Row { id: "customCommands.${a.id}", label: a.label.clone(), description: "Default: ${a.command}", kind: .Text, placeholder: a.command.clone(), value: own })
+    }
+    let plugins: Vec<Row> = []
+    for p in live.plugins { plugins.append_move(plugin_rows(p, unfolded || live.open_plugins.contains(p.id))) }
+    let experimental = all_stored(c, ["theme.beta.experimentalSyntaxHighlight", "theme.beta.experimentalActivitySprites"])
+    experimental.push(info("experimental.spriteFolder", "Sprite folder", "Drop a `<state>.gif` here — states: idle, working, waiting, done.", "$dir/sprites"))
+    let declared: u64 = 0
+    for d in c.declared { if aimux.config.row(d.0) is .Some(_) { declared += 1 } }
+    [
+        Section { id: "appearance", label: "Appearance", glyph: "◑", rows: [
+            Row { id: "appearance.theme", label: "Theme", description: "Filters as you type, and previews as you move.", kind: .Action, value: "${live.theme} ›" },
+            Row { id: "appearance.mode", label: "Mode", kind: .Select, options: ["dark", "light"], value: if live.is_dark { "dark" } else { "light" } },
+            toggle("appearance.transparent", "Transparent background", "Let the host terminal's own background show through.", live.is_transparent),
+        ] },
+        Section { id: "layout", label: "Layout", glyph: "▦", rows: [
+            toggle("layout.projectBar", "Tab bar", "The tab strip above the terminal.", live.tab_bar),
+            toggle("layout.leftBar", "Left bar", "", live.left_bar),
+            width("layout.leftBarWidth", "Left bar width", live.left_width),
+            toggle("layout.rightBar", "Right bar", "", live.right_bar),
+            width("layout.rightBarWidth", "Right bar width", live.right_width),
+        ] },
+        Section { id: "automation", label: "Automation", glyph: "⟳", rows: all_stored(c, [
+            "autoCommit.enabled", "autoCommit.timeoutMs", "autoRename.enabled", "autoRename.settleMs", "autoRename.maxAttempts",
+            "autoRename.minPromptWords", "autoRename.timeoutMs", "autoRename.branchInstructions",
+        ]) },
+        Section { id: "notifications", label: "Notifications", glyph: "◎", description: "Plays when an assistant needs an answer, or finishes a turn.", rows: [
+            sound.clone(), stored(c, "notifications.volume"),
+            Row { id: "notifications.test", label: "Test sound", description: "Play the selected sound now.", kind: .Action, value: sound.value.clone() },
+        ] },
+        Section { id: "setup", label: "Setup", glyph: "✦", rows: setup },
+        Section { id: "workspace", label: "Workspaces", glyph: "⌂", rows: bases },
+        Section { id: "git", label: "Git", glyph: "⎇", rows: git },
+        Section { id: "commands", label: "Commands", glyph: "❯", rows: commands },
+        Section { id: "editor", label: "Editor", glyph: "✎", rows: all_stored(c, ["externalEditor.command", "externalEditor.kind"]) },
+        Section { id: "statusBar", label: "Status bar", glyph: "▬", rows: all_stored(c, ["statusBar.separator", "statusBar.hints", "statusBar.aiUsage.pollSeconds"]) },
+        Section { id: "integrations", label: "Integrations", glyph: "⇄", rows: all_stored(c, ["integrations.claudeHooks"]) },
+        Section { id: "experimental", label: "Experimental", glyph: "✧", description: "Unfinished. These can change behaviour, or go away, in any release.", rows: experimental },
+        Section { id: "plugins", label: "Plugins", glyph: "⧉", description: "Switch one off to find out whether it is the problem.", rows: plugins },
+        Section { id: "about", label: "About", glyph: "§", rows: [
+            info("about.version", "Version", "", live.version),
+            info("about.profile", "Profile", "Set with --profile, or AIMUX_PROFILE in the environment.", aimux.paths.profile()),
+            info("about.configDir", "Config directory", "", dir),
+            info("about.configFile", "App config", "Settings written here land in this file.", aimux.catalog.prefs_path()),
+            info("about.fromConfigFile", "Set in aimux.toml", "Those come back from your config file every launch.", if declared == 0 { "nothing" } else { "$declared setting(s)" }),
+        ] },
+    ]
+}

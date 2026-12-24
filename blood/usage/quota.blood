@@ -1,0 +1,172 @@
+/// The quotas of the assistants: how much of each window is gone, when it opens again, and whether it
+/// lasts until then.
+namespace aimux.usage
+
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub enum Stage {
+    FarAhead,
+    Ahead,
+    SlightlyAhead,
+    OnTrack,
+    SlightlyBehind,
+    Behind,
+    FarBehind,
+}
+
+/// The share used against the share of the window gone by. Behind is using faster than time passes.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Pace {
+    pub delta: f64,
+    pub label: str,
+    pub right_text: Option<str>,
+    pub stage: Stage,
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Window {
+    /// `session`, `weekly`, or a model in lower case for a ceiling of its own.
+    pub kind: str,
+    pub label: str,
+    pub pace: Option<Pace>,
+    pub percent: Option<f64>,
+    pub reset_at: Option<str>,
+    pub time_remaining: Option<str>,
+    pub window_seconds: Option<f64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SnapshotTokens {
+    pub cache: i64 = 0,
+    pub input: i64 = 0,
+    pub output: i64 = 0,
+    pub total: i64 = 0,
+}
+
+/// What an assistant last said of its quotas. `error` is in words, for the user.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Snapshot {
+    pub burn_rate_per_hour: Option<f64> = .None,
+    @std.Json(rename: "costUSD") pub cost_usd: Option<f64> = .None,
+    pub last_updated: str = "",
+    /// Of the session window, else of the weekly one.
+    pub percent: Option<f64> = .None,
+    pub plan_tier: Option<str> = .None,
+    pub reset_at: Option<str> = .None,
+    pub time_remaining: Option<str> = .None,
+    pub tokens: SnapshotTokens = SnapshotTokens {},
+    /// `claude` or `codex`.
+    pub tool: str = "",
+    pub windows: Vec<Window> = [],
+    @std.Json(omit_empty: true) pub error: Option<str> = .None,
+    @std.Json(omit_empty: true) pub stale: Option<bool> = .None,
+}
+
+pub fn failed(tool: str, error: str, plan: Option<str>, now: i64) -> Snapshot {
+    Snapshot { tool: tool.clone(), error: .Some(error.clone()), plan_tier: plan.clone(), last_updated: iso(now) }
+}
+
+// ---- Pace
+
+priv fn stage_for(delta: i64) -> Stage {
+    let size = if delta < 0 { -delta } else { delta }
+    let behind = delta >= 0
+    if size <= 2 { return .OnTrack }
+    if size <= 6 { return if behind { .SlightlyBehind } else { .SlightlyAhead } }
+    if size <= 12 { return if behind { .Behind } else { .Ahead } }
+    if behind { .FarBehind } else { .FarAhead }
+}
+
+/// `3d 4h`, `2h 5m`, `12m`.
+pub fn remaining_text(seconds: f64) -> str {
+    let total = std.num.max(round(seconds), 0)
+    let h = total / 3600
+    let m = total % 3600 / 60
+    if h >= 24 { return if h % 24 > 0 { "${h / 24}d ${h % 24}h" } else { "${h / 24}d" } }
+    if h > 0 { return if m > 0 { "${h}h ${m}m" } else { "${h}h" } }
+    "${m}m"
+}
+
+pub fn pace(percent: Option<f64>, reset_at: Option<i64>, window_seconds: Option<f64>, now: i64) -> Option<Pace> {
+    let used = percent?
+    let window = window_seconds?
+    let left = (reset_at? - now).to_f64() / 1000.0
+    if window <= 0.0 || left <= 0.0 || left > window { return .None }
+    let elapsed = window - left
+    let actual = std.f64.min(std.f64.max(used, 0.0), 100.0)
+    let delta = actual - elapsed / window * 100.0
+    let rounded = round(delta)
+    let stage = stage_for(rounded)
+    let right_text: Option<str> = .None
+    if elapsed > 0.0 {
+        let lasts = if actual > 0.0 { (100.0 - actual) / (actual / elapsed) } else { left }
+        right_text = .Some(if lasts >= left { "Lasts to reset" } else { "Runs out in ${remaining_text(lasts)}" })
+    }
+    let label = if stage is .OnTrack { "On pace" } else if rounded > 0 { "Behind (+$rounded%)" } else { "Ahead ($rounded%)" }
+    .Some(Pace { delta, label, right_text, stage })
+}
+
+pub fn time_remaining(reset_at: Option<i64>, now: i64) -> Option<str> {
+    let left = reset_at? - now
+    if left <= 0 { .None } else { .Some(remaining_text(left.to_f64() / 1000.0)) }
+}
+
+// ---- Projection
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    /// The window opens again first.
+    Lasts,
+    /// Too early to say.
+    Unknown,
+    /// Empty at `at`, in milliseconds since the epoch.
+    Exhausted { at: i64 },
+}
+
+/// Where a window ends up if it goes on being used as it has been.
+pub fn project(w: Window, now: i64) -> Verdict {
+    let .Some(percent) = w.percent else { return .Unknown }
+    let .Some(window) = w.window_seconds else { return .Unknown }
+    let .Some(reset) = parse_ms(w.reset_at ?? "") else { return .Unknown }
+    let left = (reset - now).to_f64() / 1000.0
+    let elapsed = window - left
+    // Less than a twentieth of the window says nothing: one burst would.
+    if window <= 0.0 || left <= 0.0 || elapsed / window < 0.05 { return .Unknown }
+    if percent >= 100.0 { return .Exhausted { at: now } }
+    if percent <= 0.0 { return .Lasts }
+    let full = (100.0 - percent) / (percent / elapsed)
+    if full >= left { .Lasts } else { .Exhausted { at: now + (full * 1000.0).to_i64() } }
+}
+
+// ---- The last answers, on disk
+
+priv fn cache_path() -> str needs { std.sys.Env } { "${aimux.env.home()}/.cache/aimux/ai-usage.json" }
+
+pub struct Cached {
+    pub snapshot: Snapshot,
+    pub age_ms: i64,
+}
+
+/// What a tool last said, if it said it less than `max_age` ago. Every aimux of this user shares it.
+pub fn load_cached(tool: str, max_age: i64, now: i64) -> Option<Cached> needs { std.sys.Fs, std.sys.Env } {
+    let .Ok(file) = aimux.json.read_file(cache_path()) else { return .None }
+    let entry = aimux.json.get(file, tool)
+    let age_ms = now - aimux.json.get_num(entry, "fetchedAt")?.to_i64()
+    if age_ms > max_age { return .None }
+    let snapshot = std.json.decode<Snapshot>(std.json.encode(aimux.json.get(entry, "snapshot"))) ?? { return .None }
+    if snapshot.tool == tool { .Some(Cached { snapshot, age_ms }) } else { .None }
+}
+
+/// Keeps an answer worth keeping. Best effort: without it the next one is asked for sooner.
+pub fn save_cached(s: Snapshot, now: i64) needs { std.sys.Fs, std.sys.Env } {
+    if s.error is .Some(_) || s.percent is .None { return }
+    let path = cache_path()
+    let read = aimux.json.read_file(path)
+    let file = if read is .Ok(v) && v is .Object { .. } { v.clone() } else { aimux.json.obj() }
+    let snapshot = std.json.Value.parse(std.json.encode(s)) ?? { return }
+    aimux.json.set(mut file, s.tool, aimux.json.from_members([("fetchedAt", aimux.json.int(now)), ("snapshot", snapshot)]))
+    aimux.files.write(path, aimux.json.pretty(file)) ?? ()
+}

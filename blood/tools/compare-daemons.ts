@@ -11,9 +11,9 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { connect, type Socket } from 'node:net'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
-const binary = process.argv[2]
+const binary = process.argv[2] === undefined ? undefined : resolve(process.argv[2])
 if (binary === undefined) throw new Error('usage: compare-daemons.ts BINARY [ts|blood]')
 const only = process.argv[3]
 const entry = join(import.meta.dir, '..', '..', 'src', 'index.tsx')
@@ -574,7 +574,14 @@ function normal(value: unknown, key = ''): unknown {
   // Meant to differ: the Blood daemon has no plugin channel and does not replace itself while running,
   // and says what is left of that channel by name.
   if ((key === 'capabilities' || key === 'events') && Array.isArray(value)) {
-    const own = ['hotReexec', 'pluginRpc', 'daemon:reexec', 'eventStream', 'uiControl']
+    const own = [
+      'hotReexec',
+      'pluginRpc',
+      'daemon:reexec',
+      'eventStream',
+      'uiControl',
+      'pluginPrograms',
+    ]
     return value
       .filter((v) => !own.includes(v as string))
       .toSorted((a, b) => String(a).localeCompare(String(b)))
