@@ -1,0 +1,172 @@
+/// Finding the daemon, starting it, and stopping it.
+///
+/// A command calls `connect_or_start`. A UI calls `open`; when that says `Outdated`, what is running
+/// speaks a protocol this build does not, and `replace` starts both processes afresh. That ends every
+/// program in every tab, so the user is told first.
+namespace aimux.ipc
+
+/// The oldest terminal-manager protocol the daemon can work with.
+pub const MANAGER_MIN_VERSION: u64 = 14
+
+priv const BOOT_NS: u64 = 5000000000
+priv const STOP_NS: u64 = 3000000000
+
+pub fn daemon_socket() -> str needs { std.sys.Env } { "${aimux.paths.runtime_dir()}/daemon.sock" }
+
+pub fn manager_socket() -> str needs { std.sys.Env } { "${aimux.paths.runtime_dir()}/terminal-manager.sock" }
+
+/// Why the socket at `path` is not to be trusted, if so.
+pub fn socket_issue(path: str) -> Option<str> needs { std.sys.Fs } {
+    let stat = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => return .Some("socket missing") }
+    let mode = stat.mode.to_u32()
+    if (mode & 0xf000) != 0xc000 { return .Some("path is not a socket") }
+    if (mode & 0x12) != 0 { return .Some("socket is writable by group or others") }
+    .None
+}
+
+/// Runs this same program with another subcommand, detached: `aimux detach COMMAND` starts it and
+/// leaves, so that it is nobody's child and outlives everyone.
+pub fn start_detached(command: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(std.sys.Process.self_path() ?? "aimux")
+    c.args = ["detach", command.clone()]
+    c.stdout = .Null
+    c.stderr = .Null
+    let done = (try std.sys.Process.run_status(c)).ok()
+    done is .Some(out) && out.status is .Code { code: 0 }
+}
+
+/// The other half of `start_detached`: starts `command` in a session of its own.
+pub fn detach(command: str) -> u8 needs { std.sys.Process } {
+    let c = std.sys.command(std.sys.Process.self_path() ?? "aimux")
+    c.args = [command.clone()]
+    try {
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Null,
+            stderr: .Null,
+            own_group: false,
+            reset_sigpipe: true,
+            detached: true,
+        })?
+        match child.detach() {
+            .Ok(_) => {}
+            .Err(e) => {
+                let std.sys.IoDetachError { child, .. } = move e
+                child.abort()
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+    }
+}
+
+/// Starts `command` and waits until something answers on `socket`.
+pub fn start_and_wait(command: str, socket: str) -> bool needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    if !start_detached(command) { return false }
+    let deadline = std.sys.Clock.now() + BOOT_NS
+    loop {
+        if answers(socket) { return true }
+        if std.sys.Clock.now() >= deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+/// Whether somebody accepts connections on `path`; a socket left by a crash refuses.
+pub fn answers(path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
+    try {
+        std.sys.Net.close_quiet(std.sys.Unix.connect(path)?)
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn start_daemon() -> Client needs { std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    if !start_and_wait("daemon", daemon_socket()) { fail .Unreachable { message: "failed to start aimux daemon" } }
+    Client.connect(daemon_socket())?
+}
+
+/// The daemon's connection for a command. With `autostart`, a daemon that is missing or does not
+/// answer is started; without, that fails `Unreachable`.
+pub fn connect_or_start(autostart: bool) -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let path = daemon_socket()
+    let there = std.sys.Fs.exists(path) ?? false
+    if !there && !autostart { fail .Unreachable { message: "daemon socket missing: $path" } }
+    if there {
+        try {
+            return Client.connect(path)?
+        } catch {
+            t => { if !autostart { fail .Unreachable { message: "daemon socket unreachable: ${t.message()}" } } }
+        }
+    }
+    start_daemon()?
+}
+
+pub enum Opened {
+    Ready { client: Client },
+    /// What runs cannot be used by this build; see `replace`.
+    Outdated { reason: str },
+}
+
+/// The daemon's connection for a UI, started when nothing usable is there.
+pub fn open() -> Opened needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let path = daemon_socket()
+    if socket_issue(path) is .Some(_) || !answers(path) { return .Ready { client: start_daemon()? } }
+    let client = try {
+        Client.connect(path)?
+    } catch {
+        t => return .Outdated { reason: t.message() },
+    }
+    if client.hello.manager_version is .Some(v) && v < MANAGER_MIN_VERSION {
+        client.close()
+        return .Outdated { reason: "stale terminal-manager" }
+    }
+    .Ready { client }
+}
+
+/// Stops the daemon and the terminal manager, with every program in every tab, and starts again.
+pub fn replace() -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let _ = stop_owner(manager_socket())
+    let _ = stop_owner(daemon_socket())
+    start_daemon()?
+}
+
+/// The process listening on `path`, as `lsof` tells it.
+pub fn socket_owner(path: str) -> Option<u64> needs { std.sys.Process } {
+    let c = std.sys.command("lsof")
+    c.args = ["-t", path.clone()]
+    let .Some(out) = (try std.sys.Process.run_status(c)).ok() else { return .None }
+    let lines = out.stdout.trim().lines()
+    if lines.len() == 0 { return .None }
+    let pid = std.num.parse_u64(lines[0]) ?? 0
+    if pid > 1 { .Some(pid) } else { .None }
+}
+
+/// Ends the process listening on `path`, by force after three seconds, and removes the socket.
+/// Returns its pid, or `None` when nobody was listening.
+pub fn stop_owner(path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let owner = socket_owner(path)
+    if owner is .Some(pid) {
+        std.sys.Process.kill(pid, 15) ?? ()
+        let deadline = std.sys.Clock.now() + STOP_NS
+        while is_alive(pid) {
+            if std.sys.Clock.now() >= deadline {
+                std.sys.Process.kill(pid, 9) ?? ()
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+    }
+    std.sys.Fs.remove(path) ?? ()
+    owner
+}
+
+priv fn is_alive(pid: u64) -> bool needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}

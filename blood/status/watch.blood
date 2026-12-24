@@ -1,0 +1,175 @@
+/// Follows every tab of every project, and says when something about one changes.
+///
+/// A project's status is two flags, whether anything works and whether anything waits, and both can
+/// be on. A turn is over when its tab has been idle for a while without a break: between two tool
+/// calls it is idle for a moment too.
+namespace aimux.status
+
+/// How long what a hook said outranks what the screen shows.
+priv const HOOK_NS: u64 = 10000000000
+
+pub const DEFAULT_SETTLE_MS: u64 = 1500
+
+/// A tab as its owner knows it.
+pub struct Subject {
+    pub id: view str,
+    pub assistant: view str,
+    pub command: view str,
+    pub workspace_id: Option<str>,
+    /// `None` until the tab has drawn anything.
+    pub look: view Option<Look>,
+}
+
+@derive(Eq, Show)
+pub enum Signal {
+    Tab { project: str, tab: str, status: aimux.ipc.Activity, workspace_id: Option<str> },
+    TurnComplete { project: str, tab: str, idle_ms: i64, workspace_id: Option<str> },
+    Question { project: str, tab: str, question: Question },
+    Project { project: str, status: aimux.ipc.ProjectStatus },
+}
+
+priv struct Seen {
+    project: str,
+    status: aimux.ipc.Activity,
+    workspace_id: Option<str>,
+    tail: str,
+    changed: u64,
+    idle_since: Option<u64>,
+    turn_said: bool,
+    /// The last sweep that met this tab.
+    sweep: u64,
+}
+
+pub struct Watch {
+    priv tabs: Map<str, Seen>,
+    priv projects: Map<str, aimux.ipc.ProjectStatus>,
+    priv hooks: Map<str, (aimux.ipc.Activity, u64)>,
+    priv settle_ns: u64,
+    priv sweep: u64,
+    pub signals: Vec<Signal>,
+}
+
+pub fn Watch.new(settle_ms: u64) -> Watch {
+    Watch { tabs: Map.new(), projects: Map.new(), hooks: Map.new(), settle_ns: settle_ms * 1000000, sweep: 0, signals: [] }
+}
+
+pub fn Watch.status_of(w: Watch, tab: str) -> Option<aimux.ipc.Activity> {
+    if w.tabs.get_view(tab) is .Some(seen) { .Some(seen.status) } else { .None }
+}
+
+pub fn Watch.project_statuses(w: Watch) -> Vec<(str, aimux.ipc.ProjectStatus)> { w.projects.entries() }
+
+/// Notes what an assistant reports about itself.
+pub fn Watch.on_hook(mut w: Watch, tab: str, event: str, from_subagent: bool, now: u64) {
+    if hook_activity(event, from_subagent) is .Some(status) { w.hooks.insert(tab.clone(), (status, now)) }
+}
+
+/// What a Claude Code hook event says about its tab. What happens inside a subagent says nothing: the
+/// tab works on while one runs.
+pub fn hook_activity(event: str, from_subagent: bool) -> Option<aimux.ipc.Activity> {
+    if from_subagent { return .None }
+    match event {
+        "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => .Some(.Working),
+        "Stop" => .Some(.Idle),
+        "Notification" => .Some(.WaitingInput),
+        _ => .None,
+    }
+}
+
+/// A hook outranks the screen while it is fresh, except that a prompt on the screen always counts:
+/// some prompts come with no hook.
+priv fn Watch.settle_on(w: Watch, tab: str, shown: aimux.ipc.Activity, now: u64) -> aimux.ipc.Activity {
+    if shown is .WaitingInput { return shown }
+    if w.hooks.get_view(tab) is .Some(hook) && now - hook.1 < HOOK_NS { return hook.0 }
+    shown
+}
+
+/// Looks at one project's tabs. `ticking` is false for the look that precedes an attach, which never
+/// ends a turn.
+pub fn Watch.look_at(mut w: Watch, project: str, tabs: [Subject], ticking: bool, now: u64) {
+    let working = false
+    let waiting = false
+    for tab in tabs {
+        let status = w.look_at_tab(project, tab, ticking, now)
+        if status is .Working { working = true }
+        if status is .WaitingInput { waiting = true }
+    }
+    let status = aimux.ipc.ProjectStatus { working, waiting }
+    if w.projects.get_view(project) is .Some(before) && before == status { return }
+    w.projects.insert(project.clone(), status)
+    w.signals.push(.Project { project: project.clone(), status })
+}
+
+priv fn Watch.look_at_tab(mut w: Watch, project: str, tab: Subject, ticking: bool, now: u64) -> aimux.ipc.Activity {
+    let before = w.tabs.remove(tab.id)
+    let tail = if tab.look is .Some(look) { look.tail(TAIL_LINES) } else { "" }
+    let changed = if before is .Some(b) && b.tail == tail { b.changed } else { now }
+    let shown: aimux.ipc.Activity = if tab.look is .Some(look) {
+        classify(tab.assistant, tab.command, look, changed, now)
+    } else {
+        .Idle
+    }
+    let status = w.settle_on(tab.id, shown, now)
+
+    if !(before is .Some(b) && b.status == status && b.project == project) {
+        w.signals.push(.Tab {
+            project: project.clone(), tab: tab.id.to_owned(), status, workspace_id: tab.workspace_id.clone(),
+        })
+    }
+
+    let idle_since: Option<u64> = .None
+    let turn_said = false
+    if status is .Idle {
+        let since = now
+        if before is .Some(b) {
+            since = b.idle_since ?? now
+            turn_said = b.turn_said
+        }
+        idle_since = .Some(since)
+        if ticking && !turn_said && now - since >= w.settle_ns {
+            turn_said = true
+            w.signals.push(.TurnComplete {
+                project: project.clone(),
+                tab: tab.id.to_owned(),
+                idle_ms: ((now - since) / 1000000).to_i64(),
+                workspace_id: tab.workspace_id.clone(),
+            })
+        }
+    }
+
+    let asked = before is .Some(b) && b.status is .WaitingInput
+    if status is .WaitingInput && !asked && tab.look is .Some(look) {
+        if read_question(look) is .Some(question) {
+            w.signals.push(.Question { project: project.clone(), tab: tab.id.to_owned(), question: question.clone() })
+        }
+    }
+
+    w.tabs.insert(tab.id.to_owned(), Seen {
+        project: project.clone(), status, workspace_id: tab.workspace_id.clone(), tail, changed, idle_since, turn_said,
+        sweep: w.sweep,
+    })
+    status
+}
+
+/// Starts a round over every project; `end_sweep` closes it.
+pub fn Watch.begin_sweep(mut w: Watch) { w.sweep += 1 }
+
+/// Forgets the tabs and projects the round did not meet. One that went while it worked or waited is
+/// said to be idle a last time: only clients on its project hear that it closed.
+pub fn Watch.end_sweep(mut w: Watch, projects: Vec<str>) {
+    let gone: Vec<str> = []
+    for id in w.tabs.keys_view() {
+        if w.tabs.get_view(id) is .Some(seen) && seen.sweep != w.sweep { gone.push(id.clone()) }
+    }
+    for id in gone {
+        w.hooks.remove(id)
+        if w.tabs.shift_remove(id) is .Some(seen) && !(seen.status is .Idle) {
+            w.signals.push(.Tab { project: seen.project.clone(), tab: id.clone(), status: .Idle, workspace_id: seen.workspace_id.clone() })
+        }
+    }
+    let ended: Vec<str> = []
+    for id in w.projects.keys_view() {
+        if !projects.contains(id) { ended.push(id.clone()) }
+    }
+    for id in ended { w.projects.shift_remove(id) }
+}

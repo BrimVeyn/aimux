@@ -1,0 +1,114 @@
+namespace aimux.ipc
+
+priv fn refusal(json: str) -> str {
+    try {
+        let _ = parse_request(json[0..json.len()])?
+        "accepted"
+    } catch {
+        Refused { message, .. } => message,
+    }
+}
+
+test "requests survive the wire" {
+    let requests: Vec<Request> = [
+        .Hello { min: 17.0, max: 19.0 },
+        .Attach { version: 19.0, project: "p", cols: 80, rows: 24, snapshot: .None, thin: true },
+        .ListTabs { project: "p" },
+        .CreateTab {
+            tab: NewTab {
+                tab: "t", assistant: "claude", title: "Claude", command: "claude", args: ["-r", "é\n"], cols: 80, rows: 24,
+                cwd: .Some("/tmp"), workspace_id: .Some("w"), worker_name: .Some("bee"), auto_rename: true,
+                term_colors: .Some("{}"),
+            },
+        },
+        .Write { tab: "t", data: "a\r\n\u{1b}[A" },
+        .RenameTab { tab: "t", title: "new" },
+        .ResizeClient { cols: 100, rows: 30 },
+        .ResizeTab { tab: "t", cols: 1, rows: 2 },
+        .Scroll { tab: "t", lines: -5 },
+        .ScrollToBottom { tab: "t" },
+        .SetActiveTab { tab: .None },
+        .SetActiveTab { tab: .Some("t") },
+        .CloseTab { tab: "t" },
+        .DisposeAll,
+        .Ping,
+        .CreateProject { name: "n", path: .Some("/p"), switch_to: true },
+        .SwitchProject { project: "p" },
+        .CloseProject { project: "p" },
+        .AnnounceProjectSwitched { project: "p" },
+        .RemoveWorkspace { project: "p", workspace_id: "w" },
+        .FollowEvents,
+        .AskUi { verb: "ui:state", payload: "{\"a\":1}" },
+        .UiReply { call: "c", outcome: .Ok("{\"b\":2}") },
+        .UiReply { call: "c", outcome: .Err("no") },
+    ]
+    for r in requests {
+        let json = r.to_json("7")
+        let (id, back) = parse_request(json[0..json.len()])?
+        assert id == "7"
+        assert back == r
+    }
+}
+
+test "answers and events survive the wire" {
+    let tab = Tab {
+        id: "t", assistant: "claude", title: "T", command: "claude -r x", status: .Running, activity: .Some(.WaitingInput),
+        viewport: .Some("{\"lines\":[]}"), exit_code: .Some(3), workspace_id: .Some("w"), auto_rename: .Some("eligible"),
+    }
+    let messages: Vec<Message> = [
+        .Reply { id: "1", answer: .Ok },
+        .Reply { id: "1", answer: .Error { message: "no \"way\"" } },
+        .Reply { id: "1", answer: .Hello { hello: Hello { min: 17, max: 19, selected: 18, process_version: "x", capabilities: ["a"], manager_version: .Some(14) } } },
+        .Reply { id: "1", answer: .Attached { attached: Attached { version: 19, tabs: [tab.clone()], active: .None, projects: [("p", ProjectStatus { working: true, waiting: false })] } } },
+        .Reply { id: "1", answer: .Tabs { tabs: [TabSummary { id: "t", assistant: "a", title: "", command: "", status: .Error, last_line: .Some("x") }], active: .Some("t") } },
+        .Reply { id: "1", answer: .Result { json: "{\"subscribed\":true}" } },
+        .Event { event: .TabRender { tab: "t", viewport: "{\"lines\":[]}", modes: aimux.project.DEFAULT_MODES } },
+        .Event { event: .TabExit { tab: "t", exit_code: 130 } },
+        .Event { event: .TabStatus { project: "p", tab: "t", status: .Idle, workspace_id: .None } },
+        .Event { event: .TabTurnComplete { project: "p", tab: "t", idle_ms: 1500, workspace_id: .Some("w") } },
+        .Event { event: .TabQuestion { project: "p", tab: "t", kind: "permission", prompt: "a\nb", options: .Some(["Yes", "No"]) } },
+        .Event { event: .TabAdded { project: "p", tab } },
+        .Event { event: .TabMetadata { project: "p", tab: "t", title: .Some("n"), auto_rename: .Some("attempted") } },
+        .Event { event: .ProjectStatus { project: "p", status: ProjectStatus { working: false, waiting: true } } },
+        .Event { event: .ProjectCreateRequested { name: "n", path: .None, switch_to: false } },
+        .Event { event: .ProjectSwitched { project: "p" } },
+        .Event { event: .WorkspaceAdded { project: "p", workspace: "{\"id\":\"w\"}" } },
+        .Event { event: .Daemon { at: "2026", name: "tab:closed", payload: "{\"tabId\":\"t\"}" } },
+        .Event { event: .UiAsked { call: "c", verb: "ui:state", payload: "{}" } },
+    ]
+    for m in messages {
+        let json = match m {
+            .Reply { id, answer } => answer.to_json(id),
+            .Event { event } => event.to_json(),
+        }
+        assert parse_message(json[0..json.len()])? == m
+    }
+}
+
+test "requests are refused with the field at fault" {
+    assert refusal("[]") == "IPC message must be an object"
+    assert refusal("{\"id\":\"1\",\"type\":\"nah\",\"payload\":{}}") == "Unknown IPC request type: nah"
+    assert refusal("{\"id\":\"1\",\"type\":\"ping\"}") == "IPC request payload must be an object"
+    assert refusal("{\"id\":\"1\",\"type\":\"attach\",\"payload\":{\"protocolVersion\":19,\"projectId\":\"p\",\"cols\":\"80\",\"rows\":1}}") == "attach.cols must be a number"
+    assert refusal("{\"id\":\"1\",\"type\":\"attach\",\"payload\":{\"protocolVersion\":19,\"projectId\":\"p\",\"cols\":80,\"rows\":1,\"thin\":1}}") == "attach.thin must be a boolean when present"
+    assert refusal("{\"id\":\"1\",\"type\":\"attach\",\"payload\":{\"protocolVersion\":19,\"projectId\":\"p\",\"cols\":80,\"rows\":1,\"projectSnapshot\":{}}}") == "attach.projectSnapshot must be a valid project snapshot"
+    assert refusal("{\"id\":\"1\",\"type\":\"renameTab\",\"payload\":{\"tabId\":\"t\",\"title\":\"  \"}}") == "renameTab.title must be a non-empty string"
+    assert refusal("{\"id\":\"1\",\"type\":\"addWorkspaceRecord\",\"payload\":{\"projectId\":\"p\",\"workspace\":{\"id\":\"w\"}}}") == "addWorkspaceRecord.workspace must be a WorkspaceRecord"
+    assert refusal("{\"id\":\"1\",\"type\":\"prepareReexec\",\"payload\":{}}") == "Unknown IPC request type: prepareReexec"
+}
+
+test "a workspace record is recognised" {
+    let json = "{\"id\":\"w\",\"name\":\"n\",\"path\":\"/p\",\"repoRoot\":\"/p\",\"source\":\"primary\",\"createdByAimux\":false,\"createdAt\":\"a\",\"updatedAt\":\"b\",\"extra\":[1]}"
+    assert is_workspace(std.json.Cursor.new(json[0..json.len()]))
+}
+
+test "a screen is read with its colours" {
+    let json = "{\"lines\":[{\"spans\":[{\"text\":\"hé\",\"fg\":\"#010203\",\"bgPalette\":4,\"bg\":\"#ffffff\",\"bold\":true},{\"text\":\"!\"}],\"wrapped\":true}],\"viewportY\":3,\"baseY\":5,\"cursorVisible\":false,\"cursorRow\":1,\"tailLines\":[{\"spans\":[]}]}"
+    let s = parse_screen(json[0..json.len()])?
+    assert s.lines[0].text() == "hé!"
+    assert s.lines[0].wrapped
+    assert s.lines[0].spans[0].fg == .Rgb { r: 1, g: 2, b: 3 }
+    assert s.lines[0].spans[0].bg == .Indexed { index: 4 }
+    assert s.viewport_y == 3 && s.base_y == 5 && !s.cursor_visible
+    assert s.tail is .Some(tail) && tail.len() == 1
+}

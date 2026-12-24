@@ -1,0 +1,159 @@
+/// A tab's screen, read from the JSON it travels as.
+namespace aimux.ipc
+
+/// `Rgb` is `#rrggbb`; `Indexed` is one of the host terminal's 256 colours.
+@derive(Copy, Eq, Show)
+pub enum Color {
+    Default,
+    Rgb { r: u8, g: u8, b: u8 },
+    Indexed { index: u8 },
+}
+
+@derive(Eq, Show)
+pub struct Span {
+    pub text: str = "",
+    pub fg: Color = .Default,
+    pub bg: Color = .Default,
+    pub bold: bool = false,
+    pub italic: bool = false,
+    pub underline: bool = false,
+    pub cursor: bool = false,
+    pub link: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Line {
+    pub spans: Vec<Span> = [],
+    /// The row above ran over into this one.
+    pub wrapped: bool = false,
+}
+
+pub fn Line.text(l: Line) -> str {
+    let out = ""
+    for s in l.spans { out.push(s.text) }
+    out
+}
+
+@derive(Eq, Show)
+pub struct Screen {
+    pub lines: Vec<Line> = [],
+    /// The bottom rows of the live screen, sent when the view is scrolled away from them.
+    pub tail: Option<Vec<Line>> = .None,
+    /// The view is at the bottom when these two are equal.
+    pub viewport_y: i64 = 0,
+    pub base_y: i64 = 0,
+    pub cursor_visible: bool = true,
+    /// `block`, `underline`, `bar` or `default`.
+    pub cursor_style: Option<str> = .None,
+    pub cursor_blink: Option<bool> = .None,
+    /// Relative to the view; the cursor is off it when out of range.
+    pub cursor_row: Option<i64> = .None,
+    pub cursor_col: Option<i64> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mouse { None, X10, Vt200, Drag, Any }
+
+@derive(Copy, Eq, Show)
+pub struct Modes {
+    pub mouse: Mouse = .None,
+    pub focus: bool = false,
+    pub alternate_scroll: bool = false,
+    pub alternate_buffer: bool = false,
+    pub bracketed_paste: bool = false,
+}
+
+pub fn parse_screen(json: [u8]) -> Screen fails { Bad } {
+    try {
+        read_screen(std.json.Cursor.new(json))?
+    } catch {
+        std.json.Bad { at, .. } => fail Bad { message: "invalid screen at byte $at" },
+    }
+}
+
+pub fn parse_modes(json: [u8]) -> Modes fails { Bad } {
+    let c = std.json.Cursor.new(json)
+    try {
+        Modes {
+            mouse: match c.str_or("mouseTrackingMode", "none")? {
+                "x10" => .X10,
+                "vt200" => .Vt200,
+                "drag" => .Drag,
+                "any" => .Any,
+                _ => .None,
+            },
+            focus: c.bool_or("sendFocusMode", false)?,
+            alternate_scroll: c.bool_or("alternateScrollMode", false)?,
+            alternate_buffer: c.bool_or("isAlternateBuffer", false)?,
+            bracketed_paste: c.bool_or("bracketedPasteMode", false)?,
+        }
+    } catch {
+        std.json.Bad { at, .. } => fail Bad { message: "invalid terminal modes at byte $at" },
+    }
+}
+
+priv fn read_screen(c: std.json.Cursor) -> Screen fails { std.json.Bad } {
+    let s = Screen {}
+    let fields = c
+    while fields.next_field()? is .Some(f) {
+        let v = f.value
+        match f.key_str()? {
+            "lines" => s.lines = read_lines(v)?
+            "tailLines" => s.tail = .Some(read_lines(v)?)
+            "viewportY" => s.viewport_y = v.as_f64()?.to_i64()
+            "baseY" => s.base_y = v.as_f64()?.to_i64()
+            "cursorVisible" => s.cursor_visible = v.as_bool()?
+            "cursorStyle" => s.cursor_style = .Some(v.as_str()?)
+            "cursorBlink" => s.cursor_blink = .Some(v.as_bool()?)
+            "cursorRow" => s.cursor_row = .Some(v.as_f64()?.to_i64())
+            "cursorCol" => s.cursor_col = .Some(v.as_f64()?.to_i64())
+            _ => {}
+        }
+    }
+    s
+}
+
+priv fn read_lines(c: std.json.Cursor) -> Vec<Line> fails { std.json.Bad } {
+    let out: Vec<Line> = []
+    let rows = c
+    while rows.next_elem()? is .Some(row) {
+        let line = Line {}
+        let fields = row
+        while fields.next_field()? is .Some(f) {
+            if f.key_eq("spans") {
+                let spans = f.value
+                while spans.next_elem()? is .Some(span) { line.spans.push(read_span(span)?) }
+            } else if f.key_eq("wrapped") {
+                line.wrapped = f.value.as_bool()?
+            }
+        }
+        out.push(move line)
+    }
+    out
+}
+
+priv fn read_span(c: std.json.Cursor) -> Span fails { std.json.Bad } {
+    let s = Span {}
+    let fields = c
+    while fields.next_field()? is .Some(f) {
+        let v = f.value
+        if f.key_eq("text") { s.text = v.as_str()? }
+        else if f.key_eq("fg") { if s.fg is .Default { s.fg = parse_color(v.as_str()?) } }
+        else if f.key_eq("bg") { if s.bg is .Default { s.bg = parse_color(v.as_str()?) } }
+        else if f.key_eq("fgPalette") { s.fg = .Indexed { index: v.as_u64()?.to_u8() } }
+        else if f.key_eq("bgPalette") { s.bg = .Indexed { index: v.as_u64()?.to_u8() } }
+        else if f.key_eq("bold") { s.bold = v.as_bool()? }
+        else if f.key_eq("italic") { s.italic = v.as_bool()? }
+        else if f.key_eq("underline") { s.underline = v.as_bool()? }
+        else if f.key_eq("cursor") { s.cursor = v.as_bool()? }
+        else if f.key_eq("link") { s.link = .Some(v.as_str()?) }
+    }
+    s
+}
+
+/// `#rrggbb`; anything else is the default colour.
+pub fn parse_color(text: str) -> Color {
+    if text.len() != 7 || text.byte(0) != '#' { return .Default }
+    let bytes = std.text.from_hex(text[1..7]) ?? { return .Default }
+    .Rgb { r: bytes[0], g: bytes[1], b: bytes[2] }
+}
