@@ -78,13 +78,9 @@ const installed = join(base, 'inst', 'bin', 'aimux')
 mkdirSync(join(installed, '..'), { recursive: true })
 copyFileSync(binary, installed)
 chmodSync(installed, 0o755)
-cpSync(
-  join(import.meta.dir, '..', 'assets', 'sounds'),
-  join(base, 'inst', 'share', 'aimux', 'sounds'),
-  {
-    recursive: true,
-  }
-)
+cpSync(join(import.meta.dir, '..', 'assets'), join(base, 'inst', 'share', 'aimux'), {
+  recursive: true,
+})
 let differences = 0
 let failed = 0
 try {

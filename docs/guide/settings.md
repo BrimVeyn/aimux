@@ -180,8 +180,8 @@ exists:
 - **Auto-rename** — its config goes to the session backend at bootstrap.
 - **Claude Code hooks** — a one-way write into `~/.claude/settings.json` at
   startup, with no uninstall.
-- **Experimental syntax highlight** — an environment variable the PTYs inherit
-  when they spawn.
+- **Experimental syntax highlight** — read when aimux starts. A Claude tab that is
+  already open keeps its own colors until it is restarted too.
 
 Everything else takes effect as you change it.
 

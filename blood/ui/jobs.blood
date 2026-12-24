@@ -31,6 +31,7 @@ pub enum Job {
     Settle { claude_hooks: bool },
     /// Reads the history the stats screen adds up.
     ReadStats,
+    LoadSprites,
     /// Asks git, or tells it to do something.
     Git { path: str, about: About, request: aimux.git.Request },
     Draw { name: str, source: Source },
@@ -69,6 +70,7 @@ pub enum Answer {
     Drawn { name: str, drawing: Drawing },
     Pages { pages: Pages },
     Stats { data: aimux.usage.StatsData },
+    Sprites { all: Vec<Sprite> },
     Suggested { mark: str, message: Option<(str, str)> },
     Unreachable { message: str, replacing: bool },
     Measured { asked: Vec<str>, drift: Vec<(str, Drift)> },
@@ -119,6 +121,7 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
             }
             .Nothing
         }
+        .LoadSprites => .Sprites { all: load_sprites() }
         .ReadStats => .Stats { data: aimux.usage.StatsData.load(aimux.usage.now_ms()) }
         .Play { path, volume } => {
             for name in PLAYERS {

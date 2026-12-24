@@ -78,3 +78,21 @@ test "a tight tile gives up its name before its number" {
     assert tile_name(t, 12) == "P… "
     assert tile_name(t, 9) == ""
 }
+
+test "a sprite says its state and its time per frame" {
+    assert sprite_name("working@150") == .Some(("working", .Some(150)))
+    assert sprite_name("idle@0") == .Some(("idle", .Some(150)))
+    assert sprite_name("done.gif") == .Some(("done", .None))
+    assert sprite_name("notes.txt") == .None && sprite_name("idle@") == .None && sprite_name("busy@20") == .None
+}
+
+test "code is known by its number and its file by the tool" {
+    assert code_line("  12  let a") == .Some((2, 6, false))
+    assert code_line("  12 -   let a") == .Some((2, 9, true))
+    assert code_line("  12 -1") == .Some((2, 5, false))
+    assert code_line("12 of them") == .Some((0, 3, false))
+    assert code_line("  12") == .None && code_line("plain") == .None
+    assert tool_file("⏺ Update(src/a.ts)") == .Some("src/a.ts")
+    assert tool_file("⏺ MultiEdit(b.py)") == .Some("b.py")
+    assert tool_file("Reread(a)") == .None && tool_file("Read()") == .None && tool_file("Read(a") == .None
+}

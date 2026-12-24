@@ -725,6 +725,35 @@ export const scenarios: Record<
       ['close pane', '\x17q'],
     ],
   },
+  sprites: {
+    files: {
+      'aimux-projects.json': catalog,
+      'aimux.config.ts':
+        'export default { theme: { beta: { experimentalActivitySprites: true } } }\n',
+      'aimux.toml': '[theme.beta]\nexperimental_activity_sprites = true\n',
+    },
+    prepare: (s) => s.sprite(),
+    steps: [
+      start,
+      ['read', async () => Bun.sleep(1500)],
+      ['claude', '\x0e'],
+      ['claude open', '\r', 'I am claude'],
+      ['works', 'work\r'],
+      ['asks', 'ask\r'],
+      ['navigation', '\x1a'],
+      ['menu over it', '\x0e'],
+      ['menu gone', ESC],
+      ['settings', '\x17,', 'Search settings'],
+      ['search', '/'],
+      ['typed', 'activity spr'],
+      ['row', '\r'],
+      ['off', ' '],
+      ['glyphs', ESC],
+      ['settings again', '\x17,'],
+      ['on', ' '],
+      ['sprites', ESC],
+    ],
+  },
   stats: {
     files: {
       'aimux-projects.json': catalog,
@@ -759,6 +788,23 @@ export const scenarios: Record<
   statsempty: {
     files: { 'aimux-projects.json': catalog, 'aimux.toml': '' },
     steps: [start, ['usage', '\x17u', 'Quotas'], ['projects', 'l'], ['aimux', 'l']],
+  },
+  syntax: {
+    files: {
+      'aimux-projects.json': catalog,
+      'aimux.config.ts':
+        'export default { theme: { beta: { experimentalSyntaxHighlight: true } } }\n',
+      'aimux.toml': '[theme.beta]\nexperimental_syntax_highlight = true\n',
+    },
+    prepare: (s) => s.code(),
+    steps: [
+      start,
+      ['claude', '\x0e'],
+      ['claude open', '\r', 'I am claude'],
+      ['told', 'echo $CLAUDE_CODE_SYNTAX_HIGHLIGHT\r'],
+      ['code', 'code\r', 'plain words'],
+      ['coloured', async () => Bun.sleep(1500)],
+    ],
   },
   tabs: {
     steps: [

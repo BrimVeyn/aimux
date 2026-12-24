@@ -585,7 +585,7 @@ priv fn Server.list_tabs(mut s: Server, project: str) -> aimux.ipc.Answer {
     .Tabs { tabs, active: s.active.get_cloned(project) ?? .None }
 }
 
-priv fn Server.create_tab(mut s: Server, i: u64, id: str, project: str, new: aimux.ipc.NewTab) needs { aimux.paths.Posix, std.sys.Clock } fails { Denied } {
+priv fn Server.create_tab(mut s: Server, i: u64, id: str, project: str, new: aimux.ipc.NewTab) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Denied } {
     if new.worker_name is .Some(name) {
         if !s.link.has("workerMetadata") {
             deny("the running terminal manager does not support worker metadata; restart aimux before creating named workers")?
@@ -613,6 +613,8 @@ priv fn Server.create_tab(mut s: Server, i: u64, id: str, project: str, new: aim
     env.text("AIMUX_PANE_ID", new.tab)
     if s.hook_file.len() > 0 { env.text("AIMUX_HOOK_URL_FILE", s.hook_file) }
     env.opt_text("AIMUX_TERM_COLORS", new.term_colors)
+    // The interface colours the code Claude prints, in the user's theme.
+    if aimux.config.load().flag("theme.beta.experimentalSyntaxHighlight") { env.text("CLAUDE_CODE_SYNTAX_HIGHLIGHT", "false") }
     let o = about(project, new.tab)
     o.text("assistant", new.assistant)
     o.text("title", new.title)

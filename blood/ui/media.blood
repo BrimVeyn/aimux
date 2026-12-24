@@ -50,6 +50,8 @@ pub struct Media {
     /// Ids the terminal can forget, and how many were given out.
     pub gone: Vec<u64> = [],
     pub sent: u64 = 0,
+    /// Escapes that wait for the next frame.
+    pub ahead: Vec<str> = [],
     pub called: str = "",
 }
 
@@ -311,6 +313,8 @@ fn Media.changes(mut m: Media, hidden: bool) -> str {
     let out = std.text.Builder.new()
     for id in m.gone { out.push_str(wrapped(m.tmux, "\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\")) }
     m.gone = []
+    for s in m.ahead { out.push_str(s) }
+    m.ahead = []
     if hidden { m.wanted = [] }
     let tmux = m.tmux
     for i in 0..m.pictures.len() {
@@ -348,7 +352,7 @@ priv fn wrapped(tmux: bool, seq: str) -> str {
 }
 
 /// Sends a PNG in pieces. The id is emptied first: pictures outlive the program that sent them.
-priv fn upload(mut out: std.text.Builder, data: str, id: u64, tmux: bool) {
+fn upload(mut out: std.text.Builder, data: str, id: u64, tmux: bool) {
     out.push_str(wrapped(tmux, "\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\"))
     let at: u64 = 0
     while at < data.len() {
