@@ -1,0 +1,188 @@
+/// The side bars: how wide they are and which widgets they stack.
+namespace aimux.state
+
+pub const BAR_MIN_WIDTH: i64 = 18
+pub const BAR_MAX_WIDTH: i64 = 80
+const DEFAULT_GROW: i64 = 50
+/// The least share of a bar one widget may shrink to.
+const MIN_SHARE: f64 = 0.1
+
+@derive(Copy, Eq, Show)
+pub enum Side { Left, Right }
+
+pub fn Side.name(s: Side) -> str { if s is .Left { "left" } else { "right" } }
+
+@derive(Eq, Show)
+pub struct Widget {
+    pub id: str,
+    pub grow: i64 = DEFAULT_GROW,
+    pub visible: bool = true,
+}
+
+@derive(Eq, Show)
+pub struct Bar {
+    pub visible: bool,
+    pub width: i64,
+    pub widgets: Vec<Widget> = [],
+}
+
+@derive(Eq, Show)
+pub struct Bars {
+    pub left: Bar,
+    pub right: Bar,
+}
+
+/// The widgets this build can draw. One a later stage or a plugin adds goes here; an id that is not
+/// here keeps its place in the saved layout and is skipped.
+pub fn is_drawable(id: str) -> bool { id == "projects" || id == "git" || id == "setup" }
+
+pub fn default_bars() -> Bars {
+    Bars {
+        left: Bar { visible: true, width: 28, widgets: [Widget { id: "projects" }, Widget { id: "git" }, Widget { id: "setup", visible: false }] },
+        right: Bar { visible: false, width: 40 },
+    }
+}
+
+pub fn clamp_bar_width(w: i64) -> i64 { std.num.clamp(w, BAR_MIN_WIDTH, BAR_MAX_WIDTH) }
+
+pub fn Bar.shown(b: Bar) -> Vec<Widget> {
+    let out: Vec<Widget> = []
+    for w in b.widgets { if w.visible && is_drawable(w.id) { out.push(w.clone()) } }
+    out
+}
+
+/// The columns the bar takes; the one place that decides it.
+pub fn Bar.columns(b: Bar) -> i64 { if !b.visible || b.shown().len() == 0 { 0 } else { clamp_bar_width(b.width) } }
+
+pub fn Bars.with_side<R>(mut b: Bars, side: Side, f: (mut Bar) -> R) -> R { if side is .Left { f(mut b.left) } else { f(mut b.right) } }
+
+pub fn Bars.side_of(b: Bars, widget: str) -> Option<Side> {
+    for w in b.left.widgets { if w.id == widget { return .Some(.Left) } }
+    for w in b.right.widgets { if w.id == widget { return .Some(.Right) } }
+    .None
+}
+
+priv fn total(ws: Vec<Widget>) -> i64 {
+    let sum = 0
+    for w in ws { sum += w.grow }
+    sum
+}
+
+/// Moves the boundary between shown widgets `index` and `index + 1`. Only the pair changes.
+priv fn Bar.shift(mut b: Bar, index: u64, delta: f64) -> bool {
+    let shown = b.shown()
+    if index + 1 >= shown.len() { return false }
+    let min = std.num.max(1, std.f64.round(total(shown).to_f64() * MIN_SHARE).to_i64())
+    let pair = shown[index].grow + shown[index + 1].grow
+    if pair < min * 2 { return false }
+    let next = std.num.clamp(std.f64.round(shown[index].grow.to_f64() + delta).to_i64(), min, pair - min)
+    if next == shown[index].grow { return false }
+    for w in mut b.widgets {
+        if w.id == shown[index].id { w.grow = next } else if w.id == shown[index + 1].id { w.grow = pair - next }
+    }
+    true
+}
+
+/// The boundary after shown widget `index`, dragged to `ratio` of the bar's height.
+pub fn Bar.set_boundary(mut b: Bar, index: u64, ratio: f64) -> bool {
+    let shown = b.shown()
+    if index >= shown.len() { return false }
+    let above = 0
+    for i in 0..index { above += shown[i].grow }
+    b.shift(index, ratio * total(shown).to_f64() - above.to_f64() - shown[index].grow.to_f64())
+}
+
+/// Grows or shrinks one widget against its neighbour, by a share of the bar.
+pub fn Bars.resize_widget(mut b: Bars, id: str, delta: f64) -> bool {
+    let .Some(side) = b.side_of(id) else { return false }
+    let bar = if side is .Left { b.left.clone() } else { b.right.clone() }
+    let shown = bar.shown()
+    for at in 0..shown.len() {
+        if shown[at].id != id { continue }
+        let grow = delta * total(shown).to_f64()
+        let changed = if at > 0 { bar.shift(at - 1, 0.0 - grow) } else { bar.shift(at, grow) }
+        if side is .Left { b.left = move bar } else { b.right = move bar }
+        return changed
+    }
+    false
+}
+
+pub fn Bars.toggle_widget(mut b: Bars, id: str) {
+    let .Some(side) = b.side_of(id) else { return }
+    let bar = if side is .Left { b.left.clone() } else { b.right.clone() }
+    for w in mut bar.widgets {
+        if w.id != id { continue }
+        w.visible = !w.visible
+        // Showing a widget in a hidden bar would swallow it.
+        if w.visible { bar.visible = true }
+    }
+    if side is .Left { b.left = move bar } else { b.right = move bar }
+}
+
+/// Puts a widget in `side` at `index` among all of its widgets.
+pub fn Bars.move_widget(mut b: Bars, id: str, side: Side, index: u64) {
+    let .Some(from) = b.side_of(id) else { return }
+    let taken: Option<Widget> = .None
+    b.with_side(from) { (mut bar) -> () => {
+        for i in 0..bar.widgets.len() {
+            if bar.widgets[i].id == id { taken = bar.widgets.try_remove(i); break }
+        }
+    } }
+    let .Some(w) = taken else { return }
+    b.with_side(side) { (mut bar) -> () => {
+        bar.widgets.insert(std.num.min(index, bar.widgets.len()), w.clone()) ?? ()
+        bar.visible = bar.visible || w.visible
+    } }
+}
+
+priv fn read_bar(v: std.json.Value, fallback: Bar) -> Bar {
+    let b = Bar {
+        visible: aimux.json.get_bool(v, "visible") ?? fallback.visible,
+        width: clamp_bar_width(std.f64.round(aimux.json.get_num(v, "width") ?? fallback.width.to_f64()).to_i64()),
+    }
+    for w in aimux.json.items(aimux.json.get(v, "widgets")) {
+        let id = aimux.json.get_text(w, "id") ?? ""
+        if id.len() == 0 { continue }
+        // The project list's name before projects and workspaces were told apart.
+        if id == "workspaces" { id = "projects" }
+        let grow = std.num.max(1, std.f64.round(aimux.json.get_num(w, "grow") ?? 50.0).to_i64())
+        b.widgets.push(Widget { id, grow, visible: aimux.json.get_bool(w, "visible") ?? true })
+    }
+    b
+}
+
+/// The saved layout. A widget aimux ships that is in neither bar goes back where it ships.
+pub fn read_bars(v: std.json.Value) -> Bars {
+    let base = default_bars()
+    if !v.is_object() { return base }
+    let out = Bars { left: read_bar(aimux.json.get(v, "left"), base.left), right: read_bar(aimux.json.get(v, "right"), base.right) }
+    for w in base.left.widgets { if out.side_of(w.id) is .None { out.left.widgets.push(w.clone()) } }
+    out
+}
+
+/// The layout as `aimux.json` keeps it. `placedBy` marks of widgets that are still there are kept.
+pub fn Bars.to_value(b: Bars, before: std.json.Value) -> std.json.Value {
+    let out = aimux.json.obj()
+    for side in ["left", "right"] {
+        let bar = if side == "left" { b.left.clone() } else { b.right.clone() }
+        let ws: Vec<std.json.Value> = []
+        for w in bar.widgets {
+            let v = aimux.json.obj()
+            for old_side in ["left", "right"] {
+                for old in aimux.json.items(aimux.json.get(aimux.json.get(before, old_side), "widgets")) {
+                    if (aimux.json.get_text(old, "id") ?? "") == w.id { v = old.clone() }
+                }
+            }
+            aimux.json.set(mut v, "grow", aimux.json.int(w.grow))
+            aimux.json.set_text(mut v, "id", w.id)
+            aimux.json.set(mut v, "visible", aimux.json.boolean(w.visible))
+            ws.push(move v)
+        }
+        let v = aimux.json.obj()
+        aimux.json.set(mut v, "visible", aimux.json.boolean(bar.visible))
+        aimux.json.set(mut v, "widgets", aimux.json.list(move ws))
+        aimux.json.set(mut v, "width", aimux.json.int(bar.width))
+        aimux.json.set(mut out, side, move v)
+    }
+    out
+}

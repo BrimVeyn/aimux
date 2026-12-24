@@ -1,0 +1,248 @@
+/// How the panes of a tab group share the screen: a tree of splits with a tab at each leaf.
+namespace aimux.state
+
+/// `Vertical` puts panes side by side, `Horizontal` one above the other.
+@derive(Copy, Eq, Show)
+pub enum Axis { Vertical, Horizontal }
+
+pub fn Axis.name(a: Axis) -> str { if a is .Vertical { "vertical" } else { "horizontal" } }
+
+@derive(Eq, Show)
+pub enum Node {
+    Leaf { tab: str },
+    /// `ratio` is the first pane's share.
+    Split { axis: Axis, ratio: f64, first: Node, second: Node },
+}
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Left, Right, Up, Down }
+
+/// Cells on the screen.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: i64 = 0,
+    pub y: i64 = 0,
+    pub w: i64 = 0,
+    pub h: i64 = 0,
+}
+
+pub fn Rect.has(r: Rect, x: i64, y: i64) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+pub fn Rect.inset(r: Rect, dx: i64, dy: i64) -> Rect {
+    Rect { x: r.x + dx, y: r.y + dy, w: std.num.max(0, r.w - 2 * dx), h: std.num.max(0, r.h - 2 * dy) }
+}
+
+const MIN_RATIO: f64 = 0.15
+const MAX_RATIO: f64 = 0.85
+const RATIO_STEP: f64 = 0.05
+
+pub fn leaf(tab: str) -> Node { .Leaf { tab: tab.clone() } }
+
+pub fn Node.is_split(n: Node) -> bool { n is .Split { .. } }
+
+/// Every tab, left to right and top to bottom.
+pub fn Node.tabs(n: Node) -> Vec<str> {
+    let out: Vec<str> = []
+    n.collect(mut out)
+    out
+}
+
+priv fn Node.collect(n: Node, mut out: Vec<str>) {
+    match n {
+        .Leaf { tab } => out.push(tab.clone())
+        .Split { first, second, .. } => {
+            first.collect(mut out)
+            second.collect(mut out)
+        }
+    }
+}
+
+pub fn Node.has(n: Node, tab: str) -> bool {
+    match n {
+        .Leaf { tab: t } => t == tab,
+        .Split { first, second, .. } => first.has(tab) || second.has(tab),
+    }
+}
+
+/// Splits the pane of `target` and puts `added` after it.
+pub fn Node.split(n: Node, target: str, axis: Axis, added: str) -> Node {
+    match n {
+        .Leaf { tab } => {
+            if tab != target { return n.clone() }
+            .Split { axis, ratio: 0.5, first: n.clone(), second: leaf(added) }
+        }
+        .Split { axis: a, ratio, first, second } => {
+            if first.has(target) {
+                .Split { axis: a, ratio, first: first.split(target, axis, added), second: second.clone() }
+            } else {
+                .Split { axis: a, ratio, first: first.clone(), second: second.split(target, axis, added) }
+            }
+        }
+    }
+}
+
+/// The tree with only the tabs `keep` holds; a split left with one side is that side.
+pub fn Node.keep(n: Node, keep: Vec<str>) -> Option<Node> {
+    match n {
+        .Leaf { tab } => if keep.contains(tab) { .Some(n.clone()) } else { .None },
+        .Split { axis, ratio, first, second } => {
+            let a = first.keep(keep)
+            let b = second.keep(keep)
+            if a is .Some(x) && b is .Some(y) {
+                return .Some(.Split { axis, ratio, first: x.clone(), second: y.clone() })
+            }
+            if a is .Some(_) { a } else { b }
+        }
+    }
+}
+
+pub fn Node.without(n: Node, tab: str) -> Option<Node> {
+    let kept: Vec<str> = []
+    for t in n.tabs() { if t != tab { kept.push(t.clone()) } }
+    n.keep(kept)
+}
+
+/// Two panes trade places.
+pub fn Node.swap(n: Node, a: str, b: str) -> Node {
+    match n {
+        .Leaf { tab } => leaf(if tab == a { b } else if tab == b { a } else { tab }),
+        .Split { axis, ratio, first, second } => {
+            .Split { axis, ratio, first: first.swap(a, b), second: second.swap(a, b) }
+        }
+    }
+}
+
+/// How a split's share changes: by steps, or to a value.
+@derive(Copy)
+priv enum Change { By { steps: i64 }, To { ratio: f64 } }
+
+/// Moves the boundary of the innermost split of `axis` that holds `target`. When that one is at its
+/// limit, the next one out moves.
+priv fn Node.change(mut n: Node, target: str, axis: Option<Axis>, change: Change) -> bool {
+    let .Split { axis: a, ratio, first, second } = n.clone() else { return false }
+    if first.has(target) {
+        if first.change(target, axis, change) {
+            n = .Split { axis: a, ratio, first: move first, second: move second }
+            return true
+        }
+    } else if second.has(target) {
+        if second.change(target, axis, change) {
+            n = .Split { axis: a, ratio, first: move first, second: move second }
+            return true
+        }
+    } else {
+        return false
+    }
+    if axis is .Some(only) && only != a { return false }
+    let next = std.num.clamp(match change {
+        .By { steps } => ratio + steps.to_f64() * RATIO_STEP,
+        .To { ratio: r } => r,
+    }, MIN_RATIO, MAX_RATIO)
+    if next == ratio { return false }
+    n = .Split { axis: a, ratio: next, first: move first, second: move second }
+    true
+}
+
+pub fn Node.resize(mut n: Node, target: str, steps: i64, axis: Option<Axis>) -> bool { n.change(target, axis, .By { steps }) }
+pub fn Node.set_ratio(mut n: Node, target: str, ratio: f64, axis: Option<Axis>) -> bool { n.change(target, axis, .To { ratio }) }
+
+/// Where each pane goes within `bounds`.
+pub fn Node.rects(n: Node, bounds: Rect) -> Vec<(str, Rect)> {
+    let out: Vec<(str, Rect)> = []
+    n.place(bounds, mut out)
+    out
+}
+
+priv fn Node.place(n: Node, bounds: Rect, mut out: Vec<(str, Rect)>) {
+    match n {
+        .Leaf { tab } => out.push((tab.clone(), bounds))
+        .Split { axis, ratio, first, second } => {
+            let (a, b) = halves(bounds, axis, ratio)
+            first.place(a, mut out)
+            second.place(b, mut out)
+        }
+    }
+}
+
+priv fn halves(r: Rect, axis: Axis, ratio: f64) -> (Rect, Rect) {
+    if axis is .Vertical {
+        let w = std.num.max(1, std.f64.floor(r.w.to_f64() * ratio).to_i64())
+        (Rect { x: r.x, y: r.y, w, h: r.h }, Rect { x: r.x + w, y: r.y, w: std.num.max(1, r.w - w), h: r.h })
+    } else {
+        let h = std.num.max(1, std.f64.floor(r.h.to_f64() * ratio).to_i64())
+        (Rect { x: r.x, y: r.y, w: r.w, h }, Rect { x: r.x, y: r.y + h, w: r.w, h: std.num.max(1, r.h - h) })
+    }
+}
+
+/// A boundary between two panes that the mouse can drag.
+@derive(Eq, Show)
+pub struct Boundary {
+    pub axis: Axis,
+    /// A tab of the first side, which is how `set_ratio` finds the split.
+    pub tab: str,
+    /// The whole split.
+    pub bounds: Rect,
+    /// Where the second side starts, on the axis.
+    pub at: i64,
+}
+
+/// Every boundary, outermost first.
+pub fn Node.boundaries(n: Node, bounds: Rect) -> Vec<Boundary> {
+    let out: Vec<Boundary> = []
+    n.collect_boundaries(bounds, mut out)
+    out
+}
+
+priv fn Node.collect_boundaries(n: Node, bounds: Rect, mut out: Vec<Boundary>) {
+    if n is .Split { axis, ratio, first, second } {
+        let (a, b) = halves(bounds, axis, ratio)
+        out.push(Boundary { axis, tab: first.tabs()[0].clone(), bounds, at: if axis is .Vertical { b.x } else { b.y } })
+        first.collect_boundaries(a, mut out)
+        second.collect_boundaries(b, mut out)
+    }
+}
+
+/// The pane reached by moving that way, the nearest in reading order.
+pub fn Node.neighbour(n: Node, from: str, way: Direction) -> Option<str> {
+    let .Split { axis, first, second, .. } = n else { return .None }
+    let in_first = first.has(from)
+    if !in_first && !second.has(from) { return .None }
+    let along = if axis is .Vertical { way is .Left | .Right } else { way is .Up | .Down }
+    let forward = way is .Right | .Down
+    let deeper = if in_first { first.neighbour(from, way) } else { second.neighbour(from, way) }
+    if deeper is .Some(_) || !along { return deeper }
+    if in_first && forward { return second.tabs().get_cloned(0) }
+    if !in_first && !forward {
+        let ids = first.tabs()
+        return ids.get_cloned(ids.len() - 1)
+    }
+    .None
+}
+
+pub fn Node.to_value(n: Node) -> std.json.Value {
+    let v = aimux.json.obj()
+    match n {
+        .Leaf { tab } => {
+            aimux.json.set_text(mut v, "tabId", tab)
+            aimux.json.set_text(mut v, "type", "leaf")
+        }
+        .Split { axis, ratio, first, second } => {
+            aimux.json.set_text(mut v, "direction", axis.name())
+            aimux.json.set(mut v, "first", first.to_value())
+            aimux.json.set(mut v, "ratio", std.json.Value.from_f64(ratio))
+            aimux.json.set(mut v, "second", second.to_value())
+            aimux.json.set_text(mut v, "type", "split")
+        }
+    }
+    v
+}
+
+pub fn node_from(v: std.json.Value) -> Option<Node> {
+    let kind = aimux.json.get_text(v, "type") ?? ""
+    if kind == "leaf" { return if aimux.json.get_text(v, "tabId") is .Some(t) { .Some(leaf(t)) } else { .None } }
+    if kind != "split" { return .None }
+    let axis: Axis = if (aimux.json.get_text(v, "direction") ?? "") == "horizontal" { .Horizontal } else { .Vertical }
+    let ratio = std.num.clamp(aimux.json.get_num(v, "ratio") ?? 0.5, 0.01, 0.99)
+    let .Some(first) = node_from(aimux.json.get(v, "first")) else { return .None }
+    let .Some(second) = node_from(aimux.json.get(v, "second")) else { return .None }
+    .Some(.Split { axis, ratio, first: first.clone(), second: second.clone() })
+}
