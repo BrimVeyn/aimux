@@ -1,102 +1,64 @@
 ---
 title: Getting Started
-description: First-run setup, creating a profile, and your first project.
+description: Installing aimux, configuring it, and your first project.
 ---
 
 # Getting Started
 
-This guide walks through the supported setup path for a normal `aimux`
-installation.
-
 ## Prerequisites
 
-- [Bun](https://bun.sh)
-- a terminal that can run the `aimux` TUI
-- optional: `fzf` if you want to use the project directory picker
+- macOS 15 or newer on Apple silicon, or Linux on x64 or arm64 with glibc 2.34 or newer (Debian 12,
+  Ubuntu 22.04, Fedora 35 and later)
+- `git`
+- at least one assistant on your `PATH`, such as `claude` or `codex`
+- optional: `gh`, for pull requests; `fzf`, for the directory search of the project picker
 
-## 1. Install `aimux`
-
-```bash
-bun install -g @brimveyn/aimux
-```
-
-The `aimux` package provides the CLI, TUI, daemon, terminal manager, and all
-runtime persistence.
-
-## 2. Create a Profile
-
-`aimux` stores configuration and runtime state under a profile directory.
-
-The default profile is `default`:
+## 1. Install
 
 ```bash
-mkdir -p ~/.config/aimux/default
-cd ~/.config/aimux/default
+curl -fsSL https://github.com/BrimVeyn/aimux/releases/latest/download/install.sh | sh
 ```
 
-If you need multiple isolated environments, set `AIMUX_PROFILE` before
-launching `aimux`:
+This puts the program in `~/.local/bin` and its skills and sounds in `~/.local/share/aimux`, after
+checking the download against the SHA-256 of the release. It needs no root. `AIMUX_PREFIX` installs
+under another directory, `AIMUX_VERSION=2.0.0` a given version.
+
+Then look at what aimux makes of your machine:
 
 ```bash
-export AIMUX_PROFILE=work
-mkdir -p ~/.config/aimux/work
-cd ~/.config/aimux/work
+aimux doctor
 ```
 
-See `concepts/profiles.md` for the full profile model.
+`aimux update` installs later versions.
 
-## 3. Install `@brimveyn/aimux-config` in That Profile
+## 2. Configure, if you want to
 
-```bash
-bun init -y
-bun add -d @brimveyn/aimux-config
+aimux works without any configuration, and most settings are on a screen in the app (`Ctrl+W ,`). To
+write some down, create `~/.config/aimux/default/aimux.toml`:
+
+```toml
+[project_bar]
+initial_visible = true
+
+[keymaps.navigation]
+"<C-g>" = { action = "project-picker", desc = "Project picker" }
 ```
 
-`@brimveyn/aimux-config` is only the typed authoring package. It does not run
-the app by itself.
+What you write there is applied at every start. `aimux doctor` says when a line is wrong. Every key is
+in the [config reference](reference/config-reference.md).
 
-## 4. Create `aimux.config.ts`
+`default` is the profile. `AIMUX_PROFILE=work aimux` uses another one, with files, projects and tabs
+of its own: see [Profiles](concepts/profiles.md).
 
-Create `~/.config/aimux/<profile>/aimux.config.ts`:
-
-```ts
-import { defineConfig, actions } from '@brimveyn/aimux-config'
-
-export default defineConfig({
-  projectBar: {
-    initialPosition: 'top',
-    initialVisible: true,
-  },
-
-  keymaps: (k) =>
-    k.mode('navigation', (m) => m.map('<C-g>', actions.projectPicker, 'Project picker')),
-})
-```
-
-This example stays inside the surfaces that are wired into the runtime today.
-
-Fields like `projectBar.initialVisible` are startup overrides. They are applied
-again on every launch, while app-managed runtime changes persist in
-`aimux.json`.
-
-For a complete reference, see `reference/config-reference.md`.
-
-## 5. Start `aimux`
+## 3. Start
 
 ```bash
 aimux
 ```
 
-On first launch, `aimux` loads:
+The first launch also installs shell completion. With no project yet, you start in the project picker.
 
-- `aimux.config.ts` or `aimux.config.js` from the active profile directory
-- `aimux.json` if it already exists
-- the project catalog and snippet catalog for the active profile
-
-The app starts in the project picker flow. Existing projects are loaded into
-the picker, and if none exist yet you can create the first one there.
-
-## 6. Create Your First Project
+## 4. Create Your First Project
 
 The project picker is the main entrypoint for project management.
 
@@ -108,9 +70,9 @@ Typical first-run flow:
 4. Open a tab for `claude`, `codex`, `opencode`, `grok`, `kimi`, or `terminal`
 5. Use `i` to focus the terminal and `Ctrl+Z` to return to navigation mode
 
-See `guide/projects.md` for the full project model.
+See [Projects](guide/projects.md) for the full project model.
 
-## 7. Learn the Default Keys
+## 5. Learn the Default Keys
 
 Important defaults:
 
@@ -118,22 +80,22 @@ Important defaults:
 - `i` enters terminal-input mode
 - `Ctrl+G` opens the project picker
 - `Ctrl+N` opens the new-tab modal
-- `Ctrl+S` opens the snippet picker — see [`guide/snippets.md`](guide/snippets.md)
+- `Ctrl+S` opens the snippet picker — see [Snippets](guide/snippets.md)
   for inline triggers (`:sig<space>`), built-in variables, and shell-backed
   variables
 - `Ctrl+T` opens the theme picker
-- `Ctrl+D` enters git mode — see [`guide/git-mode.md`](guide/git-mode.md)
+- `Ctrl+D` enters git mode — see [Git mode](guide/git-mode.md)
 - the shipped leader key is `Ctrl+W`
 
-See `guide/keymaps.md` for the full notation and merge rules.
+See [Keymaps](guide/keymaps.md) for the full notation and merge rules.
 
 ## Files Created by the App
 
 After you start using `aimux`, the profile directory may contain:
 
-- `aimux.config.ts` - your typed config
+- `aimux.toml` - your config, if you wrote one
 - `aimux.json` - app-managed runtime preferences
 - `aimux-projects.json` - project catalog and per-project snapshots
 - `aimux-snippets.json` - snippet catalog
 
-See `concepts/config-and-state.md` for the exact ownership of each file.
+See [Config and state](concepts/config-and-state.md) for the exact ownership of each file.

@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # release.yml runs this same workflow, and publishes the archives it leaves.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  aimux:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    # Debian 12 for its glibc: what is built there starts on glibc 2.34 and newer.
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            container: debian:bookworm-slim
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: debian:bookworm-slim
+          - platform: darwin-arm64
+            runner: macos-15
+            container: ''
+    env:
+      # Blood asks for AVX2 on x86-64 unless told; the release is for any x86-64.
+      BLOOD_CPU: ${{ matrix.platform == 'linux-x64' && 'generic' || '' }}
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - name: Install what Blood needs
+        if: matrix.container != ''
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            binutils ca-certificates clang-16 curl file git libc6-dev procps
+          ln -s /usr/bin/clang-16 /usr/local/bin/clang
+
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          sh blood/release/toolchain.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the packages
+        working-directory: blood
+        run: blood pkg fetch
+
+      - name: Check
+        working-directory: blood
+        run: blood check
+
+      - name: Lint
+        working-directory: blood
+        run: blood lint
+
+      - name: Test
+        working-directory: blood
+        run: blood test
+
+      - name: Build
+        working-directory: blood
+        run: blood build aimux.main --release -o aimux
+
+      - name: Run it
+        run: sh blood/release/smoke.sh blood/aimux
+
+      - name: Pack it
+        run: sh blood/release/package.sh blood/aimux ${{ matrix.platform }} dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aimux-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
