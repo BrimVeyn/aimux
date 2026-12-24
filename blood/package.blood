@@ -1,7 +1,7 @@
 /// aimux, native: the Blood rewrite of the terminal multiplexer. See README.md for what has moved.
 Package {
     name: "aimux"
-    version: "0.1.0"
+    toolchain: "0.0.22"
     entry: "aimux.main"
     deps: [
         Dep { name: "vt", source: .Blood }

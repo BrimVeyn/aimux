@@ -1,6 +1,7 @@
 namespace aimux
 
-pub const VERSION: str = "0.1.0"
+/// The one place the version is written. A release is tagged `v` and this.
+pub const VERSION: str = "2.0.0"
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
