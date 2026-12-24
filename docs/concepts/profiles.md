@@ -9,8 +9,8 @@ Profiles isolate `aimux` environments on the same machine.
 
 Each profile has its own:
 
-- typed config
-- app-managed config
+- `aimux.toml`
+- preferences and plugins
 - project catalog
 - snippet catalog
 - daemon socket
@@ -72,7 +72,7 @@ Typical contents:
 
 ```text
 ~/.config/aimux/default/
-|- aimux.config.ts
+|- aimux.toml
 |- aimux.json
 |- aimux-projects.json
 `- aimux-snippets.json
@@ -106,20 +106,14 @@ Common uses:
 - a `work` profile for a separate project catalog and snippet set
 - a temporary profile for testing a risky config change
 
-## Repository Development Profile
+## Trying Another Build
 
-The repository development scripts set `AIMUX_PROFILE=dev`.
+Give a build you are trying its own profile, and it leaves your running aimux
+alone:
 
-That means local source builds use:
+```bash
+AIMUX_PROFILE=dev ./aimux
+```
 
-- `~/.config/aimux/dev/`
-- a `dev`-namespaced daemon socket
-- a `dev`-namespaced terminal-manager socket
-
-This prevents local development from stomping on a globally installed `aimux`
-instance.
-
-## Compatibility Note
-
-Once profile directories are enabled, `aimux` no longer reads legacy flat config
-or catalog files directly from `~/.config/aimux/`.
+Commands take `--profile <name>` as well. `aimux profile list` shows the profiles
+on this machine and which are running.

@@ -9,3 +9,8 @@ test "what is not text is read as text with replacements, or as it is" {
         assert run_bytes(["false"], 3) is .None
     }
 }
+
+test "a program replaced while it runs is where it was" {
+    assert aimux.proc.installed_at("/home/me/.local/bin/aimux (deleted)") == "/home/me/.local/bin/aimux"
+    assert aimux.proc.installed_at("/home/me/.local/bin/aimux") == "/home/me/.local/bin/aimux"
+}

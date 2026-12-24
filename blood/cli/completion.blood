@@ -201,7 +201,7 @@ Usage:
 Flags:
   --shell <bash|zsh|fish>        Override shell detection (install)
   --command <invocation>         How the script should call aimux
-                                 (dev: "bun run /path/to/src/index.tsx")
+                                 (for a build you are trying: /path/to/aimux)
 
 aimux installs completion for your shell automatically on first launch.
 Set AIMUX_NO_COMPLETION_INSTALL=1 to opt out.

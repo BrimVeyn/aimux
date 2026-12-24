@@ -22,7 +22,7 @@ pub fn install_claude_hooks() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.P
     let path = "${claude_home()}/settings.json"
     let before = ""
     if aimux.files.exists(path) { before = aimux.files.read(path) ?? { return false } }
-    let command = "'${(std.sys.Process.self_path() ?? "aimux").replace("'", "'\\''")}' $COMMAND"
+    let command = "'${aimux.proc.own_path().replace("'", "'\\''")}' $COMMAND"
     let .Some(after) = with_hooks(before, command) else { return false }
     if after == before { return true }
     (try aimux.files.write(path, after)).is_ok()

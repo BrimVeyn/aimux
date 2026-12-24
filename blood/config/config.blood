@@ -1,4 +1,4 @@
-/// `aimux.toml`: what the user writes, over what aimux starts with. See `docs/reference/config.md`.
+/// `aimux.toml`: what the user writes, over what aimux starts with. See `docs/reference/config-reference.md`.
 namespace aimux.config
 
 /// An assistant the user added or changed: what to start for it.

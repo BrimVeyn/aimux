@@ -1,0 +1,55 @@
+name: Release
+
+# A tag `v2.0.0` publishes 2.0.0, which must be what `blood/main.blood` says. Run by hand, it builds
+# and checks everything and publishes nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: sh blood/release/version.sh "$GITHUB_REF_NAME"
+
+  build:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          sh blood/release/checksums.sh dist
+          cp blood/release/install.sh dist/
+
+      # A draft until every file is up: `aimux update` and install.sh take the latest release, and
+      # must not find one that is half there.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" --clobber dist/aimux-*.tar.gz dist/SHA256SUMS dist/install.sh
+          gh release edit "$GITHUB_REF_NAME" --draft=false "$kind"

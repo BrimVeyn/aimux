@@ -8,11 +8,8 @@ pub shareable extern service Posix {
 /// Tightens permissions where possible; the directory holding the socket is private either way.
 pub fn chmod(path: str, mode: u32) needs { Posix } {
     provide { std.mem.Arena } {
-        try {
-            let _ = Posix.chmod(std.ffi.CStr.from_str(path)?, mode)?
-        } catch {
-            _ => {}
-        }
+        let Ok(c) = try std.ffi.CStr.from_str(path) else { return }
+        let _ = (try Posix.chmod(c, mode)).ok()
     }
 }
 
