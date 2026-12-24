@@ -1,0 +1,211 @@
+/// `aimux doctor`, `update`, `restart-daemon` and `restart-terminal-manager`.
+namespace aimux.cli
+
+const RELEASES: str = "https://api.github.com/repos/BrimVeyn/aimux/releases/latest"
+
+/// `darwin arm64`, as releases and `doctor` name a machine.
+priv fn machine() -> (str, str) needs { std.sys.Process, std.sys.Env } {
+    let said = aimux.proc.run(["uname", "-sm"], "").stdout.trim()
+    let words: Vec<str> = [w.clone() for w in said.split_whitespace()]
+    let system = std.text.ascii_lower_str(words.get_cloned(0) ?? "unknown")
+    let arch = match words.get_cloned(1) ?? "unknown" { "aarch64" => "arm64", "x86_64" => "x64", other => other.clone() }
+    (system, arch)
+}
+
+priv struct Check {
+    name: str,
+    ok: bool,
+    details: str,
+}
+
+pub fn doctor() -> u8 needs { System } {
+    let (system, arch) = machine()
+    let all: Vec<Check> = [Check { name: "platform", ok: system == "darwin" || system == "linux", details: "$system $arch" }]
+
+    let prefs = aimux.catalog.load_prefs()
+    let stored = "${aimux.paths.config_dir()}/aimux.json"
+    let told = if prefs.issues.len() > 0 { std.text.join(prefs.issues, "; ") } else if aimux.files.exists(stored) {
+        "loaded $stored"
+    } else { "using defaults ($stored not found)" }
+    all.push(Check { name: "config", ok: prefs.issues.len() == 0, details: told })
+
+    let config = aimux.config.load()
+    let path = aimux.config.config_path()
+    if config.issues.len() > 0 {
+        let lines: Vec<str> = [i.format() for i in config.issues]
+        all.push(Check { name: "settings", ok: false, details: std.text.join(lines, "; ") })
+    } else {
+        all.push(Check { name: "settings", ok: true, details: if aimux.files.exists(path) { "loaded $path" } else { "using defaults ($path not found)" } })
+    }
+    if aimux.config.old_config_path() is .Some(old) {
+        all.push(Check { name: "old-config", ok: false, details: "$old is not read any more: move what it says to $path" })
+    }
+
+    let (installed, where) = completion_status()
+    all.push(Check { name: "completion", ok: installed, details: where })
+    for s in SKILLS {
+        let at = skill_path(s.0)
+        let there = aimux.files.exists(at)
+        all.push(Check { name: "skill:${s.0}", ok: there, details: if there { at } else { "missing: $at" } })
+    }
+    let custom = prefs.custom_commands()
+    for x in aimux.assistants.builtin() {
+        let command = aimux.assistants.command_of(x, custom)
+        let words = aimux.assistants.shell_split(command)
+        let program = words.get_cloned(0) ?? ""
+        let details = if program.len() == 0 { "empty command" } else if words.len() > 1 { "$command (${words.len() - 1} args)" } else { command }
+        let there = program.len() > 0 && std.sys.which(program, .AllowScripts) is .Some(_)
+        all.push(Check { name: "assistant:${x.id}", ok: there, details })
+    }
+
+    let out: str = "aimux doctor\n\n"
+    let failed: u64 = 0
+    for c in all {
+        if !c.ok { failed += 1 }
+        out.push("${if c.ok { "OK  " } else { "WARN" }} ${c.name} - ${c.details}\n")
+    }
+    out.push(if failed == 0 { "\nAll core checks passed.\n" } else { "\n$failed check(s) need attention before aimux will work reliably.\n" })
+    print(out)
+    if failed == 0 { OK } else { 1 }
+}
+
+pub fn restart_daemon() -> u8 needs { System } {
+    let socket = aimux.ipc.daemon_socket()
+    if aimux.ipc.socket_owner(socket) is .Some(pid) {
+        say("Stopping IPC daemon (pid $pid)...")
+        let _ = aimux.ipc.stop_owner(socket)
+        say("IPC daemon stopped.")
+    } else { say("No running IPC daemon found.") }
+    std.sys.Fs.remove(socket) ?? ()
+    say("Starting IPC daemon...")
+    if aimux.ipc.start_and_wait("daemon", socket) {
+        say("IPC daemon started on $socket.")
+        return OK
+    }
+    std.sys.Stdio.eprintln("Failed to start IPC daemon.")
+    1
+}
+
+pub fn restart_manager() -> u8 needs { System } {
+    let daemon = aimux.ipc.daemon_socket()
+    let socket = aimux.ipc.manager_socket()
+    if aimux.ipc.socket_owner(daemon) is .Some(pid) {
+        say("Stopping IPC daemon (pid $pid)...")
+        let _ = aimux.ipc.stop_owner(daemon)
+    }
+    if aimux.ipc.socket_owner(socket) is .Some(pid) {
+        say("WARNING: killing terminal-manager (pid $pid) will kill live projects.")
+        let _ = aimux.ipc.stop_owner(socket)
+        say("Terminal-manager stopped.")
+    } else { say("No running terminal-manager found.") }
+    std.sys.Fs.remove(socket) ?? ()
+    say("Starting terminal-manager...")
+    if aimux.ipc.start_and_wait("terminal-manager", socket) {
+        say("Terminal-manager started on $socket.")
+        return OK
+    }
+    std.sys.Stdio.eprintln("Failed to start terminal-manager.")
+    1
+}
+
+/// A build in the latest release: its version, where to get it, and its SHA-256 as GitHub tells it.
+priv struct Build {
+    version: str,
+    url: Option<str> = .None,
+    digest: str = "",
+}
+
+/// Asks GitHub for the latest release and the archive made for this machine,
+/// `aimux-<system>-<arch>.tar.gz`.
+priv fn latest() -> Option<Build> needs { System } {
+    let c = aimux.proc.run(["curl", "-fsSL", "--max-time", "20", RELEASES.clone()], "")
+    if !c.ok() { return .None }
+    let v = std.json.Value.parse(c.stdout) ?? { return .None }
+    let tag = aimux.json.get_text(v, "tag_name") ?? ""
+    if tag.len() == 0 { return .None }
+    let b = Build { version: if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag } }
+    let (system, arch) = machine()
+    for a in aimux.json.items(aimux.json.get(v, "assets")) {
+        if aimux.json.get_text(a, "name") != .Some("aimux-$system-$arch.tar.gz") { continue }
+        b.url = aimux.json.get_text(a, "browser_download_url")
+        b.digest = aimux.json.get_text(a, "digest") ?? ""
+    }
+    .Some(b)
+}
+
+/// Fetches a build, checks it, and puts its binary in the place of this one and its skills where
+/// `skill_path` finds them. The archive holds `bin/aimux` and `share/aimux/skills`.
+priv fn put_in_place(b: Build, url: str) needs { System } fails { Fail } {
+    let here = try { std.sys.Process.self_path()? } catch { _ => fail broken("cannot tell where aimux is installed") }
+    here = std.sys.Fs.resolve(here) ?? here
+    let dir = std.path.parent(here) ?? "."
+    // Beside the binary: only within one filesystem does the last step happen all at once.
+    let staging = "$dir/.aimux-update-${aimux.ids.now_ms()}"
+    try { std.sys.Fs.make_dir_all(staging)? } catch {
+        std.sys.IoError { kind, .. } => fail broken("cannot write in $dir: ${aimux.files.why(kind)}")
+    }
+    defer { std.sys.Fs.remove_tree(staging) ?? () }
+    let archive = "$staging/aimux.tar.gz"
+    let got = aimux.proc.run(["curl", "-fsSL", "--max-time", "300", "-o", archive.clone(), url.clone()], "")
+    if !got.ok() { fail broken("download failed: ${got.reason()}") }
+    let bytes = std.sys.Fs.read(archive) ?? { fail broken("download failed: nothing at $archive") }
+    let sum = std.crypto.sha256(bytes.view_of())
+    let hex = std.bytes.Bytes.new()
+    hex.push_str("sha256:")
+    for byte in sum { hex.push_hex(byte.to_u64(), 2, .Lower) }
+    if b.digest != (hex.to_str() ?? "") { fail broken("the download does not match the checksum GitHub gives for it") }
+    let opened = aimux.proc.run(["tar", "-xzf", archive, "-C", staging.clone()], "")
+    if !opened.ok() { fail broken("cannot unpack the download: ${opened.reason()}") }
+    let fresh = "$staging/bin/aimux"
+    let works = aimux.proc.run([fresh.clone(), "version"], "")
+    if !works.ok() { fail broken("the new version does not run here: ${works.reason()}") }
+    let skills = "$staging/share/aimux/skills"
+    if aimux.files.is_dir(skills) {
+        let share = "${std.path.parent(dir) ?? "."}/share/aimux"
+        std.sys.Fs.make_dir_all(share) ?? ()
+        std.sys.Fs.remove_tree("$share/skills") ?? ()
+        std.sys.Fs.rename(skills, "$share/skills") ?? ()
+    }
+    try { std.sys.Fs.rename(fresh, here)? } catch {
+        std.sys.IoError { kind, .. } => fail broken("cannot replace $here: ${aimux.files.why(kind)}")
+    }
+}
+
+pub fn update() -> u8 needs { System } {
+    say("Checking for updates...")
+    let .Some(b) = latest() else {
+        std.sys.Stdio.eprintln("No installable release found. Try again in a few minutes.")
+        return 1
+    }
+    let now = aimux.VERSION.clone()
+    if aimux.plugins.compare_versions(b.version, now) <= 0 {
+        say("Already up to date ($now).")
+        return OK
+    }
+    let .Some(url) = b.url else {
+        let (system, arch) = machine()
+        std.sys.Stdio.eprintln("Release ${b.version} has no build for $system $arch yet. Try again in a few minutes.")
+        return 1
+    }
+    say("Updating aimux $now → ${b.version}...")
+    try { put_in_place(b, url)? } catch {
+        Fail { message, .. } => {
+            std.sys.Stdio.eprintln("Update failed: $message")
+            return 1
+        }
+    }
+    say("Updated to ${b.version}.")
+    if aimux.ipc.socket_owner(aimux.ipc.daemon_socket()) is .Some(_) {
+        say("Restarting IPC daemon at ${aimux.ipc.daemon_socket()}...")
+        let _ = restart_daemon()
+    }
+    // Left alone: every program in every tab runs under it.
+    if aimux.ipc.socket_owner(aimux.ipc.manager_socket()) is .Some(pid) {
+        say("\nNote: terminal-manager (pid $pid) is still running the previous version.")
+        say("TM-side fixes in this update apply to new TMs only — the running one")
+        say("keeps its old behaviour until restarted.")
+        say("Run `aimux restart-terminal-manager` when you can afford to lose your")
+        say("current PTY projects to upgrade it.")
+    }
+    OK
+}

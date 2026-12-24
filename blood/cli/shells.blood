@@ -1,0 +1,92 @@
+/// The scripts that hook aimux into a shell's completion. `@AIMUX@` stands for how to call it; the
+/// answers come from `aimux __complete`.
+namespace aimux.cli
+
+const BASH: str = """
+# aimux bash completion. Regenerate with: aimux completion bash
+_aimux_complete() {
+  local IFS=$$'\\n'
+  local directive=":list"
+  local -a candidates=()
+  local line
+
+  while IFS= read -r line; do
+    case "$$line" in
+      :*) directive="$$line" ;;
+      "") ;;
+      *) candidates+=("$${line%%$$'\\t'*}") ;;
+    esac
+  done < <(@AIMUX@ __complete --no-descriptions --cword "$$COMP_CWORD" -- "$${COMP_WORDS[@]}" 2>/dev/null)
+
+  if [[ "$$directive" == ":files" ]]; then
+    # Let readline do filenames itself — it handles quoting and trailing slashes.
+    compopt -o default 2>/dev/null
+    COMPREPLY=()
+    return 0
+  fi
+
+  compopt +o default 2>/dev/null
+  if [[ "$$directive" == ":none" ]]; then
+    COMPREPLY=()
+    return 0
+  fi
+
+  COMPREPLY=($$(compgen -W "$${candidates[*]}" -- "$${COMP_WORDS[COMP_CWORD]}"))
+}
+
+complete -F _aimux_complete aimux
+"""
+
+const ZSH: str = """
+#compdef aimux
+# aimux zsh completion. Regenerate with: aimux completion zsh
+
+_aimux_complete() {
+  local -a candidates
+  local directive=":list"
+  local line
+
+  local -a reply_lines
+  reply_lines=("$${(@f)$$(@AIMUX@ __complete --cword $$((CURRENT - 1)) -- "$${words[@]}" 2>/dev/null)}")
+
+  for line in "$${reply_lines[@]}"; do
+    case "$$line" in
+      :*) directive="$$line" ;;
+      "") ;;
+      # _describe takes "value:description"; the reply is tab separated.
+      *) candidates+=("$${line/$$'\\t'/:}") ;;
+    esac
+  done
+
+  if [[ "$$directive" == ":files" ]]; then
+    _files
+    return
+  fi
+  [[ "$$directive" == ":none" ]] && return
+
+  _describe -t aimux 'aimux' candidates
+}
+
+compdef _aimux_complete aimux
+"""
+
+const FISH: str = """
+# aimux fish completion. Regenerate with: aimux completion fish
+
+function __aimux_complete
+    # `commandline -opc` is every finished token (including "aimux"), so its
+    # count IS the 0-based index of the token being typed. An empty current
+    # token expands to nothing, which the resolver reads as "".
+    set -l tokens (commandline -opc)
+    set -l current (commandline -ct)
+    @AIMUX@ __complete --cword (count $$tokens) -- $$tokens $$current 2>/dev/null |
+        string match --invert --regex '^:'
+end
+
+complete -c aimux -f -a '(__aimux_complete)'
+
+# Flags that take a path get fish's own file completion.
+complete -c aimux -l cwd -r -F
+complete -c aimux -l project -r -F
+complete -c aimux -l prompt-file -r -F
+"""

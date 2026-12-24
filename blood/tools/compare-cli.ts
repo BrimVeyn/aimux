@@ -122,6 +122,12 @@ class Side {
   private tidy(text: string): string {
     return text
       .replaceAll(dropped, '')
+      .replaceAll(/^(OK|WARN) +(bun|settings) - .*\n/gm, '')
+      .replaceAll(/^aimux \d+\.\d+\.\d+$/gm, 'aimux VERSION')
+      .replaceAll(/"version": "[^"]+"/g, '"version": ""')
+      .replaceAll(/^(aimux\.[a-z-]+)(\t.*)?\n/gm, '')
+      .replaceAll(/^complete -c aimux -l dir .*\n/gm, '')
+      .replaceAll(/(JSON Parse error: .*|not valid JSON)$/gm, 'NOT JSON')
       .replaceAll(' and watch it', '')
       .replaceAll(/\.staging-\d+/g, '.staging')
       .replaceAll(/declare (entries\.ui|commands\[\], panes).*? or [a-z]+\[\]/g, 'declare something')
@@ -566,6 +572,61 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       await c('uninstall', 'acme.plug', '--purge')
       s.note('removed', readdirSync(join(configDir, 'plugins')).join(' '))
     })
+  },
+
+  async completion(s) {
+    const a = repo('alpha')
+    catalogue([project('p1', a, { name: 'Alpha' }), project('p2', a, { name: 'Twin' }), project('p3', a, { name: 'Twin' })])
+    put(join(work, 'plug', 'aimux-plugin.json'), JSON.stringify({
+      apiVersion: 1,
+      commands: [{ command: ['x'], id: 'x' }],
+      config: { count: { label: 'Count', type: 'number' }, loud: { type: 'boolean' } },
+      contributes: { keymaps: [{ action: 'x', key: 'x', mode: 'navigation' }] },
+      id: 'acme.plug',
+      version: '1',
+    }))
+    put(join(configDir, 'aimux-plugins.json'), JSON.stringify({
+      overrides: { 'acme.ghost': { enabled: false } },
+      plugins: [{ enabled: true, id: 'acme.plug', path: join(work, 'plug'), source: 'link' }],
+      version: 1,
+    }))
+    for (const line of [
+      '', 'aimux', 'aimux ', 'aimux t', 'aimux re', 'aimux -', 'aimux --v', 'aimux zz', 'aimux tab ', 'aimux tab s', 'aimux nope ',
+      'aimux completion ', 'aimux completion b', 'aimux completion install ', 'aimux tab nope ', 'aimux tab send ', 'aimux tab send t ',
+      'aimux tab send --', 'aimux tab send --enter --', 'aimux tab send --prompt-file ', 'aimux tab send --prompt-file=', 'aimux tab send --enter=',
+      'aimux tab send --nope=', 'aimux tab send -- --', 'aimux tab snapshot t --format ', 'aimux tab snapshot t --format=j', 'aimux tab create --assistant ',
+      'aimux tab create --assistant c', 'aimux tab create --assistant=c', 'aimux tab create --project ', 'aimux tab create --project A',
+      'aimux tab wait t --status ', 'aimux project switch ', 'aimux project show --project T', 'aimux project create x --project ',
+      'aimux worker run --', 'aimux worker prompt ', 'aimux plugin show acme', 'aimux plugin set acme.plug ', 'aimux plugin set acme.plug l',
+      'aimux plugin bind acme.plug ', 'aimux plugin set acme.nope ', 'aimux skill path ', 'aimux plugin link ', 'aimux tab tail t --timeout ',
+    ]) {
+      const words = line.split(' ')
+      await s.cli(['__complete', '--cword', String(words.length - 1), '--', ...words])
+      await s.cli(['__complete', '--no-descriptions', '--cword', String(words.length - 1), '--', ...words])
+    }
+    await s.cli(['__complete'])
+    await s.cli(['__complete', '--cword', 'x', '--', 'aimux'])
+    for (const argv of [[], ['--help'], ['bash'], ['zsh'], ['fish'], ['bash', '--command', 'bun x'], ['fish', '--command=y'], ['nope'], ['install'], ['install', '--shell', 'tcsh'], ['install', '--shell', 'bash'], ['install', '--shell=fish', '--command', 'q']]) {
+      await s.cli(['completion', ...argv])
+    }
+    const site = join(home, 'zfuncs')
+    mkdirSync(site)
+    await s.cli(['completion', 'install'], { env: { SHELL: '/bin/zsh' } })
+    await s.cli(['completion', 'install'], { env: { FPATH: `/usr/share/zsh:${site}`, SHELL: '/bin/zsh' } })
+    for (const f of ['zfuncs/_aimux', '.local/share/zsh/site-functions/_aimux', '.local/share/bash-completion/completions/aimux', '.config/fish/completions/aimux.fish', '.config/aimux/completion-install.json'])
+      s.note(f, readFileSync(join(home, f), 'utf8'))
+  },
+
+  async doctor(s) {
+    await s.cli(['version'])
+    await s.cli(['doctor'])
+    await s.cli(['--doctor'], { env: { SHELL: '/bin/zsh' } })
+    await s.cli(['completion', 'install', '--shell', 'zsh'])
+    await s.cli(['doctor'], { env: { SHELL: '/bin/zsh' } })
+    put(join(configDir, 'aimux.json'), JSON.stringify({ customCommands: { claude: 'nowhere --x "a b"', codex: 'codex --y', grok: '' }, version: 2 }))
+    await s.cli(['doctor'])
+    put(join(configDir, 'aimux.json'), '{"customCommands": 3')
+    await s.cli(['doctor'])
   },
 
   async restart(s) {

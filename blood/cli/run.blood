@@ -6,6 +6,32 @@ const RENAMED_GROUP: str = "`aimux worktree` was renamed to `aimux workspace`, a
 /// Whether a first argument names a group of commands.
 pub fn is_group(word: str) -> bool { word == "worktree" || groups().contains(word) }
 
+const ALONE: [str; 9] = [
+    "completion", "__complete", "doctor", "--doctor", "update", "restart-daemon", "restart-terminal-manager", "--help",
+    "-h",
+]
+
+/// Whether a first argument is for this module; the others start the interface or a server.
+pub fn takes(word: str) -> bool {
+    for w in ALONE { if w == word { return true } }
+    word == "help" || is_group(word)
+}
+
+/// Runs a whole command line, without the program's own name.
+pub fn main(argv: Vec<str>) -> u8 needs { System } {
+    let rest: Vec<str> = []
+    for i in 1..argv.len() { rest.push(argv[i].clone()) }
+    match argv.get_cloned(0) ?? "" {
+        "completion" => completion_command(rest)
+        "__complete" => complete(rest)
+        "doctor" | "--doctor" => doctor()
+        "update" => update()
+        "restart-daemon" => restart_daemon()
+        "restart-terminal-manager" => restart_manager()
+        _ => run_cli(argv)
+    }
+}
+
 priv fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
 
 /// Runs a command line, without the program's own name, and answers the status to exit with.
