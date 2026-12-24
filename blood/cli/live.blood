@@ -1,0 +1,97 @@
+/// What the running UI answers, `aimux ui|action|keymap …`, and the daemon's own events.
+namespace aimux.cli
+
+/// Asks the process drawing the screen. The daemon says so when there is none.
+priv fn ask(verb: str, payload: str) -> std.json.Value needs { System } fails { Fail } {
+    let answer = try {
+        let d = connect()?
+        if !d.has("uiControl") && !d.has("pluginRpc") {
+            fail broken("the running daemon predates plugin support (pre-v19)")
+        }
+        d.request(.AskUi { verb: verb.clone(), payload: payload.clone() })?
+    } catch {
+        Fail { message, .. } => fail broken(message)
+        e => fail broken(e.message())
+    }
+    match answer {
+        .Result { json } => std.json.Value.parse(json) ?? aimux.json.obj()
+        .Error { message } => fail broken(message)
+        _ => fail broken("unexpected daemon response")
+    }
+}
+
+pub fn ui_command(group: str, a: Args) -> u8 needs { System } fails { Fail } {
+    let asked = aimux.ipc.Obj.new()
+    let running = group == "action" && a.words.len() > 0
+    if group == "keymap" {
+        asked.text("keys", a.word(0))
+        let mode = a.text("mode") ?? ""
+        if mode.len() > 0 { asked.text("mode", mode) }
+    } else if running { asked.text("name", a.word(0)) }
+    let verb: str = if group == "ui" { "ui:state" } else if group == "keymap" { "keymap:resolve" } else if running {
+        "action:run"
+    } else { "action:list" }
+    let result = ask(verb, asked.finish())?
+    if !(aimux.json.get_bool(result, "attached") ?? false) {
+        complain(aimux.json.get_text(result, "detail") ?? "no UI attached")
+        say(result.encode())
+        return RUNTIME
+    }
+    say(result.encode())
+    // A name nobody answers to is a typo, and must not look like it worked.
+    if running && !(aimux.json.get_bool(result, "ran") ?? false) { USAGE } else { OK }
+}
+
+priv fn is_wanted(event: str, filter: str) -> bool {
+    if filter.len() == 0 || event == filter { return true }
+    filter.ends_with("*") && event.starts_with(filter[0..filter.len() - 1])
+}
+
+pub fn events_follow(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let filter = a.text("filter") ?? ""
+    let count = a.whole("count", 0)
+    let limit = a.whole("timeout", 0)
+    let t = target(a)?
+    let d = connect()?
+    if !d.has("thinAttach") || !d.has("eventStream") && !d.has("pluginRpc") {
+        complain("the running daemon predates event streaming — restart aimux")
+        return RUNTIME
+    }
+    let _ = attach(mut d, t.record)?
+    let told: std.json.Value = match d.request(.FollowEvents)? {
+        .Result { json } => std.json.Value.parse(json) ?? aimux.json.obj()
+        .Error { message } => {
+            complain(message)
+            return RUNTIME
+        }
+        _ => {
+            complain("unexpected daemon response")
+            return RUNTIME
+        }
+    }
+    let first = aimux.json.obj()
+    aimux.json.set(mut first, "ts", aimux.json.num(0.0))
+    aimux.json.set(mut first, "type", aimux.json.text("subscribed"))
+    for m in aimux.json.into_members(told) { aimux.json.set(mut first, m.0, m.1.clone()) }
+    say(first.encode())
+    let start = clock_ms()
+    let deadline: Option<u64> = if limit > 0 { .Some(after_ms(limit)) } else { .None }
+    let seen: u64 = 0
+    loop {
+        let .Some(event) = d.next_event(deadline)? else {
+            say("{\"ts\":${clock_ms() - start},\"type\":\"timeout\"}")
+            return TIMEOUT
+        }
+        let .Daemon { at, name, payload } = event else { continue }
+        if !is_wanted(name, filter) { continue }
+        let o = aimux.ipc.Obj.new()
+        o.text("at", at)
+        o.text("event", name)
+        o.raw("payload", payload)
+        o.number("ts", (clock_ms() - start).to_i64())
+        o.text("type", "event")
+        say(o.finish())
+        seen += 1
+        if count > 0 && seen >= count { return OK }
+    }
+}

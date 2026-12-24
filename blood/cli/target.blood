@@ -1,0 +1,94 @@
+/// Which profile and which project a command is about.
+namespace aimux.cli
+
+priv fn is_alive(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)).is_ok() }
+
+/// The profiles with a live daemon, by the pid file each writes. A socket alone proves nothing: it
+/// outlives a crash.
+pub fn running_profiles() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let root = aimux.env.get("XDG_RUNTIME_DIR") ?? "${std.sys.Env.var("HOME") ?? "."}/.local/state"
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(root) ?? [] {
+        if !e.name.starts_with("aimux-") { continue }
+        let text = aimux.files.read("$root/${e.name}/daemon.pid") ?? ""
+        let pid = std.num.parse_u64(text.trim()) ?? 0
+        if pid > 0 && is_alive(pid) { out.push(e.name[6..e.name.len()].clone()) }
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+/// The profile of a command that was given none, and why that one: `env` it was asked for,
+/// `only-running` it is the only aimux there is, `default`, or `ambiguous` when several run and
+/// none is the default.
+@derive(Eq, Show)
+pub struct Profile {
+    pub name: str,
+    pub from: str,
+    pub running: Vec<str>,
+}
+
+pub fn ambient_profile() -> Profile needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let running = running_profiles()
+    let asked = std.sys.Env.var("AIMUX_PROFILE") ?? (std.sys.Env.var("AIMUX_RUNTIME_PROFILE") ?? "")
+    if asked.len() > 0 { return Profile { name: asked, from: "env", running } }
+    if running.len() == 1 { return Profile { name: running[0].clone(), from: "only-running", running } }
+    let from = if running.len() > 1 && !running.contains("default") { "ambiguous" } else { "default" }
+    Profile { name: "default", from, running }
+}
+
+/// The project a command is about, and where that came from. Only `active`, the most recently opened
+/// one, follows the UI from one call to the next.
+pub struct Target {
+    pub record: aimux.catalog.ProjectRecord,
+    /// `flag`, `env` or `active`.
+    pub origin: str,
+}
+
+pub fn projects() -> Vec<aimux.catalog.ProjectRecord> needs { System } {
+    let aimux.catalog.Projects { projects, .. } = aimux.catalog.load_projects()
+    projects
+}
+
+/// `--project`, then `AIMUX_PROJECT`, then the most recently opened project.
+pub fn target(a: Args) -> Target needs { System } fails { Fail } {
+    let all = projects()
+    if all.len() == 0 {
+        fail broken("no projects found — create one from the aimux UI first (or pass --project once created)")
+    }
+    let flag = a.text("project") ?? ""
+    let env = std.sys.Env.var("AIMUX_PROJECT") ?? (std.sys.Env.var("AIMUX_WORKSPACE") ?? "")
+    let selector = if flag.len() > 0 { flag.clone() } else { env }
+    if selector.len() == 0 {
+        let i = aimux.catalog.most_recent(all) ?? 0
+        return Target { record: all[i].clone(), origin: "active" }
+    }
+    Target { record: match_project(all, selector)?, origin: if flag.len() > 0 { "flag" } else { "env" } }
+}
+
+/// By id, else by name, else by name whatever its case.
+pub fn match_project(all: Vec<aimux.catalog.ProjectRecord>, selector: str) -> aimux.catalog.ProjectRecord fails { Fail } {
+    for p in all { if p.id == selector { return p.clone() } }
+    let low = std.text.ascii_lower_str(selector)
+    for exact in [true, false] {
+        let found: Vec<aimux.catalog.ProjectRecord> = []
+        for p in all {
+            if if exact { p.name == selector } else { std.text.ascii_lower_str(p.name) == low } { found.push(p.clone()) }
+        }
+        if found.len() > 1 {
+            let ids: Vec<str> = [p.id.clone() for p in found]
+            fail broken("project \"$selector\" matches multiple projects: ${std.text.join(ids, ", ")}")
+        }
+        if found.len() == 1 { return found[0].clone() }
+    }
+    fail broken("project not found: $selector")
+}
+
+/// `{"id":…,"name":…,"repoRoot":…}`: which project was acted on, in every worker answer.
+pub fn identity(p: aimux.catalog.ProjectRecord) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.text("id", p.id)
+    o.text("name", p.name)
+    o.text_or_null("repoRoot", p.repo_root())
+    o.finish()
+}

@@ -1,0 +1,482 @@
+/// `aimux tab …`.
+namespace aimux.cli
+
+pub fn tab_command(verb: str, a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    match verb {
+        "list" => tab_list(a)?
+        "create" => tab_create(a)?
+        "send" => tab_send(a)?
+        "run" => tab_run(a)?
+        "await" => tab_await(a)?
+        "focus" | "close" => {
+            let tab = tab_id(a)?
+            let t = target(a)?
+            let d = connect()?
+            let _ = attach(mut d, t.record)?
+            d.expect_ok(if verb == "focus" { .SetActiveTab { tab: .Some(tab) } } else { .CloseTab { tab } })?
+            say("{\"ok\":true}")
+            OK
+        }
+        "snapshot" => tab_snapshot(a)?
+        "tail" => tab_tail(a)?
+        _ => tab_wait(a)?
+    }
+}
+
+priv fn tab_id(a: Args) -> str fails { Fail } {
+    if a.word(0).len() == 0 { fail broken("tabId is required") }
+    a.word(0)
+}
+
+/// A tab as the daemon lists it.
+pub fn summary_json(t: aimux.ipc.TabSummary, verbose: bool) -> str {
+    let o = aimux.ipc.Obj.new()
+    if t.activity is .Some(x) { o.text("activity", x.name()) }
+    o.text("assistant", t.assistant)
+    o.text("command", t.command)
+    o.text("id", t.id)
+    if verbose { o.opt_text("lastLine", t.last_line) }
+    o.text("status", t.status.name())
+    o.text("title", t.title)
+    o.opt_text("workerName", t.worker_name)
+    o.opt_text("workspaceId", t.workspace_id)
+    o.finish()
+}
+
+priv fn tab_list(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let t = target(a)?
+    let d = connect()?
+    let verbose = a.on("verbose")
+    need(d, ["listTabs"], "daemon predates listTabs and thinAttach capabilities — restart aimux to pick up the new daemon")?
+    let (tabs, active) = d.list_tabs(t.record.id)?
+    let o = aimux.ipc.Obj.new()
+    o.text_or_null("activeTabId", active)
+    o.raw("tabs", aimux.ipc.json_list([summary_json(x, verbose) for x in tabs]))
+    say(o.finish())
+    OK
+}
+
+/// What a new tab is to be. `new_workspace` is `None` for the project's own, else the name of a fresh
+/// one, empty for one made up.
+pub struct Wanted {
+    pub assistant: str,
+    pub command: Option<str> = .None,
+    pub model: str = "",
+    pub effort: str = "",
+    pub title: Option<str> = .None,
+    pub cwd: Option<str> = .None,
+    pub workspace: Option<str> = .None,
+    pub new_workspace: Option<str> = .None,
+    pub base: Option<str> = .None,
+    pub branch: Option<str> = .None,
+    pub worker: Option<str> = .None,
+}
+
+/// The tab made, and the answer to print.
+pub struct Made {
+    pub tab: str,
+    pub json: str,
+}
+
+priv fn tab_create(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    let w = Wanted {
+        assistant: a.text("assistant") ?? "", command: a.text("command"), model: a.text("model") ?? "",
+        effort: a.text("effort") ?? "", title: a.text("title"), cwd: a.text("cwd"), workspace: a.text("workspace"),
+        base: a.text("base"), branch: a.text("branch"),
+        new_workspace: if a.on("new-workspace") { .Some("") } else { a.text("new-workspace") },
+    }
+    check(w)?
+    let (option, words) = invocation(w)?
+    let t = target(a)?
+    let d = connect()?
+    say(create_tab(mut d, t.record, w, option, words)?.json)
+    OK
+}
+
+priv fn check(w: Wanted) fails { Fail } {
+    if w.assistant.len() == 0 { fail wrong("--assistant is required") }
+    if w.command is .Some(_) && w.model.len() + w.effort.len() > 0 {
+        fail wrong("--model / --effort cannot be combined with --command (bake them into --command)")
+    }
+    let fresh = w.new_workspace is .Some(_)
+    if fresh && w.workspace is .Some(_) {
+        fail wrong("--new-workspace creates its own; use --workspace <id> to co-locate instead")
+    }
+    if fresh && w.cwd is .Some(_) { fail wrong("--new-workspace sets the cwd to the new workspace; drop --cwd") }
+    if !fresh && (w.base is .Some(_) || w.branch is .Some(_)) {
+        fail wrong("--base / --branch require --new-workspace (use `workspace create` otherwise)")
+    }
+}
+
+/// The assistant asked for, and the words of the command that starts it.
+priv fn invocation(w: Wanted) -> (aimux.assistants.Assistant, Vec<str>) needs { System } fails { Fail } {
+    let custom = aimux.catalog.load_prefs().custom_commands()
+    let all = aimux.assistants.all(custom)
+    let .Some(option) = aimux.assistants.find(all, w.assistant) else {
+        let ids: Vec<str> = [x.id.clone() for x in all]
+        fail wrong("unknown assistant: ${w.assistant} (known: ${std.text.join(ids, ", ")})")
+    }
+    let words = aimux.assistants.shell_split(w.command.clone() ?? aimux.assistants.command_of(option, custom))
+    if words.len() == 0 { words.push("") }
+    try {
+        for x in aimux.assistants.model_args(option, w.model, w.effort)? { words.push(x.clone()) }
+    } catch { aimux.assistants.Unsupported { message } => fail broken(message) }
+    (option, words)
+}
+
+/// Opens a tab. Everything that can refuse does so before a workspace is made, and one made for a tab
+/// that then fails is taken away again.
+pub fn create_tab(mut d: aimux.ipc.Client, project: aimux.catalog.ProjectRecord, w: Wanted, option: aimux.assistants.Assistant, words: Vec<str>) -> Made needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    let title = w.title.clone() ?? option.label.clone()
+    let tab = aimux.ids.prefixed("tab")
+    need(d, ["thinAttach"], "daemon predates thinAttach capability — restart aimux to pick up the new daemon")?
+    if w.worker is .Some(name) {
+        need(d, ["workerMetadata", "listTabs"], "daemon predates workerMetadata capability — restart aimux to use worker commands")?
+        let (tabs, _) = d.list_tabs(project.id)?
+        for t in tabs {
+            if t.worker_name == .Some(name.clone()) { fail broken("worker name already exists in project \"${project.name}\": $name") }
+        }
+    }
+    let _ = attach(mut d, project)?
+
+    let place: Option<aimux.catalog.WorkspaceRecord> = .None
+    let place_id = w.workspace.clone()
+    if place_id is .None { place_id = project.active_workspace_id.clone() }
+    if place_id is .Some(id) { place = project.workspace(id) }
+    if w.workspace is .Some(id) && place is .None {
+        fail broken("unknown workspace id: $id (known: ${known_workspaces(project)})")
+    }
+    if w.new_workspace is .Some(asked) {
+        let name = if asked.len() > 0 { asked.clone() } else { "${w.assistant}-${tab[tab.len() - 6..tab.len()]}" }
+        let made = create_workspace(mut d, project, name, w.branch.clone() ?? "aimux/$name", w.base.clone() ?? "HEAD")?
+        place_id = .Some(made.id.clone())
+        place = .Some(move made)
+    }
+
+    let cwd: Option<str> = if w.cwd is .Some(path) { .Some(aimux.worktrees.absolute(path)) } else {
+        if place is .Some(p) { .Some(p.path.clone()) } else { .None }
+    }
+    let args: Vec<str> = []
+    for i in 1..words.len() { args.push(words[i].clone()) }
+    let open = aimux.ipc.NewTab {
+        tab: tab.clone(), assistant: w.assistant.clone(), title: title.clone(), command: words[0].clone(), args,
+        cwd: cwd.clone(), workspace_id: place_id.clone(), worker_name: w.worker.clone(), auto_rename: w.title is .None,
+    }
+    try {
+        d.expect_ok(.CreateTab { tab: open })?
+    } catch {
+        trouble => {
+            if w.new_workspace is .Some(_) && place is .Some(p) {
+                try {
+                    aimux.git.remove_worktree(p.repo_root, p.path, true)?
+                    aimux.worktrees.prune_empty_parent(p.path)
+                    d.expect_ok(.RemoveWorkspace { project: project.id.clone(), workspace_id: p.id.clone() })?
+                } catch {
+                    aimux.git.Failed { message } => fail broken("${trouble.message()}; rollback failed: $message")
+                    later => fail broken("${trouble.message()}; rollback failed: ${later.message()}")
+                }
+            }
+            fail trouble
+        }
+    }
+
+    let o = aimux.ipc.Obj.new()
+    o.text("assistant", w.assistant)
+    let (branch, name, path): (Option<str>, Option<str>, Option<str>) = if place is .Some(p) {
+        (p.branch.clone(), .Some(p.name.clone()), .Some(p.path.clone()))
+    } else { (.None, .None, .None) }
+    o.text_or_null("branch", branch)
+    o.text("command", std.text.join(words, " "))
+    o.text_or_null("cwd", cwd)
+    o.text_or_null("effort", non_empty(w.effort))
+    o.text_or_null("model", non_empty(w.model))
+    o.text_or_null("name", name)
+    o.text_or_null("path", path)
+    o.text("tabId", tab)
+    o.text("title", title)
+    o.text_or_null("workerName", w.worker)
+    o.text_or_null("workspaceId", place_id)
+    Made { tab, json: o.finish() }
+}
+
+priv fn non_empty(s: str) -> Option<str> { if s.len() > 0 { .Some(s.clone()) } else { .None } }
+
+pub fn known_workspaces(p: aimux.catalog.ProjectRecord) -> str {
+    let .Some(all) = p.workspaces else { return "(none)" }
+    let ids: Vec<str> = [w.id.clone() for w in all]
+    std.text.join(ids, ", ")
+}
+
+priv fn tab_send(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let tab = tab_id(a)?
+    let file = a.text("prompt-file")
+    let keys = a.on("keys")
+    let enter = a.on("enter")
+    let confirm = a.on("await-submit")
+    if confirm && !enter && !keys {
+        fail broken("--await-submit requires --enter or --keys (the chord carries the submit)")
+    }
+    if file is .Some(_) {
+        if a.on("stdin") { fail broken("--prompt-file cannot be combined with --stdin") }
+        if keys { fail broken("--prompt-file cannot be combined with --keys (chords go in <text>)") }
+        if a.words.len() > 1 { fail broken("--prompt-file cannot be combined with a <text> positional") }
+    }
+    let text = if file is .Some(path) { read_prompt(path)? } else if a.on("stdin") { read_stdin() } else { a.word(1) }
+    if keys && text.len() == 0 { fail broken("--keys requires the chord notation as <text>") }
+    let payload = if keys { keyed(text)? } else { typed(text) }
+
+    let t = target(a)?
+    let d = connect()?
+    let _ = attach(mut d, t.record)?
+    if !confirm {
+        say("{\"bytesWritten\":${write(mut d, tab, payload, enter)?},\"ok\":true}")
+        return OK
+    }
+    drain(mut d)?
+    let deadline = after_ms(a.whole("await-timeout", 15000))
+    let start = clock_ms()
+    let n = write(mut d, tab, payload, enter)?
+    let uptake: str = if wait_working(mut d, tab, deadline)? {
+        "{\"confirmed\":true,\"ms\":${clock_ms() - start}}"
+    } else { "{\"confirmed\":false}" }
+    say("{\"bytesWritten\":$n,\"ok\":true,\"submitted\":true,\"uptake\":$uptake}")
+    OK
+}
+
+/// Waits until a tab starts working; `false` once the deadline has passed.
+pub fn wait_working(mut d: aimux.ipc.Client, tab: str, deadline: u64) -> bool needs { System } fails { aimux.ipc.Trouble } {
+    loop {
+        let .Some(event) = d.next_event(.Some(deadline))? else { return false }
+        if event is .TabStatus { tab: t, status, .. } && t == tab && status is .Working { return true }
+    }
+}
+
+const TURN_CAPABILITIES: [str; 3] = ["thinAttach", "turnLifecycle", "questionEvents"]
+
+priv fn tab_run(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let tab = tab_id(a)?
+    let text = prompt_text(a, 1)?
+    let t = target(a)?
+    let d = connect()?
+    need(d, [c.clone() for c in TURN_CAPABILITIES], "daemon predates tab run (turnLifecycle/questionEvents) — restart aimux to pick up the new daemon")?
+    let _ = tab_in(attach(mut d, t.record)?, tab)?
+    let payload = typed(text)
+    if a.on("no-enter") {
+        let _ = write(mut d, tab, payload, false)?
+        let (turn, ms) = await_turn(mut d, tab, false, .None, a.whole("timeout", TURN_MS))?
+        say(turn.to_json(ms, "outcome"))
+        return turn.code()
+    }
+    let (turn, ms) = await_turn(mut d, tab, false, .Some(payload), a.whole("timeout", TURN_MS))?
+    say(turn.to_json(ms, "outcome"))
+    turn.code()
+}
+
+priv fn tab_await(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let tab = tab_id(a)?
+    let t = target(a)?
+    let d = connect()?
+    need(d, [c.clone() for c in TURN_CAPABILITIES], "daemon predates tab await (turnLifecycle/questionEvents) — restart aimux to pick up the new daemon")?
+    let found = tab_in(attach(mut d, t.record)?, tab)?
+    let (turn, ms) = await_tab(mut d, found, a.whole("timeout", TURN_MS))?
+    say(turn.to_json(ms, "outcome"))
+    turn.code()
+}
+
+/// Waits for the turn a tab is in. The events come only on changes: what the tab is doing already
+/// was told when attaching.
+pub fn await_tab(mut d: aimux.ipc.Client, t: aimux.ipc.Tab, timeout_ms: u64) -> (Turn, u64) needs { System } fails { aimux.ipc.Trouble } {
+    if t.activity == .Some(.WaitingInput) { return (question_of(t), 0) }
+    await_turn(mut d, t.id, t.activity == .Some(.Working), .None, timeout_ms)?
+}
+
+priv fn number_or_null(n: Option<i64>) -> str { if n is .Some(x) { "$x" } else { "null" } }
+
+priv fn cursor_json(s: aimux.ipc.Screen) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.raw("col", number_or_null(s.cursor_col))
+    o.raw("row", number_or_null(s.cursor_row))
+    o.flag("visible", s.cursor_visible)
+    o.finish()
+}
+
+priv fn screen_of(json: str) -> aimux.ipc.Screen fails { Fail } {
+    try { aimux.ipc.parse_screen(std.bytes.of_str(json).view_of())? } catch { aimux.ipc.Bad { message } => fail broken(message) }
+}
+
+priv fn tab_snapshot(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let tab = tab_id(a)?
+    let format = a.text("format") ?? "json"
+    if format != "json" && format != "text" { fail broken("--format must be \"json\" or \"text\" (got: $format)") }
+    let t = target(a)?
+    let d = connect()?
+    let screen = tab_in(attach(mut d, t.record)?, tab)?.viewport
+    let empty = if screen is .Some(json) { screen_of(json)?.lines.len() == 0 } else { true }
+    let deadline = after_ms(500)
+    // Nothing drawn yet: the first drawing is on its way.
+    while empty {
+        let .Some(event) = d.next_event(.Some(deadline))? else { break }
+        if event is .TabRender { tab: x, viewport, .. } && x == tab {
+            screen = .Some(viewport.clone())
+            break
+        }
+    }
+    let .Some(json) = screen else { fail broken("no snapshot available within timeout") }
+    let s = screen_of(json)?
+    let trim = !a.on("no-trim")
+    let n = a.whole("tail", 0)
+    let lines = lines_of(s, trim)
+    if n > 0 { lines = tail(lines, n) }
+    if format == "text" {
+        say(std.text.join(lines, "\n"))
+        return OK
+    }
+    let widest: u64 = 0
+    for l in lines { widest = std.num.max(widest, utf16_len(l)) }
+    let o = aimux.ipc.Obj.new()
+    o.number("cols", widest.to_i64())
+    o.raw("cursor", cursor_json(s))
+    o.texts("lines", lines)
+    o.number("rows", lines.len().to_i64())
+    o.text("tabId", tab)
+    say(o.finish())
+    OK
+}
+
+/// A length as JavaScript counts it, which is what `cols` has always been.
+priv fn utf16_len(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        let cp: u32 = c
+        n += if cp > 0xffff { 2 } else { 1 }
+    }
+    n
+}
+
+priv fn stream(tab: str, ts: u64, kind: str) -> aimux.ipc.Obj {
+    let o = aimux.ipc.Obj.new()
+    o.text("tabId", tab)
+    o.number("ts", ts.to_i64())
+    o.text("type", kind)
+    o
+}
+
+priv fn say_render(tab: str, ts: u64, viewport: str, raw: bool) needs { std.sys.Stdio } fails { Fail } {
+    let o = aimux.ipc.Obj.new()
+    if !raw {
+        let s = screen_of(viewport)?
+        o.raw("cursor", cursor_json(s))
+        o.texts("lines", lines_of(s, true))
+    }
+    o.text("tabId", tab)
+    o.number("ts", ts.to_i64())
+    o.text("type", "render")
+    if raw { o.raw("viewport", viewport) }
+    say(o.finish())
+}
+
+priv fn tab_tail(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let tab = tab_id(a)?
+    let raw = a.on("raw")
+    let rate = a.whole("rate-limit-ms", 0)
+    let limit = a.whole("timeout", 0)
+    let t = target(a)?
+    let d = connect()?
+    let start = clock_ms()
+    let _ = tab_in(attach(mut d, t.record)?, tab)?
+    let end = if limit > 0 { after_ms(limit) } else { std.u64.MAX }
+    // The last drawing not yet told, and when to.
+    let held: Option<str> = .None
+    let due: u64 = 0
+    let last: u64 = 0
+    loop {
+        let deadline = if held is .Some(_) { std.num.min(due, end) } else { end }
+        let .Some(event) = d.next_event(.Some(deadline))? else {
+            if held is .Some(viewport) && std.sys.Clock.now() >= due {
+                say_render(tab, clock_ms() - start, viewport, raw)?
+                held = .None
+                last = std.sys.Clock.now()
+            }
+            if std.sys.Clock.now() < end { continue }
+            say(stream(tab, clock_ms() - start, "timeout").finish())
+            return TIMEOUT
+        }
+        let ts = clock_ms() - start
+        match event {
+            .TabRender { tab: x, viewport, .. } => {
+                if x != tab { continue }
+                if rate == 0 {
+                    say_render(tab, ts, viewport, raw)?
+                    continue
+                }
+                if held is .None { due = std.num.max(std.sys.Clock.now(), last + rate * MS) }
+                held = .Some(viewport.clone())
+            }
+            .TabStatus { tab: x, status, .. } => {
+                if x != tab || !a.on("follow-status") { continue }
+                let o = aimux.ipc.Obj.new()
+                o.text("status", status.name())
+                o.text("tabId", tab)
+                o.number("ts", ts.to_i64())
+                o.text("type", "status")
+                say(o.finish())
+            }
+            .TabExit { tab: x, exit_code } => {
+                if x != tab { continue }
+                let o = aimux.ipc.Obj.new()
+                o.number("exitCode", exit_code)
+                o.text("tabId", tab)
+                o.number("ts", ts.to_i64())
+                o.text("type", "exit")
+                say(o.finish())
+                return OK
+            }
+            .TabError { tab: x, message } => {
+                if x != tab { continue }
+                let o = aimux.ipc.Obj.new()
+                o.text("error", message)
+                o.text("tabId", tab)
+                o.number("ts", ts.to_i64())
+                o.text("type", "error")
+                say(o.finish())
+                return RUNTIME
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn say_status(status: str, tab: str, ts: u64) needs { std.sys.Stdio } {
+    let o = aimux.ipc.Obj.new()
+    o.text("status", status)
+    o.text("tabId", tab)
+    o.number("ts", ts.to_i64())
+    say(o.finish())
+}
+
+priv fn tab_wait(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let tab = tab_id(a)?
+    let .Some(wanted) = aimux.ipc.Activity.parse(a.text("status") ?? "") else {
+        fail broken("--status must be one of: idle, working, waiting-input")
+    }
+    let t = target(a)?
+    let d = connect()?
+    let found = tab_in(attach(mut d, t.record)?, tab)?
+    // Only changes are told: one that is there already will not be.
+    if found.activity == .Some(wanted) {
+        say_status(wanted.name(), tab, 0)
+        return OK
+    }
+    let start = clock_ms()
+    let deadline = after_ms(a.whole("timeout", 30000))
+    loop {
+        let .Some(event) = d.next_event(.Some(deadline))? else {
+            say_status("timeout", tab, clock_ms() - start)
+            return TIMEOUT
+        }
+        if event is .TabStatus { tab: x, status, .. } && x == tab {
+            say_status(status.name(), tab, clock_ms() - start)
+            if status == wanted { return OK }
+        }
+    }
+}
