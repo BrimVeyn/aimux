@@ -1,0 +1,271 @@
+namespace aimux.state
+
+priv fn split(axis: Axis, ratio: f64, a: Node, b: Node) -> Node { .Split { axis, ratio, first: a.clone(), second: b.clone() } }
+priv fn on(id: str) -> Tab { Tab { id: id.clone(), assistant: "claude", title: id.clone(), command: "claude", status: .Running } }
+priv fn ids(a: App) -> str {
+    let out = ""
+    for t in a.tabs { out = "$out${t.id}" }
+    out
+}
+priv fn ws(id: str) -> aimux.catalog.WorkspaceRecord {
+    aimux.catalog.WorkspaceRecord { id: id.clone(), name: id.clone(), path: "/$id", repo_root: "/r" }
+}
+priv fn app_with(tabs: Vec<str>) -> App {
+    let a = new_app()
+    a.projects = [aimux.catalog.ProjectRecord { id: "p", name: "p", workspaces: .Some([ws("w1"), ws("w2")]), active_workspace_id: .Some("w1") }]
+    a.current = .Some("p")
+    for t in tabs { a.add_tab(on(t)) }
+    a
+}
+
+test "splitting, removing and pruning panes" {
+    let t = leaf("a").split("a", .Vertical, "b").split("b", .Horizontal, "c")
+    assert t.tabs() == ["a", "b", "c"]
+    assert t == split(.Vertical, 0.5, leaf("a"), split(.Horizontal, 0.5, leaf("b"), leaf("c")))
+    assert t.without("a") == .Some(split(.Horizontal, 0.5, leaf("b"), leaf("c")))
+    assert leaf("a").without("a") == .None
+    assert t.split("missing", .Vertical, "z") == t
+    assert t.swap("a", "c").tabs() == ["c", "b", "a"]
+}
+
+test "resizing moves the innermost split of the axis, then the next one out" {
+    let t = split(.Vertical, 0.5, leaf("a"), split(.Horizontal, 0.5, leaf("b"), leaf("c")))
+    assert t.resize("b", 1, .Some(.Vertical))
+    assert t == split(.Vertical, 0.55, leaf("a"), split(.Horizontal, 0.5, leaf("b"), leaf("c")))
+    assert t.resize("b", 1, .Some(.Horizontal))
+    let nested = split(.Vertical, 0.5, split(.Vertical, 0.85, leaf("a"), leaf("b")), leaf("c"))
+    assert nested.resize("a", 1, .Some(.Vertical))
+    assert nested == split(.Vertical, 0.55, split(.Vertical, 0.85, leaf("a"), leaf("b")), leaf("c"))
+    assert t.set_ratio("a", 0.01, .Some(.Vertical))
+    assert !t.set_ratio("a", 0.02, .Some(.Vertical))
+    let one = leaf("a")
+    assert !one.resize("a", 1, .None)
+}
+
+test "panes fill their bounds" {
+    let t = split(.Vertical, 0.5, leaf("a"), split(.Horizontal, 0.3, leaf("b"), leaf("c")))
+    let r = t.rects(Rect { x: 0, y: 0, w: 101, h: 40 })
+    assert r[0].1 == Rect { x: 0, y: 0, w: 50, h: 40 }
+    assert r[1].1 == Rect { x: 50, y: 0, w: 51, h: 12 }
+    assert r[2].1 == Rect { x: 50, y: 12, w: 51, h: 28 }
+    let b = t.boundaries(Rect { x: 0, y: 0, w: 101, h: 40 })
+    assert b.len() == 2 && b[0].at == 50 && b[0].tab == "a" && b[1].at == 12 && b[1].tab == "b"
+}
+
+test "moving between panes takes the nearest leaf" {
+    let t = split(.Vertical, 0.5, leaf("a"), split(.Horizontal, 0.5, leaf("b"), leaf("c")))
+    assert t.neighbour("a", .Right) == .Some("b")
+    assert t.neighbour("c", .Left) == .Some("a")
+    assert t.neighbour("b", .Down) == .Some("c")
+    assert t.neighbour("b", .Right) == .None
+    assert t.neighbour("a", .Down) == .None
+    assert node_from(t.to_value()) == .Some(t.clone())
+}
+
+test "a text field edits by character, word and line" {
+    let f = field("héllo wörld")
+    f.go(.WordLeft)
+    assert f.text[f.at..f.text.len()] == "wörld"
+    f.go(.Left)
+    assert f.backspace() && f.text == "héll wörld"
+    f.go(.Home)
+    f.go(.Right)
+    assert f.delete() && f.text == "hll wörld"
+    let m = field("one\ntwo words\nx")
+    m.go(.LineUp)
+    assert m.at == 5
+    m.go(.LineUp)
+    assert m.at == 1
+    m.go(.LineUp)
+    assert m.at == 0
+    m.go(.End)
+    assert m.at == 3
+    m.go(.LineDown)
+    assert m.at == 7
+    m.insert("é")
+    assert m.text == "one\ntwoé words\nx" && m.at == 9
+}
+
+test "bars hide when empty and shift one pair of widgets" {
+    let b = default_bars()
+    assert b.left.columns() == 28 && b.right.columns() == 0
+    b.left.width = 999
+    assert b.left.columns() == 80
+    assert b.resize_widget("git", 0.05)
+    assert b.left.widgets[0].grow == 45 && b.left.widgets[1].grow == 55
+    b.toggle_widget("git")
+    b.toggle_widget("projects")
+    assert b.left.columns() == 0
+    b.move_widget("git", .Right, 0)
+    assert b.side_of("git") == .Some(.Right) && !b.right.visible
+    b.toggle_widget("git")
+    assert b.right.columns() == 40
+    let old = std.json.Value.parse("{\"left\":{\"visible\":true,\"width\":30.4,\"widgets\":[{\"id\":\"workspaces\",\"grow\":2},{\"id\":\"plugin.x\",\"placedBy\":\"plugin\"}]}}")?
+    let r = read_bars(old)
+    assert r.left.widgets[0].id == "projects" && r.left.width == 30
+    assert r.left.shown().len() == 2
+    assert r.side_of("setup") == .Some(.Left)
+    assert aimux.json.get_text(aimux.json.items(aimux.json.get(aimux.json.get(r.to_value(old), "left"), "widgets"))[1], "placedBy") == .Some("plugin")
+}
+
+test "closing a pane goes to the pane beside it, then to the next tab" {
+    let a = app_with(["a", "b"])
+    a.open_tab("a")
+    a.split_pane(.Vertical, on("c"), "g")
+    assert ids(a) == "acb" && a.active == .Some("c")
+    assert a.entries().len() == 2 && a.entries()[0].split && a.entries()[0].lead == "c"
+    a.close_tab("c")
+    assert a.active == .Some("a") && a.groups.len() == 0
+    a.close_tab("a")
+    assert a.active == .Some("b")
+    a.focus = .Insert
+    a.close_tab("b")
+    assert a.active == .None && a.focus == .Navigation
+}
+
+test "a split moves along the bar as one" {
+    let a = app_with(["a", "b", "d"])
+    a.open_tab("a")
+    a.split_pane(.Vertical, on("c"), "g")
+    a.reorder_tab(1)
+    assert ids(a) == "bacd"
+    a.open_tab("d")
+    a.reorder_tab(-1)
+    assert ids(a) == "bdac"
+    a.open_tab("b")
+    a.reorder_tab(-1)
+    assert ids(a) == "bdac"
+}
+
+test "a workspace shows its own tabs and remembers the last one" {
+    let a = app_with(["a"])
+    let b = on("b")
+    b.workspace = .Some("w1")
+    a.add_tab(move b)
+    let c = on("c")
+    c.workspace = .Some("w2")
+    a.add_tab(move c)
+    // Opening a tab opens its workspace.
+    assert a.projects[0].active_workspace_id == .Some("w2")
+    assert a.shown_tabs() == [2]
+    a.open_workspace("p", "w1")
+    // The tab without a workspace belongs to the first.
+    assert a.shown_tabs() == [0, 1] && a.active == .Some("a")
+    a.open_tab("b")
+    a.open_workspace("p", "w2")
+    a.open_workspace("p", "w1")
+    assert a.active == .Some("b")
+    a.step_tab(1)
+    assert a.active == .Some("a")
+}
+
+test "a turn is announced once, and not for the tab on screen" {
+    let a = app_with(["a", "b"])
+    let w: Option<str> = .Some("w1")
+    assert a.hear_activity("a", .Working, w, false) == .None
+    assert flags(a.workspace_flags, "w1").working
+    assert a.hear_activity("a", .Idle, w, false) == .None
+    assert a.hear_turn_end("a", w) == .Some(.Finished)
+    assert a.tabs[0].unseen && flags(a.workspace_flags, "w1").done
+    assert a.hear_turn_end("a", w) == .None
+    assert a.hear_activity("a", .WaitingInput, .None, false) == .Some(.Waiting)
+    assert !a.tabs[0].unseen && !flags(a.workspace_flags, "w1").done
+    assert a.hear_activity("a", .WaitingInput, .None, false) == .None
+    assert a.hear_activity("b", .WaitingInput, w, false) == .None
+    a.forget_activity("a")
+    a.forget_activity("b")
+    assert !flags(a.workspace_flags, "w1").waiting
+}
+
+test "a project comes back from its saved tabs" {
+    let a = app_with(["a", "b"])
+    a.open_tab("a")
+    a.split_pane(.Vertical, on("c"), "g")
+    a.tabs[1].viewport = .Some("{\"lines\":[{\"spans\":[{\"text\":\"hi\"}]}],\"viewportY\":0,\"baseY\":0,\"cursorVisible\":true}")
+    a.keep_snapshot()
+    a.load_project("p", false)
+    assert ids(a) == "acb" && a.active == .Some("c") && a.groups.len() == 1
+    assert a.tabs[1].status == .Disconnected
+    let .Some(s) = a.tabs[1].screen else { assert false; return }
+    assert s.lines[0].text() == "hi"
+    // Saved again before the daemon answered, a tab still counts as running.
+    a.keep_snapshot()
+    a.load_project("p", true)
+    assert a.tabs[1].status == .Running
+    a.attached([aimux.ipc.Tab { id: "b", assistant: "claude", title: "B", command: "x", status: .Error }, aimux.ipc.Tab { id: "c", assistant: "claude", title: "c", command: "x", status: .Disconnected }], .Some("c"))
+    assert ids(a) == "bc" && a.groups.len() == 0 && a.active == .Some("c")
+    assert a.tabs[0].restart == .Some(.Restore) && a.tabs[0].command == "claude"
+    assert a.tabs[1].asleep
+}
+
+test "forms keep each field's text and lists follow the filter" {
+    let a = app_with([])
+    a.open_modal(Modal { kind: .CreateWorkspace, fields: [field(""), field("")] })
+    a.type_text("do it")
+    a.projects[0].workspaces = .Some([aimux.catalog.WorkspaceRecord { id: "w1", name: "root", path: "/", repo_root: "/", branch: .Some("main") }])
+    a.set_branches(["main", "dev", "aimux/red", "release"], .Some("dev"))
+    assert a.modal.base == "dev" && a.bases().len() == 3
+    a.next_field()
+    assert a.modal.selected == 1
+    a.type_text("rel")
+    assert a.modal.base == "release" && a.option_count() == 1
+    a.next_field()
+    assert a.modal.text() == "do it"
+    a.close_modal()
+    assert !a.modal.is_open()
+
+    a.open_modal(list_modal(.NewTab))
+    assert a.option_count() == 7
+    a.move_selection(-1)
+    assert a.modal.selected == 6
+    a.type_text("cod")
+    assert a.modal.selected == 0 && a.new_tab_options()[0].id == "codex"
+}
+
+test "labels prefer the first letter and never lead into one another" {
+    assert assign_labels(["aimux", "api", "Zed", "123"]) == ["a", "s", "z", "d"]
+    let many: Vec<str> = []
+    for i in 0..30 { many.push("x$i") }
+    let l = assign_labels(many)
+    assert l.len() == 30 && l[0] == "x" && l[25].len() == 2 && !l[0..25].to_vec().contains("m")
+}
+
+test "flash letters lead somewhere or close the labels" {
+    let a = app_with(["tab"])
+    a.open_flash_jump()
+    assert a.modal.labels.len() == 3
+    assert a.flash_key("t") == .Some(.Tab { tab: "tab" })
+    assert !a.modal.is_open()
+    a.open_flash_jump()
+    assert a.flash_key("9") == .None && !a.modal.is_open()
+}
+
+test "commands split like a shell and get the conversation's arguments" {
+    assert split_command("a 'b c' \"d \\\" e\" f\\ g ''") == ["a", "b c", "d \" e", "f g", ""]
+    let id = "01234567-89ab-cdef-0123-456789abcdef"
+    assert command_words("claude", "claude --resume $id -x", [], .Some(id.clone()), true) == ["claude", "-x", "--resume", id.clone()]
+    assert command_words("claude", "claude", [], .Some(id.clone()), false) == ["claude", "--session-id", id.clone()]
+    assert command_words("claude", "claude -c", [("claude", "claude -c")], .Some(id.clone()), false) == ["claude", "-c"]
+    assert command_words("claude", "wrap.sh", [("claude", "wrap.sh")], .Some(id), false) == ["wrap.sh"]
+    assert prompt_args("codex", [], "hi") == .Some(["hi"])
+    assert prompt_args("codex", [("codex", "wrapper")], "hi") == .None
+    assert prompt_args("kimi", [], "hi") == .None
+    assert assistants("/bin/zsh", [("mine", "run me")])[7].label == "Mine"
+}
+
+test "projects move up and down the list" {
+    let a = app_with([])
+    a.projects.push(aimux.catalog.ProjectRecord { id: "q", name: "q", created_at: "1" })
+    a.projects.push(aimux.catalog.ProjectRecord { id: "r", name: "r", created_at: "2" })
+    a.projects[0].created_at = "0"
+    a.reorder_project(1)
+    assert a.project_order() == [1, 0, 2]
+    a.place_project("r", .Some("q"))
+    assert a.project_order() == [2, 1, 0]
+    a.place_project("r", .None)
+    assert a.project_order() == [1, 0, 2]
+}
+
+test "changed lines are written short" {
+    assert short_count(950) == "950" && short_count(4830) == "4.8k" && short_count(4000) == "4k" && short_count(12345) == "12k"
+}

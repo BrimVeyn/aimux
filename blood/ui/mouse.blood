@@ -1,0 +1,328 @@
+/// The mouse: presses, drags, the wheel, and what hovering selects.
+namespace aimux.ui
+
+const WHEEL: i64 = 3
+const EDGE_MS: i64 = 40
+
+pub fn Ui.on_mouse(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
+    u.pointer = (m.x, m.y)
+    match m.kind {
+        .Down => u.press(m),
+        .Up => u.release(m),
+        .Drag => u.pull(m),
+        .Move => u.hover(m.x, m.y),
+        .WheelUp | .WheelDown => u.wheel(m),
+        .WheelLeft | .WheelRight => u.to_program(m),
+    }
+}
+
+/// The pane whose program is under the pointer.
+priv fn Ui.pane_at(u: Ui, x: i64, y: i64) -> Option<Drawn> {
+    for d in u.panes { if d.area.has(x, y) { return .Some(Drawn { tab: d.tab.clone(), area: d.area }) } }
+    .None
+}
+
+priv fn Ui.wants_mouse(u: Ui, tab: str) -> bool {
+    let .Some(i) = u.app.tab_index(tab) else { return false }
+    !(u.app.tabs[i].modes.mouse is .None)
+}
+
+/// Passes the event on when the program in the active pane listens to the mouse.
+priv fn Ui.to_program(mut u: Ui, m: aimux.input.Mouse) {
+    if !(u.app.focus is .Insert) || u.app.modal.is_open() { return }
+    let .Some(d) = u.pane_at(m.x, m.y) else { return }
+    if u.app.active != .Some(d.tab.clone()) || !u.wants_mouse(d.tab) { return }
+    if aimux.input.mouse_for_program(m, d.area) is .Some(bytes) { u.send(.Write { tab: d.tab.clone(), data: bytes }) }
+}
+
+priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
+    let spot = u.canvas.under(m.x, m.y)
+    if u.menu is .Some(_) {
+        if spot is .Some(h) && h.spot is .MenuItem { index } { u.pick_menu(index) } else { u.menu = .None }
+        return
+    }
+    let .Some(hit) = spot else { return }
+    if u.app.modal.is_open() && !(u.app.modal.kind is .FlashJump) {
+        if m.button == 0 { u.press_modal(hit.spot) }
+        return
+    }
+    if m.button == 2 { u.press_right(m, hit.spot); return }
+    if m.button != 0 { return }
+    // Pressing on the bars is using them, so the keys go there too.
+    let in_bar = hit.spot is .Bar { .. } | .Widget { .. } | .Project { .. } | .Workspace { .. } | .Fold { .. } | .AddProject | .AddWorkspace { .. }
+    if in_bar && u.app.focus is .Insert { u.app.focus = .Navigation }
+    match hit.spot {
+        .Edge { side } => {
+            let width = if side is .Left { u.app.bars.left.width } else { u.app.bars.right.width }
+            u.drag = .Edge { side, from: m.x, width }
+        }
+        .Rule { side, index, top, rows } => u.drag = .Rule { side, index, top, rows },
+        .Seam { edge } => u.drag = .Seam { edge: edge.clone() },
+        .Entry { id } => {
+            for e in u.app.entries() { if e.id == id { u.app.open_tab(e.lead) } }
+            let order: Vec<str> = []
+            for e in u.app.entries() { order.push(e.id.clone()) }
+            u.drag = .Entry { id: id.clone(), order, last: id.clone() }
+        }
+        .CloseEntry { id } => u.close_entry(id),
+        .NewTab => u.open_new_tab(),
+        .Project { id } => u.drag = .Project { id: id.clone(), drop: .None },
+        .Fold { id } => u.fold(id),
+        .Workspace { project, id } => u.open_project(project, .Some(id.clone())),
+        .AddProject => u.open_create_project(false),
+        .AddWorkspace { project } => {
+            u.open_project(project, .None)
+            u.open_create_workspace()
+        }
+        .Settings => u.app.focus = .Settings,
+        .Stats => u.app.focus = if u.app.focus is .Stats { .Navigation } else { .Stats },
+        .Setup { action } => u.setup(action),
+        .Restart { tab, choice } => u.answer_restart(tab, choice),
+        .Pane { tab } => u.press_pane(m, tab),
+        .Blocked | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } => {}
+    }
+}
+
+priv fn Ui.press_right(mut u: Ui, m: aimux.input.Mouse, spot: Spot) {
+    let items: Vec<(str, Act)> = match spot {
+        .Entry { id } | .CloseEntry { id } => u.entry_menu(id),
+        .Pane { tab } => {
+            if u.app.active == .Some(tab.clone()) && u.app.focus is .Insert && u.wants_mouse(tab) { u.to_program(m); return }
+            pane_menu(tab)
+        }
+        .Project { id } | .Fold { id } | .AddWorkspace { project: id } => project_menu(id),
+        .Workspace { project, id } => u.workspace_menu(project, id),
+        .Widget { side, id } => u.widget_menu(side, id),
+        .Bar { side } => u.bar_menu(side),
+        _ => [],
+    }
+    u.open_menu(m.x, m.y, move items)
+}
+
+priv fn Ui.press_modal(mut u: Ui, spot: Spot) needs { Local } {
+    let kind = u.app.modal.kind
+    match spot {
+        .EditOption { index } => match kind {
+            .NewTab => u.edit_command(index),
+            .SnippetPicker => { u.app.select(index); u.run("edit-selected-snippet") }
+            _ => {}
+        },
+        .DropOption { index } => {
+            u.app.select(index)
+            match kind {
+                .ProjectPicker => u.run("delete-selected-project"),
+                .SnippetPicker => u.run("delete-selected-snippet"),
+                _ => {}
+            }
+        }
+        .Option { index } => {
+            u.app.select(index)
+            match kind {
+                .NewTab => u.launch_selected(),
+                .SplitPicker => u.confirm_split(),
+                .ProjectPicker => u.pick_project(),
+                .SnippetPicker => u.paste_snippet(false),
+                .ThemePicker => u.confirm_theme(),
+                .CreateProject => u.app.take_directory(),
+                .WorkspaceMove => u.confirm_move(),
+                .UpdateAvailable => u.confirm_update(),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn Ui.press_pane(mut u: Ui, m: aimux.input.Mouse, tab: str) {
+    let listening = u.app.focus is .Insert && u.app.active == .Some(tab.clone()) && u.wants_mouse(tab)
+    let clicks = u.clicks.press(m.x, m.y, u.now)
+    if u.app.active != .Some(tab.clone()) { u.app.open_tab(tab) }
+    u.app.focus = .Insert
+    u.link = .None
+    u.open_at = .None
+    let .Some(d) = u.pane_at(m.x, m.y) else { return }
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    let .Some(screen) = u.app.tabs[i].screen.clone() else { return }
+    let row = m.y - d.area.y
+    if clicks == 1 && row >= 0 && row < screen.lines.len().to_i64() {
+        if aimux.input.link_at(screen.lines[row.to_u64()], m.x - d.area.x) is .Some(url) { u.link = .Some((url.clone(), m.x, m.y)) }
+    }
+    if listening {
+        u.drag = .Program { tab: tab.clone() }
+        u.to_program(m)
+        return
+    }
+    let unit: aimux.input.Unit = if clicks == 1 { .Char } else if clicks == 2 { .Word } else { .Line }
+    let rows = aimux.input.Rows.new()
+    rows.see(screen)
+    let at = cell_at(d, screen, m.x, m.y)
+    let start = rows.around(at, unit)
+    u.drag = .Select { tab: tab.clone(), unit, start }
+    u.selection = .Some(Selection { tab: tab.clone(), span: start, rows: move rows, shown: !(unit is .Char) })
+}
+
+/// The cell of the program's history under the pointer, or the nearest one shown.
+priv fn cell_at(d: Drawn, screen: aimux.ipc.Screen, x: i64, y: i64) -> aimux.input.Cell {
+    let row = std.num.clamp(y - d.area.y, 0, std.num.max(0, screen.lines.len().to_i64() - 1))
+    let col = std.num.clamp(x - d.area.x, 0, std.num.max(0, d.area.w - 1))
+    aimux.input.Cell { row: screen.viewport_y + row, col }
+}
+
+/// Stretches the selection to where the pointer is, and scrolls when it is past an edge.
+pub fn Ui.extend_selection(mut u: Ui) {
+    let drag = u.drag.clone()
+    let .Select { tab, unit, start } = drag else { return }
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    let .Some(screen) = u.app.tabs[i].screen.clone() else { return }
+    let .Some(s) = u.selection.take() else { return }
+    s.rows.see(screen)
+    let place: Option<Drawn> = .None
+    for d in u.panes { if d.tab == tab { place = .Some(Drawn { tab: tab.clone(), area: d.area }) } }
+    if place is .Some(d) {
+        let over = s.rows.around(cell_at(d, screen, u.pointer.0, u.pointer.1), unit)
+        s.span = start.join(over)
+        s.shown = !(unit is .Char && over == start)
+        let row = u.pointer.1 - d.area.y
+        let way: i64 = if row < 0 && screen.viewport_y > 0 {
+            -1
+        } else if row >= screen.lines.len().to_i64() && screen.viewport_y < screen.base_y {
+            1
+        } else {
+            0
+        }
+        if way != u.edge_scroll { u.edge_at = u.now + EDGE_MS }
+        u.edge_scroll = way
+    }
+    u.selection = .Some(move s)
+}
+
+/// Scrolls one more line under a held selection. The next step waits for this one to be drawn.
+pub fn Ui.scroll_edge(mut u: Ui) {
+    if u.edge_scroll == 0 || u.edge_busy || u.now < u.edge_at { return }
+    let drag = u.drag.clone()
+    let .Select { tab, .. } = drag else { u.edge_scroll = 0; return }
+    u.edge_busy = true
+    u.edge_at = u.now + EDGE_MS
+    u.send(.Scroll { tab, lines: u.edge_scroll })
+}
+
+priv fn Ui.pull(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
+    u.link = .None
+    let drag = u.drag.clone()
+    match drag {
+        .None => {}
+        .Edge { side, from, width } => {
+            let by = if side is .Left { m.x - from } else { from - m.x }
+            u.app.bars.with_side(side) { (mut b) -> () => b.width = aimux.state.clamp_bar_width(width + by) }
+        }
+        .Rule { side, index, top, rows } => {
+            let ratio = (m.y - top).to_f64() / rows.to_f64()
+            u.app.bars.with_side(side) { (mut b) -> () => { let _ = b.set_boundary(index, ratio) } }
+        }
+        .Seam { edge } => {
+            let size = std.num.max(1, if edge.axis is .Vertical { edge.bounds.w } else { edge.bounds.h })
+            let at = if edge.axis is .Vertical { m.x - edge.bounds.x } else { m.y - edge.bounds.y }
+            if u.app.group_of(edge.tab) is .Some(g) {
+                let _ = u.app.groups[g].tree.set_ratio(edge.tab, at.to_f64() / size.to_f64(), .Some(edge.axis))
+            }
+        }
+        .Entry { id, order, last } => {
+            let over = ""
+            if u.canvas.under(m.x, m.y) is .Some(h) {
+                match h.spot { .Entry { id: x } | .CloseEntry { id: x } => over = x.clone(), _ => {} }
+            }
+            // One swap per entry reached, however wide it is.
+            if over == "" || over == last { return }
+            if over != id {
+                let next: Vec<str> = []
+                for x in order { next.push(if x == id { over.clone() } else if x == over { id.clone() } else { x.clone() }) }
+                u.drag = .Entry { id, order: next, last: over }
+            } else {
+                u.drag = .Entry { id, order, last: over }
+            }
+        }
+        .Project { id, .. } => {
+            let drop: Option<u64> = .None
+            let best: i64 = 1000000
+            for i in 0..u.gaps.len() {
+                let far = if u.gaps[i] > m.y { u.gaps[i] - m.y } else { m.y - u.gaps[i] }
+                if far < best { best = far; drop = .Some(i) }
+            }
+            u.drag = .Project { id, drop }
+        }
+        .Select { .. } => u.extend_selection(),
+        .Program { tab } => {
+            for d in u.panes {
+                if d.tab == tab && aimux.input.mouse_for_program(m, d.area) is .Some(bytes) { u.todo.push(.Send { request: .Write { tab: tab.clone(), data: bytes } }) }
+            }
+        }
+    }
+}
+
+priv fn Ui.release(mut u: Ui, m: aimux.input.Mouse) {
+    let drag = u.drag.clone()
+    u.drag = .None
+    u.edge_scroll = 0
+    u.edge_busy = false
+    if u.link.take() is .Some((url, x, y)) && x == m.x && y == m.y { u.open_at = .Some((u.now + aimux.input.CLICK_MS, url.clone())) }
+    match drag {
+        .None => {}
+        .Edge { .. } | .Rule { .. } => u.keep_bars(),
+        .Seam { .. } => u.save(),
+        .Entry { order, .. } => {
+            let tabs: Vec<str> = []
+            let entries = u.app.entries()
+            for id in order { for e in entries { if e.id == id { for t in e.tabs { tabs.push(u.app.tabs[t].id.clone()) } } } }
+            u.app.arrange_tabs(tabs)
+            u.save()
+        }
+        .Project { id, drop } => {
+            let .Some(at) = drop else { u.open_project(id, .None); return }
+            let order = u.app.project_order()
+            let before: Option<str> = if at < order.len() { .Some(u.app.projects[order[at]].id.clone()) } else { .None }
+            if before != .Some(id.clone()) { u.app.place_project(id, before) }
+            u.save()
+        }
+        .Program { .. } => u.to_program(m),
+        .Select { .. } => {
+            let text = if u.selection is .Some(s) && s.shown { s.rows.text(s.span) } else { "" }
+            if text == "" { u.selection = .None; return }
+            u.todo.push(.Host { bytes: terminal.clip_seq(text) })
+            u.start(.Copy { text })
+        }
+    }
+}
+
+priv fn Ui.hover(mut u: Ui, x: i64, y: i64) {
+    let .Some(hit) = u.canvas.under(x, y) else { return }
+    match hit.spot {
+        .MenuItem { index } => u.select_menu(index),
+        .Option { index } | .EditOption { index } | .DropOption { index } => {
+            if u.app.modal.kind is .None | .Help || u.app.modal.selected == index { return }
+            u.app.select(index)
+            // The row is already under the pointer, so the list stays put.
+            u.list_scroll.seen = u.list_key()
+            if u.app.modal.kind is .ThemePicker { u.preview_theme() }
+        }
+        _ => {}
+    }
+}
+
+priv fn Ui.wheel(mut u: Ui, m: aimux.input.Mouse) {
+    let by = if m.kind is .WheelUp { 0 - WHEEL } else { WHEEL }
+    if u.menu is .Some(_) { return }
+    if u.app.modal.is_open() { u.list_scroll.top += by; return }
+    let .Some(hit) = u.canvas.under(m.x, m.y) else { return }
+    match hit.spot {
+        .Project { .. } | .Workspace { .. } | .Fold { .. } | .AddWorkspace { .. } => u.project_scroll.top += by,
+        .Widget { id, .. } => if id == "projects" { u.project_scroll.top += by },
+        .Entry { .. } | .CloseEntry { .. } | .NewTab => u.entry_scroll.top += by,
+        .Pane { tab } => {
+            if !(u.app.focus is .Insert) || u.app.active != .Some(tab.clone()) { return }
+            if u.wants_mouse(tab) { u.to_program(m); return }
+            let .Some(i) = u.app.tab_index(tab) else { return }
+            if !u.app.tabs[i].modes.alternate_buffer { u.send(.Scroll { tab: tab.clone(), lines: by }) }
+        }
+        _ => {}
+    }
+}

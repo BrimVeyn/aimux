@@ -1,0 +1,71 @@
+namespace aimux.theme
+
+test "colours parse, print and blend" {
+    assert parse_hex("#11151b") == .Some(solid(0x11151b))
+    assert parse_hex("#fff") == .Some(solid(0xffffff))
+    assert parse_hex("#e4e4e45e") == .Some(Ink { rgba: 0xe4e4e45e })
+    assert parse_hex("red") == .None
+    assert hex(0x0a0b0c) == "#0a0b0c"
+    assert Ink { rgba: 0xffffff80 }.over(0x000000) == 0x808080
+    assert CLEAR.over(0x123456) == 0x123456
+}
+
+test "every shipped theme resolves in both modes" {
+    let t = Themes.new()
+    assert t.ids().len() == 34
+    assert t.palette.background == solid(0x11151b)
+    assert t.palette.text == solid(0xedf4ff)
+    for id in t.ids() {
+        t.apply(id)
+        assert t.id == id
+        t.set_light(true)
+        t.set_light(false)
+    }
+    t.apply("gone")
+    assert t.id == "aimux"
+}
+
+test "transparent mode empties the page and nothing else" {
+    let t = Themes.new()
+    let panel = t.palette.panel
+    t.set_transparent(true)
+    assert t.palette.background.is_clear()
+    assert t.palette.panel == panel
+    assert t.palette.on_primary == solid(0x11151b)
+}
+
+test "names and filter" {
+    assert display_name("catppuccin-frappe") == "Catppuccin Frappe"
+    let t = Themes.new()
+    assert t.matching("frap") == ["catppuccin-frappe"]
+    assert t.matching("Night Owl").len() == 0
+    assert t.matching("").len() == 34
+}
+
+test "a user theme resolves references, pairs and ANSI numbers" {
+    let t = Themes.new()
+    let json = std.json.Value.parse("{\"defs\":{\"ink\":\"#102030\"},\"theme\":{\"primary\":\"ink\",\"text\":{\"dark\":15,\"light\":\"#000\"},\"background\":\"none\",\"backgroundElement\":\"#010203\"}}")?
+    t.add("mine", json)?
+    t.apply("mine")
+    assert t.palette.primary == solid(0x102030)
+    assert t.palette.text == solid(0xffffff)
+    assert t.palette.menu == solid(0x010203)
+    assert t.palette.background.is_clear()
+    t.set_light(true)
+    assert t.palette.text == solid(0)
+}
+
+test "the host's answers" {
+    let h = HostColors.new()
+    assert h.index(1) == 0xcd0000
+    assert h.index(16) == 0
+    assert h.index(255) == 0xeeeeee
+    assert h.hear("4;1;rgb:ffff/0000/8080")
+    assert h.index(1) == 0xff0080
+    assert h.hear("11;rgb:10/20/30")
+    assert !h.hear("52;c;")
+    let t = Themes.new()
+    assert h.for_panes(t).starts_with("{\"bg\":\"#11151b\",\"fg\":\"#edf4ff\"")
+    t.set_transparent(true)
+    assert h.for_panes(t).starts_with("{\"bg\":\"#102030\"")
+}

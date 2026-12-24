@@ -1,0 +1,453 @@
+/// Projects and workspaces: opening, making, moving and deleting them.
+namespace aimux.ui
+
+/// Goes to a project, and in it to `workspace`, or to where the user last was.
+pub fn Ui.open_project(mut u: Ui, id: str, workspace: Option<str>) {
+    let .Some(p) = u.app.project_index(id) else { return }
+    let wanted = (workspace ?? (u.app.projects[p].active_workspace_id ?? "")).clone()
+    if u.app.projects[p].workspace(wanted) is .None { wanted = (u.app.projects[p].active_workspace_id ?? "").clone() }
+    if u.app.current == .Some(id.clone()) {
+        if u.app.projects[p].active_workspace_id != .Some(wanted.clone()) { u.app.open_workspace(id, wanted) }
+        if u.app.focus is .Git { u.app.focus = .Navigation }
+        u.save()
+        return
+    }
+    u.app.keep_snapshot()
+    if wanted != "" { u.app.projects[p].active_workspace_id = .Some(wanted) }
+    u.enter_project(id)
+}
+
+/// Shows a project from its saved tabs, and has the daemon fill them in shortly. Passing through
+/// several projects quickly attaches only the last.
+pub fn Ui.enter_project(mut u: Ui, id: str) {
+    u.app.load_project(id, true)
+    u.leave_daemon()
+    u.attach_at = .Some(u.now + 90)
+    u.save()
+}
+
+/// What was agreed with the daemon about tabs no longer holds.
+pub fn Ui.leave_daemon(mut u: Ui) {
+    u.attached = false
+    u.told_active = .None
+    u.sizes = []
+    u.client_size = (0, 0)
+    u.waits = []
+    u.selection = .None
+    u.drag = .None
+}
+
+/// Goes up or down the list of workspaces, across projects.
+pub fn Ui.step_workspace(mut u: Ui, delta: i64) {
+    let rows: Vec<(str, str)> = []
+    let at: Option<u64> = .None
+    for p in u.app.project_order() {
+        let id = u.app.projects[p].id.clone()
+        let open = u.app.projects[p].active_workspace_id.clone() ?? ((u.app.projects[p].primary().map { move it => it.id.clone() }) ?? "")
+        let list = u.app.listed_workspaces(p)
+        // A folded project is still a stop, at the workspace it would open.
+        if list.len() == 0 && u.app.projects[p].active() is .Some(w) { list.push(w.clone()) }
+        for w in list {
+            if u.app.current == .Some(id.clone()) && w.id == open { at = .Some(rows.len()) }
+            rows.push((id.clone(), w.id.clone()))
+        }
+    }
+    if rows.len() == 0 { return }
+    let from: i64 = if at is .Some(i) { i.to_i64() } else if delta > 0 { -1 } else { 0 }
+    let (project, workspace) = rows[aimux.state.wrap(from + delta, rows.len())].clone()
+    u.open_project(project, .Some(workspace))
+}
+
+pub fn Ui.go_to(mut u: Ui, target: aimux.state.Target) {
+    match target {
+        .Tab { tab } => u.app.open_tab(tab),
+        .Workspace { project, workspace } => u.open_project(project, workspace),
+    }
+}
+
+// Projects --------------------------------------------------------------------------------------
+
+pub fn Ui.open_picker(mut u: Ui) {
+    let m = aimux.state.list_modal(.ProjectPicker)
+    let shown = u.app.matching_projects("")
+    for i in 0..shown.len() { if u.app.current == .Some(u.app.projects[shown[i]].id.clone()) { m.selected = i } }
+    u.app.open_modal(move m)
+}
+
+pub fn Ui.selected_project(u: Ui) -> Option<str> {
+    let shown = u.app.matching_projects(u.app.modal.text())
+    if u.app.modal.selected < shown.len() { .Some(u.app.projects[shown[u.app.modal.selected]].id.clone()) } else { .None }
+}
+
+/// The picker's last row makes a project.
+pub fn Ui.pick_project(mut u: Ui) {
+    let .Some(id) = u.selected_project() else { u.open_create_project(true); return }
+    u.app.close_modal()
+    u.open_project(id, .None)
+}
+
+pub fn Ui.open_create_project(mut u: Ui, from_picker: bool) {
+    u.app.open_modal(aimux.state.Modal {
+        kind: .CreateProject, fields: [aimux.state.field(""), aimux.state.field("")], from_picker,
+    })
+    if u.now - u.repos_at > 60000 {
+        u.repos_at = u.now
+        u.start(.FindRepos { home: u.home.clone() })
+    }
+}
+
+const MAX_FOLDERS: u64 = 10
+
+/// Lists the folders that match what is typed, the shortest first.
+pub fn Ui.search_folders(mut u: Ui) {
+    if u.app.modal.kind != .CreateProject { return }
+    let typed = u.app.modal.fields[0].text.trim().clone()
+    let out: Vec<aimux.state.Directory> = []
+    if typed != "" {
+        for d in u.repos { if is_like(d.path, typed) { out.push(d.clone()) } }
+        out.sort_by { a, b => a.path.len().cmp(b.path.len()) }
+        while out.len() > MAX_FOLDERS { let _ = out.try_pop() }
+        if out.len() == 0 && typed.starts_with("/") { out.push(aimux.state.Directory { path: typed }) }
+    }
+    u.app.modal.directories = move out
+    u.app.modal.selected = 0
+}
+
+/// Whether the letters of each word of `typed` occur in `text` in that order. Capitals count only
+/// when some are typed.
+pub fn is_like(text: str, typed: str) -> bool {
+    let lower = std.text.ascii_lower_str(text)
+    for word in typed.split_whitespace() {
+        let exact = std.text.ascii_lower_str(word) != word
+        let hay = if exact { text } else { lower }
+        let at: u64 = 0
+        for i in 0..word.len() {
+            while at < hay.len() && hay.byte(at) != word.byte(i) { at += 1 }
+            if at == hay.len() { return false }
+            at += 1
+        }
+    }
+    true
+}
+
+pub fn Ui.confirm_create_project(mut u: Ui) needs { Local } {
+    if u.app.modal.part == 0 { u.app.take_directory(); return }
+    let path = u.app.modal.path.clone()
+    let name = u.app.modal.fields[1].text.trim().clone()
+    if name == "" { name = aimux.state.last_part(path ?? "") }
+    u.app.close_modal()
+    if name != "" { let _ = u.make_project(name, path) }
+}
+
+/// Adds a project and opens it.
+pub fn Ui.make_project(mut u: Ui, name: str, path: Option<str>) -> str needs { Local } {
+    let now = aimux.ids.now_iso()
+    let made = aimux.catalog.ProjectRecord {
+        id: aimux.ids.prefixed("project"), project_path: path.clone(), name: name.clone(),
+        created_at: now.clone(), updated_at: now.clone(), last_opened_at: now, snapshot: .Some(aimux.catalog.empty_snapshot()),
+    }
+    if path is .Some(folder) && folder != "" {
+        let first = aimux.catalog.primary_workspace(folder)
+        made.active_workspace_id = .Some(first.id.clone())
+        made.workspaces = .Some([first])
+        made = aimux.catalog.ensure_workspaces(move made)
+    }
+    let id = made.id.clone()
+    u.app.keep_snapshot()
+    u.app.projects.push(move made)
+    u.enter_project(id)
+    id
+}
+
+pub fn Ui.confirm_project_name(mut u: Ui) {
+    let name = u.app.modal.text().trim().clone()
+    let about = u.app.modal.about.clone() ?? ""
+    let back = u.app.modal.from_picker
+    if back { u.open_picker() } else { u.app.close_modal() }
+    let .Some(p) = u.app.project_index(about) else { return }
+    if name == "" { return }
+    u.app.projects[p].name = name
+    u.app.projects[p].updated_at = u.app.now.clone()
+    u.save()
+}
+
+pub fn Ui.delete_project(mut u: Ui, id: str, from_picker: bool) {
+    let .Some(p) = u.app.project_index(id) else { return }
+    let name = u.app.projects[p].name.clone()
+    let was_open = u.app.current == .Some(id.clone())
+    u.app.remove_project(id)
+    if was_open { u.leave_daemon(); u.attach_at = .None }
+    if from_picker || u.app.current is .None { u.open_picker() }
+    u.toast(.Success, "Deleted project \"$name\"")
+    u.save()
+}
+
+pub fn Ui.fold(mut u: Ui, id: str) {
+    let .Some(p) = u.app.project_index(id) else { return }
+    u.app.projects[p].collapsed = if u.app.projects[p].collapsed == .Some(true) { .None } else { .Some(true) }
+    u.save()
+}
+
+// Making a workspace ----------------------------------------------------------------------------
+
+pub fn Ui.open_create_workspace(mut u: Ui) {
+    let .Some(project) = u.project() else { u.toast(.Error, "Open a project first — <C-g>"); return }
+    let path = project.active_path() ?? ""
+    if path == "" { return }
+    u.app.open_modal(aimux.state.Modal { kind: .CreateWorkspace, fields: [aimux.state.field(""), aimux.state.field("")] })
+    u.start(.Bases { project: project.id.clone(), path })
+}
+
+/// The workspace is made while the user picks what to run in it.
+pub fn Ui.confirm_create_workspace(mut u: Ui) needs { Local } {
+    let .Some(project) = u.project() else { return }
+    let source = project.active()
+    let id = aimux.ids.prefixed("workspace")
+    let prompt = u.app.modal.fields[0].text.clone()
+    let copy: Vec<str> = []
+    for word in u.config.text("git.worktreeCopyFiles").split(",") { if word.trim() != "" { copy.push(word.trim().clone()) } }
+    u.start(.Create { order: Order {
+        project: project.id.clone(), project_name: project.name.clone(), workspace: id.clone(),
+        name: aimux.hooks.plain_title(prompt) ?? "",
+        source: (source.clone().map { move it => it.path.clone() }) ?? (project.active_path() ?? ""), source_root: (source.clone().map { move it => it.repo_root.clone() }) ?? "",
+        source_branch: (source.and_then { move it => it.branch.clone() }) ?? "", base: u.app.modal.base.clone(), fetch: u.config.flag("git.fetchBase"), copy,
+    } })
+    u.creating = .Some(id.clone())
+    u.steps = []
+    u.steps_done = 0
+    u.app.close_modal()
+    let m = aimux.state.list_modal(.NewTab)
+    m.pending = .Some(aimux.state.Pending { project: project.id.clone(), workspace: id, prompt })
+    u.app.open_modal(move m)
+}
+
+/// The workspace is there, or never will be: opens the tab that was waiting for it.
+pub fn Ui.finish_launch(mut u: Ui) needs { Local } {
+    let .Some(l) = u.launch.take() else { return }
+    if u.app.modal.kind is .NewTab && u.app.modal.launching { u.app.close_modal() }
+    let .Some((_, w)) = u.app.find_workspace(l.pending.workspace) else {
+        u.toast(.Error, "Workspace creation failed — no tab was opened")
+        return
+    }
+    let prompt = l.pending.prompt.clone()
+    if prompt.trim() == "" { u.launch_tab(l.assistant, "", .Some(w.id.clone())); return }
+    let preparing = u.has_script(l.pending.project)
+    for t in u.app.tabs {
+        if t.hidden && t.workspace == .Some(w.id.clone()) { preparing = t.status is .Running | .Starting && w.setup_ran_at is .None }
+    }
+    let text = if preparing {
+        "Note: a setup script is currently installing this workspace's dependencies in the background. Wait for it to finish before running builds, tests, or anything that reads installed dependencies.\n\n$prompt"
+    } else {
+        prompt.clone()
+    }
+    u.launch_tab(l.assistant, text, .Some(w.id.clone()))
+    u.start(.Name {
+        project: l.pending.project.clone(), workspace: w.id.clone(), path: w.path.clone(), branch: w.branch ?? "", prompt,
+        assistant: l.assistant.clone(), model: u.config.rename_model(l.assistant),
+        rules: u.config.text("autoRename.branchInstructions"),
+    })
+}
+
+/// Replaces a workspace's record.
+fn Ui.change_workspace(mut u: Ui, id: str, change: (mut aimux.catalog.WorkspaceRecord) -> ()) {
+    let .Some((p, w)) = u.app.find_workspace(id) else { return }
+    change(mut w)
+    w.updated_at = u.app.now.clone()
+    let out: Vec<aimux.catalog.WorkspaceRecord> = []
+    for old in aimux.state.workspaces_of(u.app.projects[p]) { out.push(if old.id == id { w.clone() } else { old.clone() }) }
+    u.app.projects[p].workspaces = .Some(move out)
+    u.save()
+}
+
+pub fn Ui.confirm_workspace_name(mut u: Ui) {
+    let name = u.app.modal.text().trim().clone()
+    let about = u.app.modal.about.clone() ?? ""
+    u.app.close_modal()
+    if name != "" { u.change_workspace(about) { (mut w) -> () => w.name = name.clone() } }
+}
+
+// Deleting and moving one -----------------------------------------------------------------------
+
+/// What to call a workspace in a sentence.
+fn called(w: aimux.catalog.WorkspaceRecord) -> str { (w.branch ?? w.name).clone() }
+
+pub fn Ui.ask_delete(mut u: Ui, project: str, workspace: str, reason: str, force: bool, close_tabs: bool) {
+    u.app.open_modal(aimux.state.Modal {
+        kind: .DeleteConfirm, about: .Some(workspace.clone()), project: project.clone(), reason: reason.clone(), force, close_tabs,
+    })
+}
+
+pub fn Ui.confirm_delete(mut u: Ui) needs { std.sys.Fs } {
+    let m = u.app.modal
+    let project = m.project.clone()
+    let workspace = m.about.clone() ?? ""
+    let force = m.force
+    let close_tabs = m.close_tabs
+    u.app.close_modal()
+    u.delete_workspace(project, workspace, force, close_tabs)
+}
+
+fn Ui.delete_workspace(mut u: Ui, project: str, workspace: str, force: bool, close_tabs: bool) needs { std.sys.Fs } {
+    let .Some(p) = u.app.project_index(project) else { return }
+    let all = aimux.state.workspaces_of(u.app.projects[p])
+    let .Some(w) = u.app.projects[p].workspace(workspace) else { return }
+    let why = if all.len() <= 1 {
+        "at least one workspace must remain"
+    } else if w.source is .Primary {
+        "root workspace cannot be deleted"
+    } else {
+        ""
+    }
+    if why != "" { u.toast(.Error, "Could not delete workspace: $why"); return }
+    let used = u.app.tabs.any { t => t.workspace == .Some(workspace.clone()) }
+    if used && !force && !close_tabs { u.ask_delete(project, workspace, "Its assistant tabs will be closed.", true, false); return }
+    // Git has to run from a checkout that will still be there.
+    let repo = ""
+    for x in all { if repo == "" && x.source is .Primary && aimux.files.exists(x.path) { repo = x.path.clone() } }
+    if repo == "" && aimux.files.exists(w.repo_root) { repo = w.repo_root.clone() }
+    for x in all { if repo == "" && x.id != w.id && aimux.files.exists(x.path) { repo = x.path.clone() } }
+    if repo == "" { repo = w.repo_root.clone() }
+    u.deleting.push(workspace.clone())
+    u.start(.Remove { project: project.clone(), workspace: w.clone(), repo, force, close_tabs })
+}
+
+/// Takes a workspace out of the lists, with its tabs.
+pub fn Ui.drop_workspace(mut u: Ui, project: str, workspace: str) {
+    let gone: Vec<str> = []
+    for t in u.app.tabs { if t.workspace == .Some(workspace.clone()) { gone.push(t.id.clone()) } }
+    for id in gone { u.send(.CloseTab { tab: id.clone() }); u.forget_tab(id) }
+    u.app.remove_workspace(project, workspace)
+    u.save()
+}
+
+pub fn Ui.open_move(mut u: Ui) {
+    let .Some(project) = u.project() else { return }
+    let .Some(from) = project.active() else { return }
+    let all = aimux.state.workspaces_of(project)
+    if all.len() < 2 || (from.branch ?? "") == "" { u.toast(.Info, "no other workspace to move into"); return }
+    u.app.open_modal(aimux.state.Modal { kind: .WorkspaceMove, about: .Some(from.id.clone()) })
+    let folders: Vec<(str, str)> = []
+    for w in all { folders.push((w.id.clone(), w.path.clone())) }
+    u.start(.CountChanges { folders })
+}
+
+pub fn Ui.confirm_move(mut u: Ui) {
+    let source = u.app.modal.about.clone() ?? ""
+    let target = (u.app.move_targets().get_cloned(u.app.modal.selected).map { move it => it.id.clone() }) ?? ""
+    let drop = u.app.modal.delete_source
+    u.app.close_modal()
+    u.move_workspace(source, target, drop, false, false)
+}
+
+pub fn Ui.retry_move(mut u: Ui) {
+    let source = u.app.modal.about.clone() ?? ""
+    let target = u.app.modal.target.clone()
+    let drop = u.app.modal.delete_source
+    let stash = u.app.modal.stash
+    u.app.close_modal()
+    u.move_workspace(source, target, drop, stash, !stash)
+}
+
+priv fn Ui.move_workspace(mut u: Ui, source: str, target: str, delete_source: bool, stash: bool, keep_conflicts: bool) {
+    let .Some((p, from)) = u.app.find_workspace(source) else { return }
+    let .Some((_, to)) = u.app.find_workspace(target) else { return }
+    if delete_source && from.source is .Primary { u.toast(.Error, "the primary workspace cannot be deleted"); return }
+    u.start(.Move { project: u.app.projects[p].id.clone(), source: from.clone(), target: to.clone(), delete_source, stash, keep_conflicts })
+}
+
+fn Ui.moved(mut u: Ui, project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, outcome: aimux.git.Moved)
+    needs { std.sys.Fs } {
+    let from = called(source)
+    let to = called(target)
+    match outcome {
+        .NeedsStash { files } | .Conflict { files } => u.app.open_modal(aimux.state.Modal {
+            kind: .MoveConfirm, about: .Some(source.id.clone()), target: target.id.clone(), project: project.clone(), delete_source,
+            files: files.clone(), stash: outcome is .NeedsStash { .. },
+        }),
+        .ConflictKept { files } => {
+            u.open_project(project, .Some(target.id.clone()))
+            u.toast(.Warning, "Left conflict markers in $to (${files.len()} file(s)) — resolve & commit there; $from kept")
+        }
+        .Failed { message } => u.toast(.Error, "Move failed: $message"),
+        .Done { files, stashed } => {
+            u.open_project(project, .Some(target.id.clone()))
+            if delete_source { u.delete_workspace(project, source.id, true, true) }
+            let note = if stashed { " · target's previous changes stashed (recover with git stash pop)" } else { "" }
+            u.toast(.Success, "Moved $from → $to · $files file(s) staged — review & commit$note")
+        }
+    }
+}
+
+// Setup -----------------------------------------------------------------------------------------
+
+pub fn Ui.setup(mut u: Ui, a: SetupAction) needs { Local } {
+    let .Some(project) = u.project() else { u.toast(.Error, "Open a project first"); return }
+    match a {
+        .Run => {
+            let .Some(w) = u.app.active_workspace() else { u.toast(.Error, "Open a workspace first"); return }
+            u.run_setup(project.id, w)
+        }
+        .Stop => if u.setup_tab() is .Some(i) { u.close_tab(u.app.tabs[i].id.clone()) },
+        .Edit => {
+            let path = try { aimux.catalog.ensure_setup(project.id)? } catch {
+                std.sys.IoError { kind, .. } => { u.toast(.Error, "editor: ${aimux.files.why(kind)}"); return }
+            }
+            let cwd = project.active_path() ?? u.home.clone()
+            if u.edit(path, cwd) is .Some(why) { u.toast(.Error, "editor: $why") }
+        }
+        .AskAgent => {
+            let path = try { aimux.catalog.ensure_setup(project.id)? } catch {
+                std.sys.IoError { kind, .. } => { u.toast(.Error, aimux.files.why(kind)); return }
+            }
+            let m = aimux.state.list_modal(.NewTab)
+            m.prompt = SETUP_PROMPT.trim().replace("@PATH@", path)
+            u.app.open_modal(move m)
+        }
+        .Promote => if u.setup_tab() is .Some(i) {
+            u.app.tabs[i].hidden = false
+            u.app.open_tab(u.app.tabs[i].id.clone())
+        },
+    }
+}
+
+/// Runs the project's setup script in a workspace, in a tab only the widget shows.
+pub fn Ui.run_setup(mut u: Ui, project: str, w: aimux.catalog.WorkspaceRecord) needs { Local } {
+    let old: Vec<str> = []
+    for t in u.app.tabs { if t.hidden && t.workspace == .Some(w.id.clone()) { old.push(t.id.clone()) } }
+    for id in old { u.close_tab(id) }
+    u.change_workspace(w.id) { (mut x) -> () => { x.setup_ran_at = .None; x.setup_exit_code = .None } }
+    let id = aimux.ids.prefixed("tab")
+    let command = "bash ${aimux.assistants.shell_quote(aimux.catalog.setup_path(project))}"
+    u.app.add_tab(aimux.state.Tab {
+        id: id.clone(), assistant: "terminal", title: "Setup", command, workspace: .Some(w.id.clone()), hidden: true,
+    })
+    u.start_tab(id, Start { size: (80, 24), cwd: w.path.clone(), rename: false })
+}
+
+/// Whether a tab runs a setup script, shown among the others or not.
+fn is_setup(t: aimux.state.Tab) -> bool { t.hidden || t.command.starts_with("bash '") && t.command.ends_with("/setup.sh'") }
+
+const SETUP_PROMPT: str = """
+Write the setup script for this project.
+
+aimux creates each workspace as a fresh `git worktree`. That checkout contains only files tracked by git — no .env, no node_modules, no .venv, no build cache, no local database. The setup script's job is to take that bare checkout to a state where the project builds, tests, and runs.
+
+Inspect this repository and work out what that takes: package manifests and their lockfiles, the package manager actually in use, .env.example or equivalent templates, database migrations, code generation steps, native builds, and whatever the README or CONTRIBUTING tells a new contributor to do.
+
+A stub already exists at exactly this absolute path. Read it, then replace its contents:
+
+    @PATH@
+
+It lives outside the repository on purpose, so every workspace of this project shares one script. Do not move it into the repo.
+
+Requirements:
+- `#!/usr/bin/env bash` and `set -euo pipefail`.
+- Runs with the working directory set to the workspace root. Use relative paths; never hardcode a worktree path, they differ per workspace.
+- Idempotent: safe to run twice in a row.
+- Non-interactive: no prompts, no sudo, no password reads, no browser logins. If a step needs a human, print a clear instruction and keep going.
+- Never write a secret into the script. Copy .env.example to .env and print which values the user still has to fill in.
+- Exit non-zero if a required step fails; aimux surfaces the exit code.
+- Echo a short line before each step so the output is readable in a narrow pane.
+
+When you are done, print the script's path and a one-line summary of what it does. Do not run it.
+"""

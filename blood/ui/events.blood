@@ -1,0 +1,315 @@
+/// What the daemon and the workers report.
+namespace aimux.ui
+
+pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
+    match e {
+        .TabRender { tab, viewport, modes } => u.show_screen(tab, viewport, modes),
+        .TabExit { tab, exit_code } => u.tab_ended(tab, exit_code),
+        .TabError { tab, message } => {
+            u.app.forget_activity(tab)
+            u.app.fail_tab(tab, message)
+            u.save()
+        }
+        .TabStatus { tab, status, workspace_id, .. } => u.announce(u.app.hear_activity(tab, status, workspace_id, false)),
+        .TabTurnComplete { tab, workspace_id, .. } => u.announce(u.app.hear_turn_end(tab, workspace_id)),
+        .TabAdded { project, tab } => {
+            if u.app.tab_index(tab.id) is .Some(i) {
+                u.app.tabs[i].auto_rename = tab.auto_rename.clone()
+            } else if u.app.current == .Some(project.clone()) {
+                u.app.add_tab(aimux.state.tab_from(tab))
+            }
+            u.save()
+        }
+        .TabMetadata { project, tab, title, auto_rename } => {
+            if u.app.current != .Some(project.clone()) { return }
+            let .Some(i) = u.app.tab_index(tab) else { return }
+            if title is .Some(t) { u.app.tabs[i].title = t.clone() }
+            if auto_rename is .Some(a) { u.app.tabs[i].auto_rename = .Some(a.clone()) }
+            u.save()
+        }
+        .ProjectStatus { project, status } => {
+            let done = aimux.state.flags(u.app.project_flags, project).done
+            aimux.state.put(mut u.app.project_flags, project, aimux.state.Flags { working: status.working, waiting: status.waiting, done })
+        }
+        .ProjectCreateRequested { name, path, switch_to } => {
+            let id = u.make_project(name, path)
+            if switch_to { u.send(.AnnounceProjectSwitched { project: id }) }
+        }
+        .ProjectSwitchRequested { project } => {
+            if u.app.project_index(project) is .None {
+                // Made by another process since the list was read.
+                for p in aimux.catalog.load_projects().projects { if p.id == project { u.app.projects.push(p.clone()) } }
+            }
+            u.open_project(project, .None)
+            u.send(.AnnounceProjectSwitched { project: project.clone() })
+        }
+        .ProjectCloseRequested { project } => u.delete_project(project, false),
+        .WorkspaceAdded { project, workspace } => u.workspace_added(project, workspace),
+        .WorkspaceRemoved { project, workspace_id } => {
+            if u.app.find_workspace(workspace_id) is .Some(_) { u.app.remove_workspace(project, workspace_id); u.save() }
+        }
+        .UiAsked { call, verb, payload } => {
+            let outcome = u.answer(verb, payload)
+            u.send(.UiReply { call: call.clone(), outcome })
+        }
+        // Readouts wait for the bars and panels they are shown in.
+        .TabQuestion { .. } | .ProjectSwitched { .. } | .Daemon { .. } | .Readouts { .. } | .Other { .. } => {}
+    }
+}
+
+priv fn Ui.show_screen(mut u: Ui, tab: str, viewport: str, modes: str) {
+    if !u.app.set_view(tab, viewport, modes) { return }
+    // The last screen is kept for a restart, but not worth a write per frame.
+    if u.save_at is .None { u.save_at = .Some(u.now + 5000) }
+    if u.drag is .Select { tab: held, .. } && held == tab { u.edge_busy = false; u.extend_selection() }
+}
+
+priv fn Ui.tab_ended(mut u: Ui, tab: str, code: i64) {
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    u.app.forget_activity(tab)
+    u.forget_tab(tab)
+    if !is_setup(u.app.tabs[i]) { u.app.close_tab(tab); u.save(); return }
+    u.app.tabs[i].status = .Exited
+    let newer = !u.app.tabs[i].hidden && u.app.tabs.any { t => t.hidden && t.workspace == u.app.tabs[i].workspace }
+    let .Some((_, w)) = u.app.find_workspace(u.app.tabs[i].workspace ?? "") else { return }
+    if newer { return }
+    let now = u.app.now.clone()
+    u.change_workspace(w.id) { (mut x) -> () => {
+        x.setup_exit_code = .Some(code.to_f64())
+        x.setup_ran_at = .Some(now.clone())
+    } }
+    if code != 0 { u.toast(.Error, "Setup failed in ${w.name} — exit $code") }
+}
+
+/// Plays the sound for something the user is not looking at.
+priv fn Ui.announce(mut u: Ui, n: Option<aimux.state.Notice>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if n is .None || u.now - u.sounded_at < 700 { return }
+    let .Some(path) = sound_path(u.config.text("notifications.sound")) else { return }
+    u.sounded_at = u.now
+    u.start(.Run { argv: ["afplay", "-v", "${u.config.number("notifications.volume") / 100.0}", path], cwd: "", about: "" })
+}
+
+priv const SOUNDS: [str; 7] = ["wav", "m4a", "mp3", "aiff", "aif", "ogg", "flac"]
+
+/// A shipped sound lies beside the program; one of the user's own, in the profile.
+pub fn sound_path(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if id == "" || id == "off" { return .None }
+    if id == "plane" || id == "bell" || id == "ding" {
+        let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+        for dir in ["$here/assets", "$here/../assets", "$here/../src/assets", "$here/../share/aimux"] {
+            if aimux.files.exists("$dir/sounds/$id.wav") { return .Some("$dir/sounds/$id.wav") }
+        }
+        return .None
+    }
+    for ext in SOUNDS {
+        let path = "${aimux.paths.config_dir()}/sounds/$id.$ext"
+        if aimux.files.exists(path) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn Ui.workspace_added(mut u: Ui, project: str, workspace: str) {
+    let .Some(p) = u.app.project_index(project) else { return }
+    let v = std.json.Value.parse(workspace) ?? { return }
+    let w = aimux.catalog.WorkspaceRecord.read(v) ?? { return }
+    if u.app.projects[p].workspace(w.id) is .Some(_) { return }
+    let all = aimux.state.workspaces_of(u.app.projects[p])
+    all.push(move w)
+    u.app.projects[p].workspaces = .Some(move all)
+    u.save()
+}
+
+/// Answers `aimux ui state`, `keymap resolve` and `action`, which only this process knows.
+priv fn Ui.answer(mut u: Ui, verb: str, payload: str) -> Result<str, str> needs { Local } {
+    let asked = std.json.Value.parse(payload) ?? aimux.json.obj()
+    let out = aimux.json.obj()
+    match verb {
+        "ui:state" => {
+            aimux.json.set(mut out, "activeTabId", aimux.json.text_or_null(u.app.active))
+            let bars = aimux.json.obj()
+            aimux.json.set(mut bars, "left", bar_report(u.app.bars.left))
+            aimux.json.set(mut bars, "right", bar_report(u.app.bars.right))
+            aimux.json.set(mut out, "bars", move bars)
+            let focus = u.focus_mode()
+            aimux.json.set_text(mut out, "focusMode", if focus == "git-mode" { "git" } else { focus })
+            aimux.json.set_text(mut out, "mode", u.mode())
+            let tabs: Vec<std.json.Value> = []
+            for t in u.app.tabs {
+                let v = aimux.json.obj()
+                aimux.json.set_text(mut v, "id", t.id)
+                aimux.json.set_text(mut v, "status", t.status.name())
+                aimux.json.set_text(mut v, "title", t.title)
+                tabs.push(move v)
+            }
+            aimux.json.set(mut out, "tabs", aimux.json.list(move tabs))
+        }
+        "keymap:resolve" => {
+            let keys = aimux.json.get_text(asked, "keys") ?? ""
+            let mode = aimux.json.get_text(asked, "mode") ?? u.mode()
+            aimux.json.set_text(mut out, "keys", keys)
+            aimux.json.set_text(mut out, "mode", mode)
+            let chords = aimux.chords.parse(keys, .Some(u.config.keymaps.leader_chord()))
+            let found = false
+            let reason = if chords.len() == 0 { "unparseable key notation" } else { "" }
+            if u.config.keymaps.mode(mode) is .Some(m) {
+                for b in m.bindings {
+                    if chords.len() == 0 || u.config.keymaps.chords(b) != chords { continue }
+                    found = true
+                    aimux.json.set_text(mut out, "action", b.action)
+                }
+            } else if reason == "" {
+                reason = "no handler for this mode"
+            }
+            aimux.json.set(mut out, "bound", aimux.json.boolean(found))
+            if found { aimux.json.set_text(mut out, "origin", "config") }
+            if reason != "" { aimux.json.set_text(mut out, "reason", reason) }
+        }
+        "action:list" => {
+            let all: Vec<std.json.Value> = []
+            for (name, args) in aimux.keymaps.ACTIONS {
+                let v = aimux.json.obj()
+                aimux.json.set_text(mut v, "args", args)
+                aimux.json.set_text(mut v, "name", name)
+                all.push(move v)
+            }
+            aimux.json.set(mut out, "commands", aimux.json.list(move all))
+        }
+        "action:run" => {
+            let name = aimux.json.get_text(asked, "name") ?? ""
+            let problem = aimux.keymaps.action_problem(name)
+            aimux.json.set_text(mut out, "name", name)
+            aimux.json.set(mut out, "ran", aimux.json.boolean(problem is .None))
+            if problem is .Some(why) { aimux.json.set_text(mut out, "reason", why) } else { u.run(name) }
+        }
+        _ => return .Err("unknown request: $verb"),
+    }
+    .Ok(aimux.json.pretty(out))
+}
+
+priv fn bar_report(b: aimux.state.Bar) -> std.json.Value {
+    let widgets: Vec<std.json.Value> = []
+    for w in b.widgets {
+        let v = aimux.json.obj()
+        aimux.json.set(mut v, "grow", aimux.json.int(w.grow))
+        aimux.json.set_text(mut v, "id", w.id)
+        aimux.json.set_text(mut v, "label", widget_label(w.id))
+        aimux.json.set(mut v, "renderable", aimux.json.boolean(aimux.state.is_drawable(w.id)))
+        aimux.json.set(mut v, "visible", aimux.json.boolean(w.visible))
+        widgets.push(move v)
+    }
+    let out = aimux.json.obj()
+    aimux.json.set(mut out, "visible", aimux.json.boolean(b.visible))
+    aimux.json.set(mut out, "widgets", aimux.json.list(move widgets))
+    aimux.json.set(mut out, "width", aimux.json.int(b.width))
+    out
+}
+
+/// Takes the daemon's answer to attaching to `project`.
+pub fn Ui.take_attached(mut u: Ui, project: str, a: aimux.ipc.Attached) needs { Local } {
+    if u.app.current != .Some(project.clone()) { return }
+    let typing = u.app.focus is .Insert
+    let was = u.app.active.clone()
+    let modal = u.app.modal.is_open()
+    // A tab started while the answer was on its way is not in it.
+    let fresh: Vec<aimux.state.Tab> = []
+    for t in u.app.tabs { if t.status is .Starting && !(a.tabs.any { x => x.id == t.id }) { fresh.push(t.clone()) } }
+    u.app.attached(a.tabs, a.active)
+    for t in fresh { if u.app.tab_index(t.id) is .None { u.app.tabs.push(t.clone()) } }
+    if was is .Some(id) && u.app.tab_index(id) is .Some(_) { u.app.open_tab(id) }
+    if typing && u.app.active == was && !modal { u.app.focus = .Insert }
+    for t in a.tabs { let _ = u.app.hear_activity(t.id, t.activity ?? .Idle, t.workspace_id, true) }
+    for (id, s) in a.projects {
+        let done = aimux.state.flags(u.app.project_flags, id).done
+        aimux.state.put(mut u.app.project_flags, id, aimux.state.Flags { working: s.working, waiting: s.waiting, done })
+    }
+    u.attached = true
+    u.sizes = []
+    u.client_size = (0, 0)
+}
+
+pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
+    match a {
+        .Measured { asked, drift } => u.take_measures(asked, drift),
+        .Bases { project, branches, preferred } => {
+            if u.app.current != .Some(project.clone()) { return }
+            let own: Option<str> = u.project().and_then { move it => it.default_base_ref.clone() }
+            u.app.set_branches(branches, if own is .Some(_) { own } else { preferred.clone() })
+        }
+        .Steps { steps } => { u.steps = steps.clone(); u.steps_done = 0 }
+        .StepDone => u.steps_done += 1,
+        .Created { project, workspace } => {
+            u.creating = .None
+            if u.app.project_index(project) is .Some(p) {
+                let all = aimux.state.workspaces_of(u.app.projects[p])
+                all.push(workspace.clone())
+                u.app.projects[p].workspaces = .Some(move all)
+                if u.app.current == .Some(project.clone()) {
+                    let m = u.app.modal.clone()
+                    u.app.open_workspace(project, workspace.id)
+                    u.app.modal = move m
+                } else {
+                    u.app.projects[p].active_workspace_id = .Some(workspace.id.clone())
+                }
+            }
+            u.toast(.Success, "Created workspace ${workspace.branch ?? workspace.name}")
+            u.start_setups()
+            u.finish_launch()
+            u.save()
+        }
+        .NotCreated { reason, .. } => {
+            u.creating = .None
+            u.toast(.Error, reason)
+            u.finish_launch()
+        }
+        .Named { workspace, title, branch, .. } => u.change_workspace(workspace) { (mut w) -> () => {
+            w.name = title.clone()
+            if branch is .Some(b) { w.branch = .Some(b.clone()) }
+        } },
+        .Removed { project, workspace } => {
+            u.deleting.retain { id => id != workspace }
+            u.drop_workspace(project, workspace)
+        }
+        .NotRemoved { project, workspace, reason, close_tabs } => {
+            u.deleting.retain { id => id != workspace }
+            if aimux.git.is_forceable(reason) {
+                u.ask_delete(project, workspace, "Deleting anyway discards uncommitted work.", true, close_tabs)
+            } else {
+                u.toast(.Error, "Could not delete workspace: $reason")
+            }
+        }
+        .Moved { project, source, target, delete_source, outcome } => u.moved(project, source, target, delete_source, outcome),
+        .Changes { counts } => if u.app.modal.kind is .WorkspaceMove { u.app.modal.dirty = .Some(counts.clone()) },
+        .Repos { folders } => { u.repos = folders.clone(); u.search_folders() }
+        .Expanded { tab, text, caret } => u.put_snippet(tab, 0, text, caret),
+        .Pruned { count } => {
+            u.prefs.set_pruned_branches()
+            if count > 0 { u.toast(.Success, "Cleaned $count orphaned aimux branch(es)") }
+            u.save()
+        }
+        .Update { latest } => {
+            if u.prefs.skipped_update() == .Some(latest.clone()) || u.app.modal.is_open() { return }
+            u.app.open_modal(aimux.state.Modal { kind: .UpdateAvailable, version: u.version.clone(), latest: latest.clone() })
+        }
+        .Failed { message } => u.toast(.Error, message),
+        .Nothing => {}
+    }
+}
+
+/// Runs the setup of every workspace that appeared since the last look.
+pub fn Ui.start_setups(mut u: Ui) needs { Local } {
+    let fresh: Vec<(str, aimux.catalog.WorkspaceRecord)> = []
+    for p in u.app.projects {
+        let known = u.seen.contains(p.id)
+        if !known { u.seen.push(p.id.clone()) }
+        for w in aimux.state.workspaces_of(p) {
+            if u.seen.contains(w.id) { continue }
+            u.seen.push(w.id.clone())
+            if known && !(w.source is .Primary) { fresh.push((p.id.clone(), w.clone())) }
+        }
+    }
+    for (project, w) in fresh {
+        let there = aimux.catalog.has_setup(project)
+        aimux.state.put(mut u.setup_scripts, project, there)
+        if there && !(u.app.tabs.any { t => t.hidden && t.workspace == .Some(w.id.clone()) }) { u.run_setup(project, w) }
+    }
+}

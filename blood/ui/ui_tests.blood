@@ -1,0 +1,46 @@
+namespace aimux.ui
+
+priv fn cells(text: str) -> i64 {
+    let n: u64 = 0
+    for c in text.chars() { n += std.text.char_width(c) }
+    n.to_i64()
+}
+
+test "folders and names match by their letters in order" {
+    assert is_like("/home/me/projects/aimux", "proj aim") && is_like("aimux", "amx") && is_like("x", "")
+    assert !is_like("aimux", "mia") && !is_like("aimux", "aimuxx")
+    // A capital asks for a capital.
+    assert is_like("README", "readme") && is_like("README", "READ") && !is_like("readme", "Read")
+}
+
+test "only a later release is newer" {
+    assert is_newer("1.10.0", "1.9.9") && is_newer("2.0.0", "1.99.99") && is_newer("1.2.4-beta.1", "1.2.3")
+    assert !is_newer("1.2.3", "1.2.3") && !is_newer("1.2.2", "1.2.3") && !is_newer("1.2", "1.1.0") && !is_newer("", "1.0.0")
+}
+
+test "text wraps between words and never past the width" {
+    // The space at the edge stays, for the cursor to stand on, and is not seen.
+    assert wrap_text("one two three", 7) == ["one two ", "three"]
+    for width in [2i64, 3, 8] {
+        for line in wrap_text("a somewhat longer sentence 日本語", width) {
+            assert cells(line.trim()) <= width
+        }
+    }
+}
+
+test "a scroll bar starts at the top and ends at the bottom" {
+    assert scroll_bar(5, 5, 0).len() == 0
+    let first = scroll_bar(10, 40, 0)
+    let last = scroll_bar(10, 40, 30)
+    assert first.len() == 10 && first[0] == "█" && first[9] == " "
+    assert last[0] == " " && last[9] == "█"
+}
+
+test "an editor gets the line only when there is one" {
+    let vim: Vec<str> = ["+{line}", "{file}"]
+    let code: Vec<str> = ["-g", "{file}:{line}"]
+    let idea: Vec<str> = ["--line", "{line}", "{file}"]
+    assert editor_args(vim, "a b", .Some("3")) == ["+3", "a b"] && editor_args(vim, "a", .None) == ["a"]
+    assert editor_args(code, "a", .Some("3")) == ["-g", "a:3"] && editor_args(code, "a", .None) == ["-g", "a"]
+    assert editor_args(idea, "a", .Some("3")) == ["--line", "3", "a"] && editor_args(idea, "a", .None) == ["a"]
+}

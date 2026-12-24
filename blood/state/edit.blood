@@ -1,0 +1,97 @@
+/// A text field's content and cursor: what typing, deleting and moving do to them. Lines are the
+/// `\n` ones; a line that wraps on screen is still one line.
+namespace aimux.state
+
+@derive(Copy, Eq, Show)
+pub enum Motion { Left, Right, Home, End, WordLeft, WordRight, LineUp, LineDown }
+
+@derive(Eq, Show)
+pub struct Field {
+    pub text: str = "",
+    /// A byte offset, always on a character boundary.
+    pub at: u64 = 0,
+}
+
+pub fn field(text: str) -> Field { Field { text: text.clone(), at: text.len() } }
+
+priv fn before(text: str, at: u64) -> u64 { if at == 0 { 0 } else { text.floor_char_boundary(at - 1) } }
+priv fn after(text: str, at: u64) -> u64 {
+    if at >= text.len() { return text.len() }
+    at + std.text.scalar_len(text.byte(at))
+}
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// The line `at` is on: where it starts, and its newline or the end of the text.
+priv fn line_of(text: str, at: u64) -> (u64, u64) {
+    let start = at
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    let end = at
+    while end < text.len() && text.byte(end) != '\n' { end += 1 }
+    (start, end)
+}
+
+/// The offset `cols` characters into the line, or its end.
+priv fn into_line(text: str, start: u64, end: u64, cols: u64) -> u64 {
+    let at = start
+    for _ in 0..cols { if at < end { at = after(text, at) } }
+    at
+}
+
+pub fn Field.go(mut f: Field, m: Motion) {
+    let t = f.text.clone()
+    let at = f.at
+    let (start, end) = line_of(t, at)
+    match m {
+        .Left => f.at = before(t, at)
+        .Right => f.at = after(t, at)
+        .Home => f.at = start
+        .End => f.at = end
+        .WordLeft => {
+            while at > 0 && is_space(t.byte(at - 1)) { at -= 1 }
+            while at > 0 && !is_space(t.byte(at - 1)) { at -= 1 }
+            f.at = at
+        }
+        .WordRight => {
+            while at < t.len() && is_space(t.byte(at)) { at += 1 }
+            while at < t.len() && !is_space(t.byte(at)) { at += 1 }
+            f.at = at
+        }
+        .LineUp => {
+            if start == 0 { f.at = 0; return }
+            let (s, e) = line_of(t, start - 1)
+            f.at = into_line(t, s, e, column(t, start, at))
+        }
+        .LineDown => {
+            if end == t.len() { f.at = end; return }
+            let (s, e) = line_of(t, end + 1)
+            f.at = into_line(t, s, e, column(t, start, at))
+        }
+    }
+}
+
+priv fn column(text: str, start: u64, at: u64) -> u64 {
+    let n: u64 = 0
+    let i = start
+    while i < at { i = after(text, i); n += 1 }
+    n
+}
+
+pub fn Field.insert(mut f: Field, s: str) {
+    f.text = "${f.text[0..f.at]}$s${f.text[f.at..f.text.len()]}"
+    f.at += s.len()
+}
+
+pub fn Field.backspace(mut f: Field) -> bool {
+    if f.at == 0 { return false }
+    let from = before(f.text, f.at)
+    f.text = "${f.text[0..from]}${f.text[f.at..f.text.len()]}"
+    f.at = from
+    true
+}
+
+pub fn Field.delete(mut f: Field) -> bool {
+    if f.at >= f.text.len() { return false }
+    let to = after(f.text, f.at)
+    f.text = "${f.text[0..f.at]}${f.text[to..f.text.len()]}"
+    true
+}
