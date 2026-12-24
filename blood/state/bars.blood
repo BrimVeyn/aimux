@@ -17,8 +17,6 @@ pub struct Widget {
     pub id: str,
     pub grow: i64 = DEFAULT_GROW,
     pub visible: bool = true,
-    /// A plugin's panel: the plugin is there to fill it.
-    pub filled: bool = false,
 }
 
 @derive(Eq, Show)
@@ -35,7 +33,7 @@ pub struct Bars {
 }
 
 /// A widget that is not drawable keeps its place in the saved layout and is skipped.
-pub fn Widget.is_drawable(w: Widget) -> bool { w.id == "projects" || w.id == "git" || w.id == "setup" || w.filled }
+pub fn Widget.is_drawable(w: Widget) -> bool { w.id == "projects" || w.id == "git" || w.id == "setup" }
 
 pub fn default_bars() -> Bars {
     Bars {

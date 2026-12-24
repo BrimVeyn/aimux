@@ -288,8 +288,7 @@ priv fn settings(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
     for p in q.projects { live.projects.push(aimux.settings.Project { id: p[0].clone(), name: p[1].clone(), base_ref: p[2].clone() }) }
     for m in q.commands { live.commands.push((m[0].clone(), m[1].clone())) }
     let c = aimux.config.load()
-    live.plugins = aimux.plugins.discover(c.plugins).plugins
-    let all = aimux.settings.sections(c, live, false)
+    let all = aimux.settings.sections(c, live)
     let r = SettingsReport { sections: all.clone() }
     for text in q.queries {
         let ids: Vec<str> = []
@@ -301,14 +300,14 @@ priv fn settings(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
         r.up.push(aimux.settings.jump(all, i, -1))
     }
     for s in q.steps {
-        let now = aimux.settings.sections(c, live, false)
+        let now = aimux.settings.sections(c, live)
         let at = aimux.settings.index_of(now, s.id) ?? 0
         let .Some(row) = aimux.settings.row_at(now, at) else { continue }
         let act = match s.how { "press" => aimux.settings.press(row, s.delta), "type" => aimux.settings.typed(row, s.text), _ => aimux.settings.reset(row) }
         if act is .Write { value, .. } { aimux.settings.apply(mut c, row, value) ?? () }
         r.acts.push(act)
         let state: Vec<Vec<str>> = []
-        for section in aimux.settings.sections(c, live, false) {
+        for section in aimux.settings.sections(c, live) {
             for x in section.rows { if x.home == .Stored { state.push([x.id.clone(), x.value.clone(), "${x.touched}"]) } }
         }
         r.after.push(state)

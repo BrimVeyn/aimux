@@ -86,7 +86,7 @@ pub struct BarWidget {
     pub id: str,
     pub grow: f64,
     pub visible: bool = true,
-    /// A plugin put it here and the user has not moved it.
+    /// A plugin of 1.x put it here and the user has not moved it.
     pub placed_by_plugin: bool = false,
 }
 
@@ -324,4 +324,13 @@ priv fn prefs_issues(v: std.json.Value) -> Vec<str> {
         out.push("workspaceTemplates was removed — use a per-project setup script instead")
     }
     out
+}
+
+/// The file 1.x kept its plugins in. Nothing writes it any more.
+pub fn registry_path() -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/aimux-plugins.json" }
+
+/// Whether the quotas were on in 1.x, where they were a plugin.
+pub fn had_usage_plugin() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Ok(v) = aimux.json.read_file(registry_path()) else { return false }
+    aimux.json.get_bool(aimux.json.get(aimux.json.get(v, "overrides"), "aimux.ai-usage"), "enabled") ?? false
 }

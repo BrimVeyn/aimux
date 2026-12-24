@@ -63,20 +63,21 @@ What was code has no equivalent: `pathFn`, `hooks`, actions written as functions
 
 ## Plugins
 
-A plugin is now a directory of programs, in any language, that aimux runs. See
-[Plugins](plugins.md).
+2.0 has no plugins: it runs none, and `aimux plugin` only says so.
 
-- `commands`, `panes`, `config`, `build` and keys work as before.
-- New: `hooks` run a program when something happens, and `readouts` show what a program prints.
-- JavaScript that ran inside aimux (`entries`) does not run any more, and neither do `services`.
-  `aimux plugin list` says so for each plugin that relied on them.
+What aimux shipped as plugins is part of it, under its usual settings: `auto_commit`, `auto_rename`,
+`status_bar.ai_usage` and `integrations.claude_hooks`. The git log, which was an example plugin, is
+built in too: `<leader>o` opens it, and [Git mode](git-mode.md#git-log) says the rest.
 
-What aimux shipped as plugins is part of it now, under its usual settings: `auto_commit`,
-`auto_rename`, `status_bar.ai_usage` and `integrations.claude_hooks`. A `[[plugins]]` entry for
-`aimux.claude` and the others does nothing, and `aimux plugin list` says so.
+Nothing of yours is deleted. `aimux-plugins.json`, the `plugins*` directories beside it and
+`[[plugins]]` in `aimux.toml` are not read and not reported as mistakes; `aimux doctor` mentions them
+once. Keys bound to a plugin's action do nothing. If you do not go back to 1.x, delete them.
+
+To show or run something of your own, use a tab: `aimux tab create` starts one from a script, and
+`aimux events follow` tells a script what happens in aimux.
 
 ## Gone
 
 - the npm packages `@brimveyn/aimux`, `@brimveyn/aimux-config` and `@brimveyn/aimux-plugin`
-- `aimux plugin new`, `search`, `doctor`, `reload`, `services` and `restart-service`
+- plugins, and every `aimux plugin` command
 - the daemon replacing itself in place: `aimux update` restarts it, and your tabs stay

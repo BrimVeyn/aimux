@@ -58,8 +58,6 @@ pub enum Job {
     /// Copies to the system's clipboard.
     Copy { text: str },
     Run { argv: Vec<str>, cwd: str, about: str },
-    /// A plugin's command; `about` names it if it fails.
-    RunCommand { spec: aimux.proc.Spec, about: str },
 }
 
 pub enum Answer {
@@ -208,11 +206,6 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
         .CheckUpdate => if aimux.cli.newer_release() is .Some(latest) { .Update { latest } } else { .Nothing }
         .Copy { text } => {
             if copy_to_system(text) is .Some(message) { .Failed { message } } else { .Nothing }
-        }
-        .RunCommand { spec, about } => {
-            let said = aimux.proc.run_spec(spec)
-            if said.timed_out { return .Failed { message: "$about: timed out" } }
-            if said.ok() { .Nothing } else { .Failed { message: "$about: ${said.reason()}" } }
         }
         .Run { argv, cwd, about } => {
             let said = aimux.proc.run(argv, cwd)

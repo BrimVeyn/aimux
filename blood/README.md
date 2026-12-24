@@ -28,7 +28,6 @@ blood test && blood lint
 bun tools/diff-xterm.ts ./aimux 1000    # the emulator against xterm.js, with random streams
 bun tools/compare-managers.ts ./aimux   # one scenario against both terminal managers
 bun tools/compare-daemons.ts ./aimux    # one scenario against both daemons
-bun tools/check-plugins.ts ./aimux      # good and bad plugins on a daemon
 ```
 
 The parts the screens are drawn from are asked through a program of their own:
@@ -48,22 +47,11 @@ bun tools/compare-cli.ts ./aimux        # the same command lines through both, o
 bun tools/compare-cli.ts ./aimux blood workers    # one part of them, on this daemon
 ```
 
-## Plugins
-
-A plugin is a directory of programs in any language, with an `aimux-plugin.json`. `commands`, `panes`,
-`config`, `build` and `contributes.keymaps` are what they were; `hooks` run on the daemon's events and
-`readouts` print text for the status bar or a panel. [plugins/README.md](plugins/README.md) has the
-format, and `examples/plugins/turns` is one in shell.
-
-`entries` and `services` are read and not run: `aimux plugin list` says so for each plugin. `plugin new`,
-`search`, `doctor`, `reload`, `services` and `restart-service` are gone with the JavaScript kernel, and so
-are the answers' `daemon`, `halves`, `state` and `error` members.
-
 ## Where the daemon differs on purpose
 
-- It runs no JavaScript and does not replace itself while running: `pluginRpc` and `hotReexec` are gone from
+- It has no plugins and does not replace itself while running: `pluginRpc` and `hotReexec` are gone from
   its capabilities. `eventStream` and `uiControl` say that `events follow`, `ui state`, `keymap resolve`
-  and `action run` still work, on the same messages; `pluginPrograms`, that it runs hooks and readouts.
+  and `action run` still work, on the same messages.
 - A change that is refused is not announced to followers first.
 - A request it cannot read is answered under its own id when it has one.
 - When the terminal manager dies, its tabs are reported as failed and the next attach starts another.

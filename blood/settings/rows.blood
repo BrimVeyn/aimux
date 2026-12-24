@@ -4,13 +4,12 @@
 namespace aimux.settings
 
 @derive(std.Json, Copy, Eq, Show)
-pub enum Kind { Toggle, Select, Number, Text, Key, Action, Info }
+pub enum Kind { Toggle, Select, Number, Text, Action, Info }
 
-/// Who keeps a row's value. `Stored` is the `settings` block of `aimux.json` and `Plugin` the plugin
-/// registry: `apply` writes both. `App` belongs to the running interface, which does as it does for
-/// the key or the command of the same effect.
+/// Who keeps a row's value. `Stored` is the `settings` block of `aimux.json`, which `apply` writes. `App`
+/// belongs to the running interface, which does as it does for the key or the command of the same effect.
 @derive(std.Json, Copy, Eq, Show)
-pub enum Home { Stored, Plugin, App }
+pub enum Home { Stored, App }
 
 @derive(std.Json, Eq, Show)
 pub struct Row {
@@ -20,7 +19,7 @@ pub struct Row {
     pub description: str = "",
     pub kind: Kind,
     pub home: Home = .App,
-    /// What it holds, as text: `true`, `60000`, `arrow`. A secret is told as `<secret>`.
+    /// What it holds, as text: `true`, `60000`, `arrow`.
     pub value: str = "",
     pub placeholder: str = "",
     pub options: Vec<str> = [],
@@ -29,14 +28,10 @@ pub struct Row {
     pub step: i64 = 1,
     /// A change takes effect at the next start only.
     pub restart: bool = false,
-    pub secret: bool = false,
     /// It has a value of its own that `reset` removes.
     pub touched: bool = false,
     /// `aimux.toml` gives it a value, which comes back at the next start.
     pub from_config: bool = false,
-    /// For a plugin's row: the plugin, and its setting or key. Without either it is its switch.
-    pub plugin: str = "",
-    pub setting: str = "",
 }
 
 @derive(std.Json, Eq, Show)
@@ -72,9 +67,6 @@ pub struct Live {
     /// The commands that replace the assistants' own, by assistant.
     pub commands: Vec<(str, str)> = [],
     pub projects: Vec<Project> = [],
-    pub plugins: Vec<aimux.plugins.Plugin> = [],
-    /// The plugins whose rows are unfolded, by id. A search looks into all of them.
-    pub open_plugins: Vec<str> = [],
 }
 
 /// Label, description and the rest of the stored rows; ranges, choices and defaults are the config's.
@@ -176,51 +168,14 @@ pub fn sounds() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
-priv fn plugin_rows(p: aimux.plugins.Plugin, open: bool) -> Vec<Row> {
-    let name = p.manifest.name.clone() ?? p.id.clone()
-    let why = if p.manifest.unsupported.len() > 0 { " — ${p.manifest.unsupported[0]}" } else { "" }
-    let out: Vec<Row> = [Row {
-        id: "plugins.${p.id}", label: name, kind: .Action, value: if open { "▾" } else { "▸" },
-        description: "${if p.enabled { "enabled" } else { "disabled" }} · ${p.source} · ${p.manifest.version}$why",
-    }]
-    if !open { return out }
-    out.push(Row {
-        id: "plugins.${p.id}.enabled", label: "  Enabled", kind: .Toggle, home: .Plugin, value: flag(p.enabled),
-        from_config: p.is_pinned, touched: p.enabled_from == "registry", plugin: p.id.clone(),
-    })
-    for s in p.settings {
-        let kind: Kind = match s.field.kind { "boolean" => .Toggle, "number" => .Number, _ => .Text }
-        let value = if s.value is .Some(v) { shown(v) } else { match kind { .Toggle => "false", .Number => "0", _ => "" } }
-        out.push(Row {
-            id: "plugin.${p.id}.${s.field.key}", label: "  ${s.field.label}", description: s.field.description.clone() ?? "", kind, home: .Plugin,
-            value: if s.field.secret && value.len() > 0 { SECRET } else { value }, secret: s.field.secret,
-            placeholder: if s.field.secret { SECRET } else { "" }, min: -9007199254740991, max: 9007199254740991,
-            touched: s.origin == "registry", from_config: s.origin == "config", plugin: p.id.clone(),
-            setting: s.field.key.clone(),
-        })
-    }
-    for k in p.keys {
-        out.push(Row {
-            id: "plugin.${p.id}.keymap.${k.spec.id}", label: "  ${k.spec.description.clone() ?? k.spec.action.clone()}", description: k.spec.mode.clone(),
-            kind: .Key, home: .Plugin, value: k.key.clone() ?? "", touched: k.origin == "registry", from_config: k.origin == "config", plugin: p.id.clone(),
-            setting: k.spec.id.clone(),
-        })
-    }
-    out.push(info("plugins.${p.id}.detail", "  ${p.id}", p.root, "aimux plugin show ${p.id}"))
-    out
-}
-
-const SECRET: str = "<secret>"
-
 priv fn all_stored(c: aimux.config.Config, ids: Vec<str>) -> Vec<Row> {
     let out: Vec<Row> = []
     for id in ids { out.push(stored(c, id)) }
     out
 }
 
-/// Every section of the screen, in its order. With `unfolded`, the rows of every plugin are there, as a
-/// search wants them.
-pub fn sections(c: aimux.config.Config, live: Live, unfolded: bool) -> Vec<Section> needs { std.sys.Env, std.sys.Fs } {
+/// Every section of the screen, in its order.
+pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.sys.Env, std.sys.Fs } {
     let dir = aimux.paths.config_dir()
     let sound = stored(c, "notifications.sound")
     sound.kind = .Select
@@ -267,8 +222,6 @@ pub fn sections(c: aimux.config.Config, live: Live, unfolded: bool) -> Vec<Secti
         for m in live.commands { if m.0 == a.id { own = m.1.clone() } }
         commands.push(Row { id: "customCommands.${a.id}", label: a.label.clone(), description: "Default: ${a.command}", kind: .Text, placeholder: a.command.clone(), value: own })
     }
-    let plugins: Vec<Row> = []
-    for p in live.plugins { plugins.append_move(plugin_rows(p, unfolded || live.open_plugins.contains(p.id))) }
     let experimental = all_stored(c, ["theme.beta.experimentalSyntaxHighlight", "theme.beta.experimentalActivitySprites"])
     experimental.push(info("experimental.spriteFolder", "Sprite folder", "Drop a `<state>.gif` here — states: idle, working, waiting, done.", "$dir/sprites"))
     let declared: u64 = 0
@@ -302,7 +255,6 @@ pub fn sections(c: aimux.config.Config, live: Live, unfolded: bool) -> Vec<Secti
         Section { id: "statusBar", label: "Status bar", glyph: "▬", rows: all_stored(c, ["statusBar.separator", "statusBar.hints", "statusBar.aiUsage.enabled", "statusBar.aiUsage.pollSeconds"]) },
         Section { id: "integrations", label: "Integrations", glyph: "⇄", rows: all_stored(c, ["integrations.claudeHooks"]) },
         Section { id: "experimental", label: "Experimental", glyph: "✧", description: "Unfinished. These can change behaviour, or go away, in any release.", rows: experimental },
-        Section { id: "plugins", label: "Plugins", glyph: "⧉", description: "Switch one off to find out whether it is the problem.", rows: plugins },
         Section { id: "about", label: "About", glyph: "§", rows: [
             info("about.version", "Version", "", live.version),
             info("about.profile", "Profile", "Set with --profile, or AIMUX_PROFILE in the environment.", aimux.paths.profile()),

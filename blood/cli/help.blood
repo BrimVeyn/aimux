@@ -42,9 +42,6 @@ Agent recipe:
   # --project pins the target repo so a UI project switch cannot redirect it
   aimux worker run --project myrepo --name fixup --assistant claude "explain this repo"
 
-Plugins:
-  aimux plugin link ./my-plugin      Register a local plugin
-
 Maintenance:
   aimux doctor | update | restart-daemon | restart-terminal-manager | version
 

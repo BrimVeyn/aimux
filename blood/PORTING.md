@@ -16,12 +16,9 @@ contract between the people and agents doing it. It goes away with the last Type
   snake_case. Keymaps: `[keymaps] leader`, `timeout`, then `[keymaps.<mode>]` tables of
   `"<keys>" = "action-name"` or `{ action = "...", desc = "..." }`; `false` unmaps. An
   `aimux.config.ts` that is still there is reported once by `aimux doctor`, not read.
-- **Plugins**: executables in any language, as today's `commands[]` in the manifest
-  (`src/plugins/exec-adapter.ts`), plus manifest-declared keymaps, event hooks, command panes and
-  status-bar/panel text produced by running a command. In-process JS plugins, React panels,
-  `packages/aimux-plugin` and the kernel (fibers, services, module loader) are dropped. The built-in
-  plugins (claude hooks, auto-rename, …) become ordinary modules.
-- **Dropped**: hot re-exec, `scripts/`, npm packaging. Everything else a user can see is ported.
+- **Plugins**: none. The built-in ones (claude hooks, auto-rename, …) and the git log are ordinary
+  modules. What 1.x left in `aimux-plugins.json` and `[[plugins]]` is no mistake and is left alone.
+- **Dropped**: plugins, hot re-exec, `scripts/`, npm packaging. Everything else a user can see is ported.
 - **Look**: `STYLE.md` governs. Same layout, colours, wording and keys as the TypeScript UI.
 - Highlighting uses Blood's `syntax`, themes are data converted from the shipped ones.
 
@@ -31,13 +28,13 @@ One owner per directory; nobody edits another's. Need something there? Merge the
 write a small local version and say so in your final report. `main.blood` and `package.blood` are
 shared: add only your lines. Commit small and often on your branch.
 
-| Branch           | Directories                                                                                                                 |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `blood/daemon`   | `ipc/` (messages, codec, blocking client), `daemon/`, `hooks/`, `status/`                                                   |
-| `blood/cli`      | `core/`, `config/`, `catalog/`, `git/`, `cli/`                                                                              |
-| `blood/ui`       | `state/`, `input/`, `ui/`, `theme/`                                                                                         |
-| `blood/services` | `usage/`, `diff/`, `settings/`, `plugins/`; and, now that their first owner is done, `ipc/`, `daemon/`, `hooks/`, `status/` |
-| (done)           | `tm/`                                                                                                                       |
+| Branch           | Directories                                                                                                     |
+| ---------------- | --------------------------------------------------------------------------------------------------------------- |
+| `blood/daemon`   | `ipc/` (messages, codec, blocking client), `daemon/`, `hooks/`, `status/`                                       |
+| `blood/cli`      | `core/`, `config/`, `catalog/`, `git/`, `cli/`                                                                  |
+| `blood/ui`       | `state/`, `input/`, `ui/`, `theme/`                                                                             |
+| `blood/services` | `usage/`, `diff/`, `settings/`; and, now that their first owner is done, `ipc/`, `daemon/`, `hooks/`, `status/` |
+| (done)           | `tm/`                                                                                                           |
 
 Namespaces follow directories: `aimux.ipc`, `aimux.catalog`, …
 

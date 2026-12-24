@@ -190,13 +190,9 @@ Everything else takes effect as you change it.
 Settings whose value is a list or a table have no row, and stay in
 [`aimux.toml`](../reference/config-reference.md):
 
-- `keymaps` — a plugin's keys can be changed in its drawer
+- `keymaps`
 - `external_editor.args` and `external_editor.terminal` — lists of words
 - `status_bar.ai_usage.tools` — a list
-
-Whether the AI usage indicator runs has no row either: it is
-`status_bar.ai_usage.enabled` in `aimux.toml`. **AI usage refresh**, under Status
-bar, says how often it asks.
 
 Snippets and themes each have a picker that does the job better than a list of rows
 would — filtering as you type, previewing as you move. The screen opens those

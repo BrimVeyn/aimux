@@ -3,7 +3,7 @@
 A terminal multiplexer for AI CLIs. Run Claude, Codex, OpenCode and normal
 shell tabs side by side in one TUI, across several projects at once, with
 git worktrees per branch, an in-app diff and pull-request review, split panes,
-snippets, themes, plugins, and fully configurable keymaps.
+snippets, themes, and fully configurable keymaps.
 
 ![MIT License](https://img.shields.io/badge/license-MIT-blue)
 
@@ -27,8 +27,8 @@ snippets, themes, plugins, and fully configurable keymaps.
 - [git worktrees](docs/guide/workspaces.md) for running agents on parallel
   branches — create per-branch workspaces, review each against its base, and
   squash-move a workspace's work into another
-- [plugins](docs/guide/plugins.md) in any language: commands, panes, hooks, and
-  readouts in the status bar
+- the [git log](docs/guide/git-mode.md#git-log) of the repository you work in, full
+  screen, one key from the diff of any commit
 - built-in help generated from the resolved keymap
 - theme picker with 34 built-in [themes](docs/guide/themes.md), each dark and light
 
@@ -154,7 +154,6 @@ aimux worker doctor
 aimux worker run --name investigate --assistant claude "inspect this repository"
 aimux project list
 aimux tab create --assistant claude --new-workspace
-aimux plugin list
 aimux profile list
 aimux completion install --shell zsh
 aimux version
@@ -198,7 +197,6 @@ See [`docs/developer/architecture.md`](docs/developer/architecture.md).
 - [`docs/guide/themes.md`](docs/guide/themes.md)
 - [`docs/guide/settings.md`](docs/guide/settings.md)
 - [`docs/guide/snippets.md`](docs/guide/snippets.md)
-- [`docs/guide/plugins.md`](docs/guide/plugins.md)
 - [`docs/guide/claude-integration.md`](docs/guide/claude-integration.md)
 - [`docs/guide/ai-usage-indicator.md`](docs/guide/ai-usage-indicator.md)
 - [`docs/guide/usage-history.md`](docs/guide/usage-history.md)
@@ -206,7 +204,6 @@ See [`docs/developer/architecture.md`](docs/developer/architecture.md).
 - [`docs/reference/config-reference.md`](docs/reference/config-reference.md)
 - [`docs/reference/runtime-paths.md`](docs/reference/runtime-paths.md)
 - [`docs/developer/architecture.md`](docs/developer/architecture.md)
-- [`docs/developer/plugins.md`](docs/developer/plugins.md)
 
 ## Development
 

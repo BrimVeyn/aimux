@@ -64,22 +64,19 @@ priv fn load(version: str) -> Ui needs { Local } {
     let own = aimux.catalog.load_snippets()
     app.snippets = aimux.catalog.merge_snippets(config.snippets, own.snippets)
 
-    // The quotas used to be a plugin that came with aimux, switched on among the plugins.
-    let switched = aimux.json.get_bool(aimux.plugins.load_registry().override("aimux.ai-usage"), "enabled")
+    // 1.x had the quotas as a plugin, switched on among the plugins.
     let usage = "statusBar.aiUsage.enabled"
-    if switched == .Some(true) && !config.is_declared(usage) && !config.is_stored(usage) {
+    if aimux.catalog.had_usage_plugin() && !config.is_declared(usage) && !config.is_stored(usage) {
         config.change(mut prefs, usage, .Some(aimux.json.boolean(true)))
     }
-    let own_keymaps = config.keymaps.clone()
     let u = Ui {
-        own_keymaps: move own_keymaps, zone: aimux.usage.Zone.load(),
+        zone: aimux.usage.Zone.load(),
         counters: aimux.usage.Counters.start(aimux.ids.now_ms(), aimux.usage.Zone.load()),
         app: move app, themes: move themes, host: aimux.theme.HostColors.new(), config: move config, prefs: move prefs,
         version: version.clone(), home: aimux.env.home(), worktrees: aimux.worktrees.root(), canvas: canvas(80, 24), now: aimux.ids.now_ms(),
     }
     u.media.find_out()
     u.recolors = u.config.flag("theme.beta.experimentalSyntaxHighlight")
-    u.read_plugins()
     let pane = u.prefs.git_pane()
     u.git.mode.list = if aimux.json.get_text(pane, "fileListMode") == .Some("flat") { .Flat } else { .Tree }
     u.git.mode.join = aimux.json.get_bool(pane, "treeCompaction") ?? true
@@ -463,7 +460,7 @@ priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
 
 /// Sees which branch each workspace is on, and which projects have a setup script.
 priv fn Ui.look_around(mut u: Ui) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let changed = u.watch_plugins()
+    let changed = false
     for p in 0..u.app.projects.len() {
         let id = u.app.projects[p].id.clone()
         let there = aimux.catalog.has_setup(id)

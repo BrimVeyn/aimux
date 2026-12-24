@@ -67,10 +67,6 @@ leader = "<C-a>"
 name = "Branch"
 trigger = "br"
 text = "I'm on the {{branch}} branch."
-
-[[plugins]]
-id = "acme.pulse"
-config = { file = "turns.log" }
 ```
 
 ## `theme`
@@ -202,22 +198,6 @@ A binding is an action, `false`, or a table:
 | `group`  | string  | The name of the group the help lists it under.                          |
 | `repeat` | boolean | The key works again without the leader for as long as the timeout runs. |
 
-## `plugins`
-
-One `[[plugins]]` for each plugin you want to load, switch or set from this file. What it says wins
-over the settings screen and the CLI. A plain string is a path: `plugins = ["~/code/pulse"]` does not
-expand `~`, so write the path in full or relative to the config directory.
-
-| Key               | Type    |                                                                                         |
-| ----------------- | ------- | --------------------------------------------------------------------------------------- |
-| `plugins.path`    | string  | The plugin's directory. Relative paths start at the profile's directory.                |
-| `plugins.id`      | string  | A plugin already linked or installed, by id. One of `path` and `id` is needed.          |
-| `plugins.enabled` | boolean | Whether it runs.                                                                        |
-| `plugins.config`  | table   | Values for the settings its manifest declares.                                          |
-| `plugins.keymaps` | table   | Keys by binding id: `keymaps = { open = "<leader>o", close = false }`. `false` unbinds. |
-
-See [Plugins](../guide/plugins.md).
-
 ## Accepted, and without effect yet
 
 These are read and checked, and nothing uses them:
@@ -240,7 +220,6 @@ left out.
 | `cancel-edit-custom-command`             |                                  | Cancel                             |
 | `cancel-git-file-filter`                 |                                  | Cancel                             |
 | `cancel-new-tab-modal`                   |                                  | Cancel                             |
-| `cancel-plugin-input`                    |                                  | Cancel                             |
 | `close-modal`                            |                                  | Close, Cancel, Hide                |
 | `close-overlay-modal`                    |                                  | Close                              |
 | `close-pane`                             |                                  | Close pane                         |
@@ -355,7 +334,6 @@ left out.
 | `snippet-picker`                         |                                  | Snippet picker                     |
 | `split-horizontal`                       |                                  | Split horizontal                   |
 | `split-vertical`                         |                                  | Split vertical                     |
-| `submit-plugin-input`                    |                                  | Apply                              |
 | `swap-pane`                              | `left\|right\|up\|down`          |                                    |
 | `switch-create-workspace-field`          |                                  | Next field                         |
 | `switch-field`                           |                                  | Next field                         |
@@ -381,5 +359,3 @@ left out.
 | `toggle-tree-compaction`                 |                                  | Toggle tree compaction             |
 | `toggle-widget`                          | `text`                           |                                    |
 | `toggle-workspace-move-delete`           |                                  | Toggle delete source               |
-
-A name with a dot in it is a plugin's: `"acme.pulse/last"`.

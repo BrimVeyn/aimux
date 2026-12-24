@@ -3,8 +3,10 @@ namespace aimux.cli
 
 const RENAMED_GROUP: str = "`aimux worktree` was renamed to `aimux workspace`, and the old `aimux workspace` is now `aimux project`. See docs/reference/cli.md"
 
-/// Whether a first argument names a group of commands.
-pub fn is_group(word: str) -> bool { word == "worktree" || groups().contains(word) }
+const NO_PLUGINS: str = "aimux 2.0 has no plugins"
+
+/// Whether a first argument names a group of commands, or one there was.
+pub fn is_group(word: str) -> bool { word == "worktree" || word == "plugin" || groups().contains(word) }
 
 const ALONE: [str; 9] = [
     "completion", "__complete", "doctor", "--doctor", "update", "restart-daemon", "restart-terminal-manager", "--help",
@@ -44,6 +46,10 @@ pub fn run_cli(argv: Vec<str>) -> u8 needs { System } {
     }
     if group == "worktree" {
         complain(RENAMED_GROUP)
+        return USAGE
+    }
+    if group == "plugin" {
+        complain("$NO_PLUGINS; the git log is built in, on <leader>o")
         return USAGE
     }
     if verb.len() == 0 || verb == "--help" || verb == "-h" {
@@ -116,7 +122,6 @@ priv fn outcome(group: str, verb: str, a: Args) -> u8 needs { System } {
             "project" => project_command(verb, a)?
             "workspace" => workspace_command(verb, a)?
             "worker" => worker_command(verb, a)?
-            "plugin" => plugin_command(verb, a)?
             "skill" => skill_command(verb, a)?
             "profile" => profile_list(a)
             "events" => events_follow(a)?

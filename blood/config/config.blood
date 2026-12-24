@@ -9,19 +9,6 @@ pub struct Backend {
     pub args: Vec<str> = [],
 }
 
-/// A plugin named in the config rather than linked. `config` and `keymaps` win over the manifest and
-/// the registry.
-@derive(Eq)
-pub struct PluginEntry {
-    /// The directory of its manifest; relative to the config's own.
-    pub path: Option<str> = .None,
-    pub id: Option<str> = .None,
-    pub enabled: Option<bool> = .None,
-    pub config: std.json.Value = .Null,
-    /// Keys by binding id; `None` unbinds.
-    pub keymaps: Vec<(str, Option<str>)> = [],
-}
-
 pub struct Config {
     pub keymaps: aimux.keymaps.Keymaps,
     /// The theme and mode every start goes back to. The theme picked in the app wins over the first.
@@ -44,7 +31,8 @@ pub struct Config {
     pub usage_claude_plan: Option<str> = .None,
     pub usage_codex_weekly_limit: Option<f64> = .None,
     pub usage_tools: Option<Vec<str>> = .None,
-    pub plugins: Vec<PluginEntry> = [],
+    /// It names plugins, which aimux had until 2.0.
+    pub names_plugins: bool = false,
     /// The settings the file gives, by row id. The settings screen marks them: they come back at
     /// every start.
     pub declared: Vec<(str, std.json.Value)> = [],
@@ -221,7 +209,8 @@ priv fn read_all(mut r: Reader, mut c: Config) {
         }
     }
     for i in 0..r.count("snippets") { read_snippet(mut r, mut c, "snippets.#$i") }
-    for i in 0..r.count("plugins") { read_plugin(mut r, mut c, "plugins.#$i") }
+    if lookup(r.root, "plugins") is .Some(_) { c.names_plugins = true }
+    r.known.push("plugins")
 
     let keys = lookup(r.root, "keymaps")
     r.known.push("keymaps")
@@ -256,28 +245,6 @@ priv fn read_snippet(mut r: Reader, mut c: Config, at: str) {
     c.snippets.push(aimux.catalog.SnippetRecord {
         id: "${aimux.catalog.CONFIG_PREFIX}$n", name: n, content: t, trigger, vars: move vars,
     })
-}
-
-priv fn read_plugin(mut r: Reader, mut c: Config, at: str) {
-    let whole = lookup(r.root, at)
-    if whole is .Some(v) && v is .Str { v: path } {
-        r.known.push(at.clone())
-        if path.trim().len() > 0 { c.plugins.push(PluginEntry { path: .Some(path.clone()) }) }
-        return
-    }
-    let p = PluginEntry { path: r.text("$at.path"), id: r.text("$at.id"), enabled: r.flag("$at.enabled") }
-    if r.at("$at.config") is .Some(v) { p.config = to_json(v) }
-    for id in r.names("$at.keymaps") {
-        let path = "$at.keymaps.$id"
-        if lookup(r.root, path) is .Some(v) && v is .Bool { v: b } && !b {
-            r.known.push(path)
-            p.keymaps.push((id.clone(), .None))
-        } else if r.text(path) is .Some(keys) {
-            p.keymaps.push((id.clone(), .Some(keys)))
-        }
-    }
-    if p.path is .None && p.id is .None { return r.complain(at, "needs a `path` or an `id`") }
-    c.plugins.push(move p)
 }
 
 /// A TOML value as JSON, dates as they are written.

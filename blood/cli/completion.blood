@@ -142,16 +142,6 @@ priv fn live_words(source: str, given: Vec<str>) -> Vec<(str, str)> needs { Syst
             for q in all { if q.name == p.name { twins += 1 } }
             out.push(if twins > 1 { (p.id.clone(), p.name.clone()) } else { (p.name.clone(), p.id.clone()) })
         }
-    } else if source == "@plugin" {
-        let r = aimux.plugins.load_registry()
-        for e in r.entries { out.push((e.id.clone(), e.source.clone())) }
-        for o in aimux.json.into_members(aimux.json.get(r.raw, "overrides")) { if r.entry(o.0) is .None { out.push((o.0.clone(), "")) } }
-    } else if source == "@plugin-config-key" || source == "@plugin-keymap-id" {
-        let .Some(e) = aimux.plugins.load_registry().entry(given.get_cloned(given.len() - std.num.min(given.len(), 1)) ?? "") else { return out }
-        let m = aimux.plugins.read_manifest(e.path) ?? aimux.plugins.Manifest {}
-        if source == "@plugin-config-key" {
-            for f in m.fields { out.push((f.key.clone(), if f.label == f.key { f.kind.clone() } else { f.label.clone() })) }
-        } else { for k in m.keys { out.push((k.id.clone(), k.description.clone() ?? k.action.clone())) } }
     }
     out
 }

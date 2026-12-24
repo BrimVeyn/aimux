@@ -2,7 +2,7 @@
 namespace aimux.keymaps
 
 /// Mode, keys, action, description, and whether it repeats while the leader is not pressed again.
-pub const DEFAULTS: [(str, str, str, str, bool); 280] = [
+pub const DEFAULTS: [(str, str, str, str, bool); 278] = [
     ("navigation", "<C-c>", "quit", "Quit", false),
     ("navigation", "<C-n>", "new-tab", "New tab", false),
     ("navigation", "<C-p>", "create-workspace-modal", "Create workspace", false),
@@ -111,8 +111,6 @@ pub const DEFAULTS: [(str, str, str, str, bool); 280] = [
     ("git-mode", "Y", "send-git-hunk-to-agent", "Add change to the agent's prompt", false),
     ("git-mode", "x", "toggle-git-reviewed", "Mark file reviewed", false),
     ("git-mode", "H", "toggle-git-hide-reviewed", "Hide reviewed files", false),
-    ("modal.plugin-input", "<Esc>", "cancel-plugin-input", "Cancel", false),
-    ("modal.plugin-input", "<CR>", "submit-plugin-input", "Apply", false),
     ("modal.git-file-filter", "<Esc>", "cancel-git-file-filter", "Cancel", false),
     ("modal.git-file-filter", "<CR>", "commit-git-file-filter", "Apply filter", false),
     ("modal.git-file-filter", "<C-n>", "select-git-file-only 1", "Next file", false),
@@ -286,8 +284,7 @@ pub const DEFAULTS: [(str, str, str, str, bool); 280] = [
 ]
 
 /// Modes where a key nobody bound is typed into the field being edited.
-pub const PASSTHROUGH: [str; 20] = [
-    "modal.plugin-input",
+pub const PASSTHROUGH: [str; 19] = [
     "modal.git-file-filter",
     "modal.help.filtering",
     "modal.theme-picker.filtering",
@@ -311,7 +308,7 @@ pub const PASSTHROUGH: [str; 20] = [
 
 /// Every action a key can be bound to, and the arguments it takes: `integer`, `number`, `text`, `mode`,
 /// or the words to choose from. A `?` makes one optional.
-pub const ACTIONS: [(str, str); 148] = [
+pub const ACTIONS: [(str, str); 146] = [
     ("activate-settings-row", ""),
     ("adjust-settings-row", "integer"),
     ("back-to-project-picker", ""),
@@ -319,7 +316,6 @@ pub const ACTIONS: [(str, str); 148] = [
     ("cancel-edit-custom-command", ""),
     ("cancel-git-file-filter", ""),
     ("cancel-new-tab-modal", ""),
-    ("cancel-plugin-input", ""),
     ("close-modal", ""),
     ("close-overlay-modal", ""),
     ("close-pane", ""),
@@ -434,7 +430,6 @@ pub const ACTIONS: [(str, str); 148] = [
     ("snippet-picker", ""),
     ("split-horizontal", ""),
     ("split-vertical", ""),
-    ("submit-plugin-input", ""),
     ("swap-pane", "left|right|up|down"),
     ("switch-create-workspace-field", ""),
     ("switch-field", ""),

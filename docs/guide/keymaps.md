@@ -58,7 +58,7 @@ Windows that open over the interface have modes of their own:
 - `modal.settings-search.filtering`, `modal.setting-text`
 - `modal.git-file-filter`, `modal.git-commit`, `modal.git-commit.confirm`,
   `modal.git-commit.generating`
-- `modal.update-available`, `modal.plugin-input`
+- `modal.update-available`
 
 `stats` and `restart-prompt` are modes too.
 
@@ -251,18 +251,3 @@ filter sub-modes) accepts **all** of the following as equivalent prev / next
 shortcuts: `j` / `k` (where the mode isn't already bound), arrow `Up` /
 `Down`, and `Ctrl+N` / `Ctrl+P`. Use whichever fits your flow — including
 inside filter fields that otherwise pass keystrokes through to the buffer.
-
-## Plugin shortcuts
-
-A plugin may propose keys, each with an `id` and a description. Change them in the plugin's drawer on
-the settings screen, with `aimux plugin bind`, or in `aimux.toml`:
-
-```toml
-[[plugins]]
-id = "acme.pulse"
-keymaps = { last = "<leader>p", open = false }
-```
-
-The manifest's key comes first, then the settings screen and the CLI, then `aimux.toml`. You can also
-bind a plugin's action like any other: `"<leader>p" = "acme.pulse/last"`. A key you have bound yourself
-is never given to a plugin.
