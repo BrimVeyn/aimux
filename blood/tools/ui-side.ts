@@ -157,7 +157,8 @@ while read line; do
     work) printf '\\033[2J\\033[H✱ Thinking… (esc to interrupt)\\r\\n' ;;
     ask) printf '\\033[2J\\033[HDo you want to edit foo.ts?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n' ;;
     done) printf '\\033[2J\\033[H● Done.\\r\\n❯ \\r\\n' ;;
-    *) echo "you said $line" ;;
+    code) cat ${this.root}/code ;;
+    *) eval "echo "you said $line"" ;;
   esac
 done
 `,
@@ -345,6 +346,34 @@ done
     })
   }
 
+  /** A release of the next version on this disk, packed the way a real one is. */
+  release(): void {
+    const machine = `${process.platform}-${process.arch}`
+    const tools = join(import.meta.dir, '../release')
+    const out = join(this.root, 'release')
+    for (const args of [
+      [join(tools, 'package.sh'), process.env.AIMUX_NEXT ?? '', machine, out],
+      [join(tools, 'checksums.sh'), out],
+    ]) {
+      const run = Bun.spawnSync(args)
+      if (run.exitCode !== 0) throw new Error(`${args.join(' ')}: ${run.stderr.toString()}`)
+    }
+    const name = `aimux-${machine}.tar.gz`
+    const sum = readFileSync(join(out, 'SHA256SUMS'), 'utf8').split(' ')[0] ?? ''
+    const url = `file://${join(out, name)}`
+    writeFileSync(
+      join(out, 'latest.json'),
+      JSON.stringify({
+        assets: [{ browser_download_url: url, digest: `sha256:${sum}`, name }],
+        tag_name: 'v99.1.0',
+      })
+    )
+    this.extra = {
+      AIMUX_DISABLE_UPDATE_CHECK: '0',
+      AIMUX_RELEASE_API: `file://${join(out, 'latest.json')}`,
+    }
+  }
+
   /** Two linked plugins: the example with readouts, and one with a pane, a command and keys. */
   plugins(): void {
     cpSync(join(import.meta.dir, '../examples/plugins/turns'), join(this.root, 'turns'), {
@@ -415,6 +444,50 @@ esac
       plugins: [entry('aimux-examples.turns', 'turns'), entry('test.kit', 'kit')],
       version: 1,
     })
+  }
+
+  /** What Claude prints of an edit when it leaves the colours to others. */
+  code(): void {
+    const added = '\x1b[48;2;20;60;30m'
+    const gone = '\x1b[48;2;70;20;30m'
+    const lines = [
+      '\x1b[2J\x1b[H⏺ Update(src/some/file.ts)',
+      '  ⎿  Updated with 2 additions',
+      '       1  import { a } from "b"',
+      `       2 ${gone}- const old = 1 // number\x1b[0m`,
+      `       2 ${added}+ export function added(x: number): string {\x1b[0m`,
+      `       3 ${added}+   return \`text \${x}\`\x1b[0m`,
+      '       4  }',
+      '',
+      '⏺ Read(tool.py)',
+      '    10  def f(self):',
+      '    11      return "é" # done',
+      'plain words, 12 of them',
+      '',
+    ]
+    writeFileSync(join(this.root, 'code'), lines.join('\r\n'))
+  }
+
+  /** A sprite of the user's own, in place of the shipped one. */
+  sprite(): void {
+    for (const tool of ['magick', 'convert']) {
+      const path = Bun.which(tool)
+      if (path === null) continue
+      writeFileSync(join(this.root, 'bin', tool), `#!/bin/sh\nexec ${path} "$@"\n`, { mode: 0o755 })
+    }
+    const dir = join(this.config, 'sprites')
+    mkdirSync(dir, { recursive: true })
+    const shipped = join(import.meta.dir, '../assets/sprites/working@150')
+    const made = Bun.spawnSync([
+      'magick',
+      '-delay',
+      '40',
+      join(shipped, '0.png'),
+      join(shipped, '1.png'),
+      join(dir, 'waiting.gif'),
+    ])
+    if (made.exitCode !== 0) say(`no GIF was made: ${made.stderr.toString()}`)
+    writeFileSync(join(dir, 'notes.txt'), 'not a sprite')
   }
 
   read(file: string): string {
@@ -539,6 +612,12 @@ esac
   }
 
   /** Runs git in the first project's repository. */
+  /** What git says of the project, for a check of what the UI left there. */
+  gitSays(...args: string[]): string {
+    const run = Bun.spawnSync(['git', ...args], { cwd: join(this.root, 'w'), env: this.env() })
+    return run.stdout.toString().trim()
+  }
+
   git(...a: string[]): void {
     const date = '2026-01-02T00:00:00Z'
     const env = { ...this.env(), GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
@@ -615,10 +694,7 @@ esac
     this.put('page.md', '# Page\n')
     this.git('add', '.')
     this.git('commit', '-qm', 'pictures')
-    this.put(
-      'a.png',
-      readFileSync(join(own, '..', '..', 'src/ui/terminal-graphics/sprites/working@150/1.png'))
-    )
+    this.put('a.png', readFileSync(join(own, '..', '..', 'blood/assets/sprites/working@150/1.png')))
     this.git('rm', '-q', 'gone.jpg')
     this.put('new.jpg', file('square-blue.jpg'))
     this.put('vector.svg', file('vector.svg'))
@@ -753,8 +829,14 @@ chmodSync(path, 0o600)
         const bg = colour(c?.getBgColor(), c?.isBgRGB(), c?.isBgDefault())
         // The old scroll bar's thumb depends on what the list showed before, so it is left out.
         const blank = text === '' || bg === '252527'
+        // The two run on clocks of their own: which animation counts, not which frame of it.
+        const frame = (c?.getFgColor() ?? 0) - 0x100000
+        const sprite = ['done', 'done', 'idle', 'idle', 'waiting', 'waiting'][frame] ?? 'working'
+        const fg = text.startsWith('\u{10eeee}')
+          ? sprite
+          : colour(c?.getFgColor(), c?.isFgRGB(), c?.isFgDefault())
         row.push({
-          look: `${colour(c?.getFgColor(), c?.isFgRGB(), c?.isFgDefault())}/${bg}`,
+          look: `${fg}/${bg}`,
           text: blank && c?.getWidth() !== 0 ? ' ' : text,
         })
       }
@@ -778,7 +860,14 @@ chmodSync(path, 0o600)
   }
 
   has(text: string): boolean {
-    return this.text().some((l) => l.includes(text))
+    if (this.text().some((l) => l.includes(text))) return true
+    // As it stands on the screen, version and all.
+    return this.screen().some((r) =>
+      r
+        .map((c) => c.text)
+        .join('')
+        .includes(text)
+    )
   }
 
   pids(): number[] {

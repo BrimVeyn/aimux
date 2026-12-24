@@ -16,11 +16,8 @@ pub struct Zone {
 pub fn Zone.load() -> Zone needs { std.sys.Fs, std.sys.Env } {
     let name = std.sys.Env.var("TZ") ?? ""
     if name.starts_with(":") { name = name[1..name.len()].clone() }
-    if name.len() > 0 {
-        let named = try { Option.Some(time.load_system(name)?) } catch { _ => .None }
-        return Zone { tz: named ?? time.TimeZone.utc() }
-    }
-    let bytes = std.sys.Fs.read(std.sys.Fs.resolve("/etc/localtime") ?? "/etc/localtime") ?? []
+    if name.len() > 0 { return Zone.named(name) }
+    let bytes = std.sys.Fs.read(std.sys.Fs.resolve("/etc/localtime") ?? "/etc/localtime") ?? { return Zone.utc() }
     Zone { tz: time.TimeZone.parse(bytes.view_of()) ?? time.TimeZone.utc() }
 }
 

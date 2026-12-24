@@ -89,8 +89,7 @@ priv fn Resolver.fire(mut r: Resolver, i: u64, chord: str) -> Match {
 pub fn Resolver.expire(mut r: Resolver, now: i64) -> Match {
     let .Some(at) = r.deadline else { return .Unbound }
     if now < at { return .Pending }
-    let keys = r.pending.clone()
-    r.pending = []
+    let keys = std.mem.take(mut r.pending)
     r.deadline = .None
     for i in 0..r.bound.len() { if r.bound[i].chords == keys { return r.fire(i, keys[keys.len() - 1]) } }
     .Unbound

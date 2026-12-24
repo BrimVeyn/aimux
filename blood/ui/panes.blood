@@ -106,6 +106,10 @@ pub fn Ui.draw_screen(mut u: Ui, i: u64, r: aimux.state.Rect, typing: bool) {
         }
         return
     }
+    if u.recolors {
+        let tab = u.app.tabs[i].id.clone()
+        screen.lines = u.recolored(tab, screen.lines)
+    }
     let row = screen.cursor_row ?? -1
     let col = screen.cursor_col ?? -1
     let hard = typing && u.app.tabs[i].status is .Running && screen.cursor_visible && row >= 0

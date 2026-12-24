@@ -207,6 +207,13 @@ pub struct Ui {
     pub suggest_at: Option<i64> = .None,
     /// The daemon could not be reached, and the user was told.
     pub unreachable: bool = false,
+    /// Read when first wanted; `None` until they are.
+    pub sprites: Option<Vec<Sprite>> = .None,
+    pub sprites_asked: bool = false,
+    /// Code on the panes is coloured again; settled at the start, as the assistants are told not to colour it.
+    pub recolors: bool = false,
+    /// The language last seen on each tab, by its extension: the line that said so may have scrolled away.
+    pub languages: Vec<(str, str)> = [],
     /// When something drawn moves on its own; 0 when nothing does.
     pub again_at: i64 = 0,
 }

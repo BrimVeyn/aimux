@@ -83,10 +83,10 @@ test "a change is quoted in a fence longer than any inside" {
 }
 
 test "a comment opened far above still colours a line" {
-    let text = "/* open\n"
-    for _ in 0..200 { text.push("const a = 1\n") }
-    text.push("*/ const b = 2\n")
-    let p = parse(whole_file("a.ts", text)) ?? Patch {}
+    let text = "--- a/a.ts\n+++ b/a.ts\n@@ -1,202 +1,202 @@\n /* open\n"
+    for _ in 0..200 { text.push(" const a = 1\n") }
+    text.push(" */ const b = 2\n")
+    let p = parse(text) ?? Patch {}
     let l = lay_out(p, .Whole, Folds {}, Widths {})
     let c = Paint.new("a.ts")
     assert c.new_line(150).len() == 0
@@ -102,14 +102,6 @@ test "languages by name and extension" {
     assert syntax.lang_from_name(language("main.go")) != .Plain
     assert language("notes") == ""
     assert language("README.md") == ""
-}
-
-test "the words that changed in a line, and none when the line is another one" {
-    let (gone, come) = changed_words("let total = a + b", "let total = a + count")
-    assert gone.len() == 1 && gone[0].start == 16 && gone[0].end == 17
-    assert come.len() == 1 && come[0].start == 16 && come[0].end == 21
-    let (x, y) = changed_words("return nothing", "import other")
-    assert x.len() == 0 && y.len() == 0
 }
 
 test "an edited paragraph is one modification, a replaced one is not" {

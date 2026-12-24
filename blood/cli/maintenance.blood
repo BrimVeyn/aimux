@@ -141,7 +141,7 @@ pub fn newer_release() -> Option<str> needs { System } {
 }
 
 /// Fetches a build, checks it, and puts its binary in the place of this one, and its skills and
-/// sounds beside it. The archive holds `bin/aimux`, `share/aimux/skills` and `share/aimux/sounds`.
+/// other files beside it. The archive holds `bin/aimux`, and `skills`, `sounds` and `sprites` in `share/aimux`.
 priv fn put_in_place(b: Build, url: str) needs { System } fails { Fail } {
     let here = try { std.sys.Process.self_path()? } catch { _ => fail broken("cannot tell where aimux is installed") }
     here = std.sys.Fs.resolve(here) ?? here
@@ -167,7 +167,7 @@ priv fn put_in_place(b: Build, url: str) needs { System } fails { Fail } {
     let works = aimux.proc.run([fresh.clone(), "version"], "")
     if !works.ok() { fail broken("the new version does not run here: ${works.reason()}") }
     let share = "${std.path.parent(dir) ?? "."}/share/aimux"
-    for part in ["skills", "sounds"] {
+    for part in ["skills", "sounds", "sprites"] {
         let new = "$staging/share/aimux/$part"
         if !aimux.files.is_dir(new) { continue }
         std.sys.Fs.make_dir_all(share) ?? ()

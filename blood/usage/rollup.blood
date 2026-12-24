@@ -132,59 +132,61 @@ priv fn utf16_len(s: str) -> i64 {
 
 /// Folds one line of `history.jsonl` in: the prompts themselves, which outlive the transcripts.
 pub fn prompt_line(line: [u8], mut days: Map<str, Day>, zone: Zone) {
-    if !has(line, "\"timestamp\"") { return }
-    try {
-        let c = json_line(line)?
-        let .Some(stamp) = c.opt_field("timestamp")? else { return }
-        // A number today, in quotes in older releases.
-        let ms = if stamp.kind()? is .Str { (std.num.parse_f64(stamp.as_str()?) ?? 0.0).to_i64() } else { stamp.as_f64()?.to_i64() }
-        if ms <= 0 { return }
-        let project = c.opt_str("project")? ?? ""
-        let session = c.opt_str("sessionId")? ?? ""
-        let text = c.opt_str("display")?
-        let now = zone.at(ms)
-        let at = day_at(mut days, day_key(now.date))
-        let all = days.values_view_mut()
-        all[at].prompts += 1
-        all[at].hours[now.time.hour.to_u64()] += 1
-        if project.len() > 0 { bump(mut all[at].projects, project, 1) }
-        if text is .Some(said) { all[at].prompt_chars.add(utf16_len(said)) }
-        if session.len() > 0 {
-            let i = all[at].sessions.ensure_str(session, Session { first: ms, last: ms })
-            let held = all[at].sessions.values_view_mut()
-            held[i] = Session {
-                first: std.num.min(held[i].first, ms), last: std.num.max(held[i].last, ms), prompts: held[i].prompts + 1,
-            }
+    if has(line, "\"timestamp\"") { fold_prompt(line, mut days, zone) ?? () }
+}
+
+priv fn fold_prompt(line: [u8], mut days: Map<str, Day>, zone: Zone) fails { std.json.Bad } {
+    let c = json_line(line)?
+    let .Some(stamp) = c.opt_field("timestamp")? else { return }
+    // A number today, in quotes in older releases.
+    let ms = if stamp.kind()? is .Str { (std.num.parse_f64(stamp.as_str()?) ?? 0.0).to_i64() } else { stamp.as_f64()?.to_i64() }
+    if ms <= 0 { return }
+    let project = c.opt_str("project")? ?? ""
+    let session = c.opt_str("sessionId")? ?? ""
+    let text = c.opt_str("display")?
+    let now = zone.at(ms)
+    let at = day_at(mut days, day_key(now.date))
+    let all = days.values_view_mut()
+    all[at].prompts += 1
+    all[at].hours[now.time.hour.to_u64()] += 1
+    if project.len() > 0 { bump(mut all[at].projects, project, 1) }
+    if text is .Some(said) { all[at].prompt_chars.add(utf16_len(said)) }
+    if session.len() > 0 {
+        let i = all[at].sessions.ensure_str(session, Session { first: ms, last: ms })
+        let held = all[at].sessions.values_view_mut()
+        held[i] = Session {
+            first: std.num.min(held[i].first, ms), last: std.num.max(held[i].last, ms), prompts: held[i].prompts + 1,
         }
-    } catch { std.json.Bad { .. } => () }
+    }
 }
 
 /// Folds one line of a Codex session in. `model` is the last one the file named.
 pub fn codex_line(line: [u8], mut model: str, mut days: Map<str, Day>, zone: Zone) {
-    if !has(line, "\"model\"") && !has(line, "\"last_token_usage\"") { return }
-    try {
-        let c = json_line(line)?
-        let .Some(payload) = c.opt_field("payload")? else { return }
-        let named = payload.opt_str("model") ?? .None
-        if named is .Some(m) && m.len() > 0 { model = m.clone() }
-        let .Some(info) = payload.opt_field("info")? else { return }
-        // The turn's own usage; its neighbour `total_token_usage` is a running sum.
-        let .Some(usage) = info.opt_field("last_token_usage")? else { return }
-        let .Some(ms) = parse_ms(c.opt_str("timestamp")? ?? "") else { return }
-        let cached = number(usage, "cached_input_tokens")?
-        let input = number(usage, "input_tokens")?
-        let output = number(usage, "output_tokens")?
-        let total = number(usage, "total_tokens")?
-        if total <= 0 { return }
-        let at = day_at(mut days, day_key(zone.day(ms)))
-        let all = days.values_view_mut()
-        all[at].tokens.cache_read += cached
-        // What came from the cache is part of the input.
-        all[at].tokens.input += std.num.max(input - cached, 0)
-        all[at].tokens.output += output
-        all[at].tokens.total += total
-        if model.len() > 0 { bump(mut all[at].models, model, total) }
-    } catch { std.json.Bad { .. } => () }
+    if has(line, "\"model\"") || has(line, "\"last_token_usage\"") { fold_codex(line, mut model, mut days, zone) ?? () }
+}
+
+priv fn fold_codex(line: [u8], mut model: str, mut days: Map<str, Day>, zone: Zone) fails { std.json.Bad } {
+    let c = json_line(line)?
+    let .Some(payload) = c.opt_field("payload")? else { return }
+    let named = payload.opt_str("model") ?? .None
+    if named is .Some(m) && m.len() > 0 { model = m.clone() }
+    let .Some(info) = payload.opt_field("info")? else { return }
+    // The turn's own usage; its neighbour `total_token_usage` is a running sum.
+    let .Some(usage) = info.opt_field("last_token_usage")? else { return }
+    let .Some(ms) = parse_ms(c.opt_str("timestamp")? ?? "") else { return }
+    let cached = number(usage, "cached_input_tokens")?
+    let input = number(usage, "input_tokens")?
+    let output = number(usage, "output_tokens")?
+    let total = number(usage, "total_tokens")?
+    if total <= 0 { return }
+    let at = day_at(mut days, day_key(zone.day(ms)))
+    let all = days.values_view_mut()
+    all[at].tokens.cache_read += cached
+    // What came from the cache is part of the input.
+    all[at].tokens.input += std.num.max(input - cached, 0)
+    all[at].tokens.output += output
+    all[at].tokens.total += total
+    if model.len() > 0 { bump(mut all[at].models, model, total) }
 }
 
 pub fn collect_claude(zone: Zone) -> Map<str, Day> needs { std.sys.Fs, std.sys.Env } {

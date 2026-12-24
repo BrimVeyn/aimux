@@ -63,7 +63,7 @@ const SPRITE_ROWS = 2
 // entry of the spec's table standing for N. Three of each is all this needs.
 const MARKS = ['̅', '̍', '̎'] as const
 const DEFAULT_FRAME_MS = 150
-const BUNDLED_DIR = `${import.meta.dir}/sprites`
+const BUNDLED_DIR = `${import.meta.dir}/../../../blood/assets/sprites`
 const FOLDER_NAME = /^(idle|working|waiting|done)@(\d+)$/
 const GIF_NAME = /^(idle|working|waiting|done)\.gif$/
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]

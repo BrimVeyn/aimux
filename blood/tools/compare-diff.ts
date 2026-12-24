@@ -308,10 +308,16 @@ const style = (s: any) => ({
   link: s.link === true,
 })
 
-/** Neighbours of one style as one: `marked` cuts text at every escape, which nothing draws. */
+/**
+ * Neighbours of one style as one: `marked` cuts text at every escape, which nothing draws.
+ *
+ * `marked` also keeps the blanks a later line of a paragraph starts with. CommonMark skips them (section 4.8), and so
+ * do we; a table's row out of its table is such a line.
+ */
 function joined(spans: readonly any[]): any[] {
   const out: any[] = []
-  for (const s of spans) {
+  for (const { style: look, text } of spans) {
+    const s = { style: look, text: look.code === true ? text : text.replaceAll(/\n[ \t]+/g, '\n') }
     const last = out.at(-1)
     if (s.text === '') continue
     if (last && Bun.deepEquals(last.style, style(s.style))) last.text += s.text

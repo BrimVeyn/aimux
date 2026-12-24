@@ -152,7 +152,7 @@ priv fn add_guides(mut rows: Vec<TreeRow>, from: u64) {
     while i > from {
         i -= 1
         let depth = rows[i].depth
-        while later.len() <= depth { later.push(false) }
+        for _ in later.len()..depth + 1 { later.push(false) }
         let guide: str = ""
         for k in 1..depth { guide.push(if later[k] { "│ " } else { "  " }) }
         if depth > 0 { guide.push(if later[depth] { "├ " } else { "└ " }) }

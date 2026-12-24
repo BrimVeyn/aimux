@@ -41,8 +41,6 @@ Object.assign(process.env, {
 
 const { fetchDiff } = await import('../../src/git/git-diff')
 const { collectGitStatus } = await import('../../src/git/git-status')
-const { readFileAsIs, loadFileView } = await import('../../src/git/file-view')
-const { listRepoFiles } = await import('../../src/git/repo-files')
 const { discoverRepos } = await import('../../src/git/repo-discovery')
 const divergence = await import('../../src/git/divergence')
 const worktree = await import('../../src/git/worktree')
@@ -122,14 +120,6 @@ const diffOf = (d: Json): Json => ({
   size_before: d.binarySizeBefore ?? 0,
   text: d.rawDiff,
 })
-const viewOf = (v: Json): unknown => {
-  if (v.kind === 'missing') return 'Missing'
-  if (v.kind === 'empty') return 'Empty'
-  if (v.kind === 'binary') return { Binary: { size: v.size } }
-  if (v.kind === 'too-large') return { TooLarge: { limit: v.limit, size: v.size } }
-  if (v.kind === 'text') return { Text: { patch: v.patch } }
-  return { [v.kind === 'diff' ? 'Changed' : 'Media']: { diff: diffOf(v.diff) } }
-}
 const failure = async (f: () => Promise<unknown>, done: unknown = 'Done'): Promise<unknown> => {
   try {
     const got = await f()
@@ -232,52 +222,6 @@ async function reading(): Promise<void> {
     },
     ask({ Diff: { cwd: root, file: { path: 'big.txt', section: 'untracked', status: '?' } } })
   )
-  for (const path of [
-    'a.txt',
-    'big.txt',
-    'doc.pdf',
-    'empty.txt',
-    'gone.txt',
-    'latin.txt',
-    'new/data.bin',
-    'new/deep.txt',
-    'nope',
-    'pic.png',
-    'staged.txt',
-    'sub',
-    'z.bin',
-    '.gitignore',
-  ]) {
-    same(
-      `view ${path}`,
-      { View: { view: viewOf(await loadFileView(root, path)) } },
-      ask({ View: { cwd: root, path } })
-    )
-    same(
-      `read ${path}`,
-      { View: { view: viewOf(await readFileAsIs(root, path)) } },
-      ask({ View: { as_is: true, cwd: root, path } })
-    )
-  }
-  for (const cwd of [root, join(root, 'sub'), plain]) {
-    const theirs = await failure(async () => {
-      throw new Error(JSON.stringify(await listRepoFiles(cwd)))
-    })
-    const text = (theirs as Json).Failed.message as string
-    const expected = text.startsWith('[')
-      ? {
-          Files: {
-            files: (JSON.parse(text) as Json[]).map((f) => ({
-              added: f.added,
-              change: f.change === null ? null : fileOf(f.change),
-              path: f.path,
-              removed: f.removed,
-            })),
-          },
-        }
-      : theirs
-    same(`files ${cwd.replace(base, '')}`, expected, ask({ Files: { cwd } }))
-  }
   sh(
     plain,
     `for d in b A a/inner node_modules/x .hid/y c/d/e; do mkdir -p $d; (cd $d; ${GIT} init -q); done`

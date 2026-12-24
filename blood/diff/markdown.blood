@@ -484,7 +484,7 @@ pub fn image_path(repo: str, document: str, src: str) -> Option<str> {
     let parts: Vec<str> = []
     if !clean.starts_with("/") {
         for p in document.split("/") { parts.push(p.clone()) }
-        let _ = try parts.pop()
+        let _ = parts.pop() ?? ""
     }
     for p in clean.split("/") {
         if p.len() == 0 || p == "." { continue }

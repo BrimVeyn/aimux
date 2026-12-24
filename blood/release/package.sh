@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packs a built aimux for a release: `aimux-<darwin|linux>-<arm64|x64>.tar.gz`, holding `bin/aimux`,
-# `share/aimux/skills` and `share/aimux/sounds`. `install.sh` and `aimux update` look for that name and those paths.
+# and `skills`, `sounds` and `sprites` in `share/aimux`. `install.sh` and `aimux update` look for that name and those paths.
 #   blood/release/package.sh BINARY PLATFORM OUT_DIR
 set -eu
 
@@ -33,6 +33,7 @@ cp "$binary" "$stage/bin/aimux"
 chmod 755 "$stage/bin/aimux"
 cp -R "$top/skills" "$stage/share/aimux/skills"
 cp -R "$top/blood/assets/sounds" "$stage/share/aimux/sounds"
+cp -R "$top/blood/assets/sprites" "$stage/share/aimux/sprites"
 cp "$top/LICENSE" "$stage/share/aimux/LICENSE"
 
 # No resource forks in the archive on macOS, and no owner from the machine that built it.

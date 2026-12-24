@@ -78,6 +78,7 @@ priv fn load(version: str) -> Ui needs { Local } {
         version: version.clone(), home: aimux.env.home(), worktrees: aimux.worktrees.root(), canvas: canvas(80, 24), now: aimux.ids.now_ms(),
     }
     u.media.find_out()
+    u.recolors = u.config.flag("theme.beta.experimentalSyntaxHighlight")
     u.read_plugins()
     let pane = u.prefs.git_pane()
     u.git.mode.list = if aimux.json.get_text(pane, "fileListMode") == .Some("flat") { .Flat } else { .Tree }
@@ -569,6 +570,7 @@ priv fn Ui.take_or_connect(mut u: Ui, mut wire: Wire, move a: Answer) needs { Lo
             u.attach_at = .Some(u.now)
         }
         .Stats { data } => u.hear_stats(move data),
+        .Sprites { all } => u.hear_sprites(move all),
         .Outdated => {
             wire.dialling = false
             wire.outdated = true

@@ -14,11 +14,13 @@ pub fn plugin_command(verb: str, a: Args) -> u8 needs { System } fails { Fail } 
 /// Has a running daemon read the plugins again; without one, or with an older one, nothing is lost.
 priv fn tell_daemon() needs { System } {
     if !aimux.ipc.answers(aimux.ipc.daemon_socket()) { return }
-    try {
-        let d = aimux.ipc.Client.connect(aimux.ipc.daemon_socket())?
-        if d.has("pluginPrograms") { d.expect_ok(.ReloadPlugins)? }
-        d.close()
-    } catch { _ => {} }
+    ask_reload() ?? ()
+}
+
+priv fn ask_reload() needs { System } fails { aimux.ipc.Trouble } {
+    let d = aimux.ipc.Client.connect(aimux.ipc.daemon_socket())?
+    if d.has("pluginPrograms") { d.expect_ok(.ReloadPlugins)? }
+    d.close()
 }
 
 priv fn run_plugin_verb(verb: str, a: Args) -> u8 needs { System } fails { Fail } {

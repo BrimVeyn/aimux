@@ -110,7 +110,6 @@ priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, 
         mark = "? "
         mark_ink = p.warning
     } else if does.working {
-        mark = "${u.spinner()} "
         mark_ink = p.primary
     } else if does.done {
         mark = "● "
@@ -123,12 +122,28 @@ priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, 
     let counts = (added.len() + removed.len()).to_i64() + if added != "" && removed != "" { 1 } else { 0 }
 
     let _ = u.canvas.text(r.x, r.y, 1, if here { "▌" } else { " " }, p.primary, PLAIN)
-    let _ = u.canvas.text(r.x + 1, r.y, 2, mark, mark_ink, PLAIN)
-    let x = r.x + 3
-    if !(w.source is .Primary) { x += u.draw_label(x, r.y, r.w - 4, .Workspace { project, workspace: .Some(w.id.clone()) }) }
+    // It takes both lines of a row, so a row of one keeps its glyph.
+    let sprite: Option<u64> = .None
+    if (w.branch.clone() ?? "") != "" {
+        sprite = u.sprite(if does.waiting { "waiting" } else if does.working { "working" } else if does.done { "done" } else { "idle" })
+    }
+    let slot: i64 = 2
+    if sprite is .Some(id) {
+        slot = SPRITE_COLUMNS
+        u.canvas.sprite(r.x + 1, r.y, 0, id)
+        if r.h > 1 { u.canvas.sprite(r.x + 1, r.y + 1, 1, id) }
+    } else {
+        if !does.waiting && does.working {
+            let spin = u.spinner()
+            mark = "$spin "
+        }
+        let _ = u.canvas.text(r.x + 1, r.y, 2, mark, mark_ink, PLAIN)
+    }
+    let x = r.x + 1 + slot
+    if !(w.source is .Primary) { x += u.draw_label(x, r.y, r.w - 2 - slot, .Workspace { project, workspace: .Some(w.id.clone()) }) }
     let right = r.x + r.w - 1
     let end = right - counts
-    let room = std.num.max(0, r.w - 4 - if counts > 0 { counts + 1 } else { 0 })
+    let room = std.num.max(0, r.w - 2 - slot - if counts > 0 { counts + 1 } else { 0 })
     let name = cut(w.name, room)
     let _ = u.canvas.text(x, r.y, end - x, name, if here { p.text } else { p.muted }, if here { BOLD } else { PLAIN })
     end += u.canvas.text(end, r.y, right - end, added, p.success, PLAIN)
@@ -140,10 +155,10 @@ priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, 
         let _ = u.canvas.text(r.x, y, 1, if here { "▌" } else { " " }, p.primary, PLAIN)
         if leaving {
             let spin = u.spinner()
-            let _ = u.canvas.text(r.x + 3, y, r.w - 4, "$spin Deleting…", p.error, PLAIN)
+            let _ = u.canvas.text(r.x + 1 + slot, y, r.w - 2 - slot, "$spin Deleting…", p.error, PLAIN)
         } else {
-            let branch = cut(w.branch.clone() ?? "", r.w - 6)
-            let _ = u.canvas.text(r.x + 3, y, r.w - 4, "\u{e702} $branch", p.muted, PLAIN)
+            let branch = cut(w.branch.clone() ?? "", r.w - 4 - slot)
+            let _ = u.canvas.text(r.x + 1 + slot, y, r.w - 2 - slot, "\u{e702} $branch", p.muted, PLAIN)
         }
     }
     let state = if does.waiting { "waiting" } else if !does.working && does.done { "done" } else { "" }

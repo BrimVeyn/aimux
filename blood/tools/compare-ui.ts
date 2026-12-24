@@ -1,6 +1,6 @@
 // Runs the TypeScript UI and the Blood one side by side, each in a terminal of the same size with a
 // throwaway home of its own, sends both the same keys, and compares what is on the two screens.
-//   bun blood/tools/compare-ui.ts BINARY [--size 110x32] [--side ts|blood] [--show] [--colors] [scenario...]
+//   bun blood/tools/compare-ui.ts BINARY [--size 110x32] [--side ts|blood] [--show] [--colors] [--next BINARY] [scenario...]
 import {
   chmodSync,
   copyFileSync,
@@ -21,6 +21,7 @@ const option = (name: string): string | undefined => {
   const at = args.indexOf(name)
   return at < 0 ? undefined : args.splice(at, 2)[1]
 }
+const next = option('--next')
 const flag = (name: string): boolean => {
   const at = args.indexOf(name)
   if (at >= 0) args.splice(at, 1)
@@ -73,27 +74,33 @@ function compare(step: string, a: Side, b: Side): number {
 }
 
 const base = mkdtempSync('/tmp/axu-')
-// Laid out like an install: what aimux finds beside itself has to be found there too.
-const installed = join(base, 'inst', 'bin', 'aimux')
-mkdirSync(join(installed, '..'), { recursive: true })
-copyFileSync(binary, installed)
-chmodSync(installed, 0o755)
-cpSync(
-  join(import.meta.dir, '..', 'assets', 'sounds'),
-  join(base, 'inst', 'share', 'aimux', 'sounds'),
-  {
+/** Laid out like an install: what aimux finds beside itself has to be found there too. */
+function install(dir: string): string {
+  const bin = join(dir, 'inst', 'bin', 'aimux')
+  mkdirSync(join(bin, '..'), { recursive: true })
+  copyFileSync(binary, bin)
+  chmodSync(bin, 0o755)
+  cpSync(join(import.meta.dir, '..', 'assets'), join(dir, 'inst', 'share', 'aimux'), {
     recursive: true,
-  }
-)
+  })
+  return bin
+}
 let differences = 0
 let failed = 0
 try {
   for (const [name, s] of Object.entries(scenarios)) {
     if (wanted.length > 0 && !wanted.includes(name)) continue
+    if (name === 'update') {
+      if (next === undefined) {
+        say('----  update: left out, it needs --next with a build of a later version')
+        continue
+      }
+      process.env.AIMUX_NEXT = resolve(next)
+    }
     const dir = join(base, name)
     const sides = [
       new Side('ts', [process.execPath, entry], dir, cols, rows),
-      new Side('bl', [installed], dir, cols, rows),
+      new Side('bl', [install(dir)], dir, cols, rows),
     ].filter((x) =>
       s.alone === true
         ? x.name === 'bl' && only !== 'ts'
@@ -141,6 +148,17 @@ try {
         }
         if (sides.length === 2)
           differences += compare(`${name}/${step}`, sides[0] as Side, sides[1] as Side)
+      }
+      // What the Blood one did, asked of git: the TypeScript UI is not always there to compare with.
+      const mine = sides.find((x) => x.name === 'bl')
+      for (const [what, args, wanted] of s.git ?? []) {
+        const got = mine?.gitSays(...args)
+        if (got === undefined) break
+        if (got === wanted) say(`right ${name}: ${what}`)
+        else {
+          failed++
+          say(`FAIL  ${name}: ${what}\n${JSON.stringify(got)}\nwanted ${JSON.stringify(wanted)}`)
+        }
       }
       // What was copied and which links were opened.
       const [a, b, c] = ['copied', 'opened', 'played'].map((f) =>

@@ -37,7 +37,7 @@ pub fn Rows.see(mut r: Rows, screen: aimux.ipc.Screen) {
     while top < r.from { r.lines.insert(0, .None) ?? (); r.from -= 1 }
     for i in 0..screen.lines.len() {
         let at = (top - r.from).to_u64() + i
-        while r.lines.len() <= at { r.lines.push(.None) }
+        for _ in r.lines.len()..at + 1 { r.lines.push(.None) }
         r.lines[at] = .Some(screen.lines[i].clone())
     }
 }
@@ -191,6 +191,7 @@ pub fn link_at(line: aimux.ipc.Line, col: i64) -> Option<str> {
 }
 
 /// Counts quick clicks on one place, up to three.
+@derive(Copy)
 pub struct Clicks {
     priv x: i64 = -9,
     priv y: i64 = -9,

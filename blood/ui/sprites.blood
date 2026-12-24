@@ -1,0 +1,143 @@
+/// A little animation per state of a workspace, where the project list otherwise has a spinner or a dot. Every frame is
+/// a picture of its own, sent once; cells of the project list stand for it by their foreground, so animating is
+/// no more than changing a colour.
+///
+/// A folder `<state>@<ms>` of numbered PNGs is one, and so is a `<state>.gif`, which brings its own time per frame.
+namespace aimux.ui
+
+pub struct Sprite {
+    pub state: str,
+    /// PNGs in base64, until they are sent.
+    pub frames: Vec<str>,
+    pub every: i64,
+    /// What the terminal calls the first frame; the others follow.
+    pub first: u64 = 0,
+}
+
+const SPRITE_COLUMNS: i64 = 3
+const STATES: [str; 4] = ["idle", "working", "waiting", "done"]
+const EVERY: i64 = 150
+/// Faster is a strobe.
+const FASTEST: i64 = 16
+/// Below those of the pictures, above what programs inside are likely to use.
+const FIRST_SPRITE: u64 = 0x100000
+/// The marks by which Kitty tells rows and columns.
+const MARKS: [str; 3] = ["\u{305}", "\u{30d}", "\u{30e}"]
+
+/// Those aimux ships, and in their place the user's own.
+fn load_sprites() -> Vec<Sprite> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let out: Vec<Sprite> = []
+    let dirs: Vec<str> = ["${aimux.paths.config_dir()}/sprites"]
+    if shipped("sprites") is .Some(dir) { dirs.push(dir) }
+    for dir in dirs {
+        let names: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(dir) ?? []]
+        names.sort()
+        let found: Vec<Sprite> = []
+        for name in names {
+            let .Some((state, every)) = sprite_name(name) else { continue }
+            let read = if every is .Some(ms) { folder_sprite("$dir/$name", state, ms) } else { gif_sprite("$dir/$name", state) }
+            if read is .Some(s) { found.retain { x => x.state != state }; found.push(move s) }
+        }
+        for s in found { if !out.any({ x => x.state == s.state }) { out.push(s.clone()) } }
+    }
+    out.sort_by_key { s => s.state.clone() }
+    out
+}
+
+/// The state an entry of the folder is for, and the milliseconds per frame unless it is a GIF. The folder is the
+/// user's: any other file in it is none of ours.
+pub fn sprite_name(entry: str) -> Option<(str, Option<i64>)> {
+    for state in STATES {
+        if entry == "$state.gif" { return .Some((state.clone(), .None)) }
+        if !entry.starts_with("$state@") { continue }
+        let ms = std.num.parse_u64(entry[state.len() + 1..entry.len()]) ?? { return .None }
+        return .Some((state.clone(), .Some(if ms == 0 { EVERY } else { std.num.max(FASTEST, ms.to_i64()) })))
+    }
+    .None
+}
+
+priv fn read_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } { try std.sys.Fs.read_regular_bounded(path, LARGEST_FILE) }
+
+priv fn folder_sprite(dir: str, state: str, every: i64) -> Option<Sprite> needs { std.sys.Fs } {
+    let files: Vec<(u64, str)> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.ends_with(".png") { continue }
+        files.push((std.num.parse_u64(e.name[0..e.name.len() - 4]) ?? 0, e.name.clone()))
+    }
+    files.sort()
+    let frames: Vec<str> = []
+    for (_, name) in files {
+        if read_bytes("$dir/$name") is .Some(b) { frames.push(std.enc.base64_str(b.view_of(), .Standard)) }
+    }
+    if frames.len() == 0 { .None } else { .Some(Sprite { state: state.clone(), frames, every }) }
+}
+
+/// ImageMagick cuts it into whole pictures; without it a GIF is left aside.
+priv fn gif_sprite(path: str, state: str) -> Option<Sprite> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let dir = "${aimux.env.get("TMPDIR") ?? "/tmp"}/${aimux.ids.prefixed("aimux-gif")}".replace("//", "/")
+    let made: Option<()> = try std.sys.Fs.create_dir(dir)
+    if made is .None { return .None }
+    let out: Option<Sprite> = .None
+    for tool in ["magick", "convert"] {
+        let argv: Vec<str> = [tool.clone(), path.clone(), "-coalesce", "$dir/%d.png"]
+        if !aimux.proc.run_spec(aimux.proc.Spec { argv, timeout_ms: 5000 }).ok() { continue }
+        out = folder_sprite(dir, state, gif_every(path) ?? EVERY)
+        break
+    }
+    std.sys.Fs.remove_tree(dir) ?? ()
+    out
+}
+
+/// The time its first frame stays. None at all is what some encoders write for "as fast as you can".
+priv fn gif_every(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let bytes = read_bytes(path)?
+    let read: Option<i64> = try gif_first(bytes.view_of())
+    let ms = read?
+    if ms > 0 { .Some(std.num.max(FASTEST, ms)) } else { .None }
+}
+
+priv fn gif_first(data: [u8]) -> i64 fails { image.Error } {
+    let reader = image.gif_open(data, image.Caps.default())?
+    if image.gif_next(data, mut reader)? is .Some(f) { f.delay_ms.to_i64() } else { 0 }
+}
+
+/// Gives the frames their names, and has them sent with the next frame of the screen.
+fn Ui.hear_sprites(mut u: Ui, move all: Vec<Sprite>) {
+    let out = std.text.Builder.new()
+    let id = FIRST_SPRITE
+    for s in mut all {
+        s.first = id
+        for data in s.frames.clone() {
+            upload(mut out, data, id, false)
+            out.push_str("\u{1b}_Ga=p,U=1,i=$id,c=$SPRITE_COLUMNS,r=2,q=2;\u{1b}\\")
+            id += 1
+        }
+    }
+    u.media.ahead.push(out.finish())
+    u.sprites = .Some(move all)
+}
+
+/// The frame to show for a state now, by its id; `None` when a glyph has to do. They are read when first wanted,
+/// and tmux, which owns the cells, does not know what they stand for.
+fn Ui.sprite(mut u: Ui, state: str) -> Option<u64> {
+    if !u.config.flag("theme.beta.experimentalActivitySprites") || !u.media.draws || u.media.tmux { return .None }
+    if !u.sprites_asked { u.sprites_asked = true; u.start(.LoadSprites) }
+    let all = u.sprites.clone() ?? { return .None }
+    for s in all {
+        if s.state != state { continue }
+        let n = s.frames.len().to_i64()
+        if n < 2 { return .Some(s.first) }
+        u.again(s.every - u.now % s.every)
+        return .Some(s.first + ((u.now / s.every) % n).to_u64())
+    }
+    .None
+}
+
+/// One of the two lines of a sprite. Every cell says which row and column it is: left to itself, a terminal takes one
+/// under another for the next row of the same picture.
+fn Canvas.sprite(mut c: Canvas, x: i64, y: i64, row: u64, id: u64) {
+    let bg = if x < c.cols() && y >= 0 && y < c.rows() { terminal.cell_style(c.grid, x.to_u64(), y.to_u64()).bg } else { terminal.Color.Default }
+    let cells = ""
+    for col in MARKS { cells.push("\u{10eeee}${MARKS[row]}$col") }
+    let _ = c.styled(x, y, SPRITE_COLUMNS, cells, terminal.style_full(terminal.hex_color(id.to_u32()), bg, PLAIN))
+}

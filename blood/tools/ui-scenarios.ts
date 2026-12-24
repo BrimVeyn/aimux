@@ -74,6 +74,8 @@ export const scenarios: Record<
     alone?: boolean
     files?: Record<string, unknown>
     bars?: string[]
+    /** What git has to say of the project at the end, on our side: a name for it, the question, the answer. */
+    git?: [string, string[], string][]
     prepare?: (s: Side) => void
     steps: Step[]
   }
@@ -103,6 +105,20 @@ export const scenarios: Record<
       'aimux.config.ts': 'export default { autoCommit: { enabled: true } }\n',
       'aimux.toml': '[auto_commit]\nenabled = true\n',
     },
+    git: [
+      ['the message', ['log', '-1', '--format=%B'], 'the fake title\n\nIts body.'],
+      ['one commit', ['log', '--format=%s'], 'the fake title\nsecond\nfirst'],
+      [
+        'its files',
+        ['show', '--format=', '--name-status'],
+        'D\tsrc/gone.ts\nM\tsrc/lib/deep/only/here.ts\nR100\tsrc/old-name.ts\tsrc/new-name.ts',
+      ],
+      [
+        'what is left',
+        ['status', '--porcelain'],
+        'M README.md\n M data.bin\n M src/lib/code.ts\n?? notes/\n?? src/fresh.ts',
+      ],
+    ],
     prepare: (s) => s.fill(),
     steps: [
       start,
@@ -204,6 +220,16 @@ export const scenarios: Record<
     ],
   },
   gitcommit: {
+    git: [
+      ['the message', ['log', '-1', '--format=%B'], 'one thing\n\nmore\nand more'],
+      ['one commit', ['log', '--format=%s'], 'one thing\nsecond\nfirst'],
+      [
+        'its files',
+        ['show', '--format=', '--name-status'],
+        'M\tREADME.md\nM\tdata.bin\nA\tnotes/todo.txt\nA\tsrc/fresh.ts\nD\tsrc/gone.ts\nM\tsrc/lib/code.ts\nM\tsrc/lib/deep/only/here.ts\nR100\tsrc/old-name.ts\tsrc/new-name.ts',
+      ],
+      ['nothing left', ['status', '--porcelain'], ''],
+    ],
     prepare: (s) => s.fill(),
     steps: [
       start,
@@ -421,6 +447,13 @@ export const scenarios: Record<
     ],
   },
   multirepo: {
+    git: [
+      ['the message', ['log', '-1', '--format=%B'], 'nested'],
+      ['one commit', ['log', '--format=%s'], 'nested\nfirst'],
+      ['its files', ['show', '--format=', '--name-status'], 'A\tone'],
+      ['what is left', ['status', '--porcelain'], 'M one\n?? top.txt\n?? two/'],
+      ['the other repository', ['-C', 'one', 'status', '--porcelain'], 'M  a.txt\n?? new.txt'],
+    ],
     prepare: (s) => s.nest(),
     steps: [
       start,
@@ -436,6 +469,8 @@ export const scenarios: Record<
       ['title', 'nested'],
       ['committed', '\x1b[13;5u'],
       ['clean', async () => Bun.sleep(3000)],
+      ['inside', 'a'],
+      ['staged inside', async () => Bun.sleep(1500)],
       ['left', ESC],
     ],
   },
@@ -725,6 +760,35 @@ export const scenarios: Record<
       ['close pane', '\x17q'],
     ],
   },
+  sprites: {
+    files: {
+      'aimux-projects.json': catalog,
+      'aimux.config.ts':
+        'export default { theme: { beta: { experimentalActivitySprites: true } } }\n',
+      'aimux.toml': '[theme.beta]\nexperimental_activity_sprites = true\n',
+    },
+    prepare: (s) => s.sprite(),
+    steps: [
+      start,
+      ['read', async () => Bun.sleep(1500)],
+      ['claude', '\x0e'],
+      ['claude open', '\r', 'I am claude'],
+      ['works', 'work\r'],
+      ['asks', 'ask\r'],
+      ['navigation', '\x1a'],
+      ['menu over it', '\x0e'],
+      ['menu gone', ESC],
+      ['settings', '\x17,', 'Search settings'],
+      ['search', '/'],
+      ['typed', 'activity spr'],
+      ['row', '\r'],
+      ['off', ' '],
+      ['glyphs', ESC],
+      ['settings again', '\x17,'],
+      ['on', ' '],
+      ['sprites', ESC],
+    ],
+  },
   stats: {
     files: {
       'aimux-projects.json': catalog,
@@ -759,6 +823,23 @@ export const scenarios: Record<
   statsempty: {
     files: { 'aimux-projects.json': catalog, 'aimux.toml': '' },
     steps: [start, ['usage', '\x17u', 'Quotas'], ['projects', 'l'], ['aimux', 'l']],
+  },
+  syntax: {
+    files: {
+      'aimux-projects.json': catalog,
+      'aimux.config.ts':
+        'export default { theme: { beta: { experimentalSyntaxHighlight: true } } }\n',
+      'aimux.toml': '[theme.beta]\nexperimental_syntax_highlight = true\n',
+    },
+    prepare: (s) => s.code(),
+    steps: [
+      start,
+      ['claude', '\x0e'],
+      ['claude open', '\r', 'I am claude'],
+      ['told', 'echo $CLAUDE_CODE_SYNTAX_HIGHLIGHT\r'],
+      ['code', 'code\r', 'plain words'],
+      ['coloured', async () => Bun.sleep(1500)],
+    ],
   },
   tabs: {
     steps: [
@@ -795,17 +876,8 @@ export const scenarios: Record<
   update: {
     alone: true,
     prepare: (s) => {
-      const [system, arch] = [process.platform, process.arch]
-      const name = `aimux-${system}-${arch}.tar.gz`
-      s.write('release.json', {
-        assets: [{ browser_download_url: 'file:///nowhere', digest: '', name }],
-        tag_name: 'v99.1.0',
-      })
       s.write('aimux-projects.json', catalog)
-      s.extra = {
-        AIMUX_DISABLE_UPDATE_CHECK: '0',
-        AIMUX_RELEASE_API: `file://${s.config}/release.json`,
-      }
+      s.release()
     },
     steps: [
       start,
@@ -816,8 +888,9 @@ export const scenarios: Record<
           s.leaving = true
           s.keys('\r')
         },
-        'Updating aimux',
+        'to start the new version',
       ],
+      ['started again', (s) => s.start(), 'v99.1.0'],
     ],
   },
   workspaces: {

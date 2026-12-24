@@ -201,7 +201,7 @@ pub fn Ui.open_new_tab(mut u: Ui) {
 pub fn Ui.launch_selected(mut u: Ui) needs { Local } {
     if u.app.modal.kind != .NewTab || u.app.modal.launching { return }
     let options = u.app.new_tab_options()
-    let .Some(chosen) = options.get_cloned(u.app.modal.selected) else { return }
+    let .Some(chosen) = options.get_view(u.app.modal.selected) else { return }
     let .Some(pending) = u.app.modal.pending.clone() else {
         let prompt = u.app.modal.prompt.clone()
         u.app.close_modal()
@@ -249,7 +249,7 @@ pub fn Ui.open_split_picker(mut u: Ui, axis: aimux.state.Axis) {
 pub fn Ui.confirm_split(mut u: Ui) needs { Local } {
     let axis = u.app.modal.axis
     let options = u.app.new_tab_options()
-    let .Some(chosen) = options.get_cloned(u.app.modal.selected) else { return }
+    let .Some(chosen) = options.get_view(u.app.modal.selected) else { return }
     u.app.close_modal()
     u.split_with(chosen.id, axis, (u.app.active_workspace().map { move it => it.id.clone() }))
 }

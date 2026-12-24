@@ -25,7 +25,7 @@ pub fn run_pane(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.P
             words.push(move b)
         }
         let cmd = std.sys.RawCommand.new(move words)
-        if args.get_cloned(3) is .Some(dir) { cmd.in_dir(dir) }
+        if args.len() > 3 { cmd.in_dir(args[3]) }
         let env = std.sys.Env.snapshot()
         for e in environment(p, "{\"pane\":\"$name\"}") { env = (move env).set(e.0, e.1) ?? std.sys.Env.snapshot() }
         cmd.env = .Some(move env)
