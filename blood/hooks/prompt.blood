@@ -106,8 +106,16 @@ priv fn Typed.move_by(mut t: Typed, by: i64) {
     t.cursor = to.to_u64()
 }
 
+/// No key is longer; an answer of the terminal may be, or have no end.
+priv const MAX_ESCAPE: u64 = 1024
+
 priv fn Typed.feed_escape(mut t: Typed, c: std.text.Char) {
     t.escape.push(std.text.from_scalar(c))
+    if t.escape.len() > MAX_ESCAPE {
+        t.escape = ""
+        t.lose()
+        return
+    }
     let seq = t.escape.clone()
     let code: u32 = c
     if seq.len() == 2 && (code == 13 || code == 10) {

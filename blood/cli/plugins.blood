@@ -376,18 +376,28 @@ priv fn staging_dir() -> str needs { std.sys.Env, std.sys.Clock } { aimux.plugin
 /// Copies a fetched plugin to where it lives, builds it and registers it.
 priv fn place(root: str, m: aimux.plugins.Manifest, origin: str) -> aimux.plugins.Built needs { System } fails { Fail } {
     let to = aimux.plugins.install_dir(m.id)
-    std.sys.Fs.remove_tree(to) ?? ()
+    // The one that works stays at hand until this one does.
+    let old = "$to.old-${aimux.ids.now_ms()}"
+    let had = aimux.files.exists(to)
+    if had {
+        try { std.sys.Fs.rename(to, old)? } catch { std.sys.IoError { kind, .. } => fail broken("could not replace $to: ${aimux.files.why(kind)}") }
+    }
+    let good = false
+    defer {
+        if !good {
+            std.sys.Fs.remove_tree(to) ?? ()
+            if had { std.sys.Fs.rename(old, to) ?? () }
+        } else if had { std.sys.Fs.remove_tree(old) ?? () }
+    }
     std.sys.Fs.make_dir_all(to) ?? ()
     if !aimux.proc.run(["cp", "-R", "$root/.", to.clone()], "").ok() { fail broken("failed to copy plugin into $to") }
     let b = aimux.plugins.build(m, to)
-    if b.failed is .Some(_) {
-        std.sys.Fs.remove_tree(to) ?? ()
-        return b
-    }
+    if b.failed is .Some(_) { return b }
     let e = aimux.plugins.Entry {
-        id: m.id.clone(), path: to, source: "install", version: .Some(m.version.clone()), origin: .Some(origin.clone()),
+        id: m.id.clone(), path: to.clone(), source: "install", version: .Some(m.version.clone()), origin: .Some(origin.clone()),
     }
     try { aimux.plugins.register(e)? } catch { std.sys.IoError { kind, .. } => fail broken("could not write the plugin registry: ${aimux.files.why(kind)}") }
+    good = true
     b
 }
 

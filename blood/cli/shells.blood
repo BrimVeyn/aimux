@@ -31,7 +31,16 @@ _aimux_complete() {
     return 0
   fi
 
-  COMPREPLY=($$(compgen -W "$${candidates[*]}" -- "$${COMP_WORDS[COMP_CWORD]}"))
+  # Not `compgen -W`, which expands its words: a project can be called `$$(…)`.
+  local candidate
+  COMPREPLY=()
+  for candidate in "$${candidates[@]}"; do
+    [[ "$$candidate" == "$${COMP_WORDS[COMP_CWORD]}"* ]] || continue
+    # Quoted, as what is completed is then run.
+    printf -v candidate '%q' "$$candidate"
+    COMPREPLY+=("$$candidate")
+  done
+  return 0
 }
 
 complete -F _aimux_complete aimux

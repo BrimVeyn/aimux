@@ -54,10 +54,13 @@ pub fn Args.number(a: Args, name: str) -> Option<f64> {
     if a.get(name) is .Some(v) { v.as_f64() } else { .None }
 }
 
+/// Some thirty years: further away a moment does not fit the clock.
+priv const MOST: f64 = 1000000000000.0
+
 /// A number of milliseconds or of lines; never below 0.
 pub fn Args.whole(a: Args, name: str, fallback: u64) -> u64 {
     let .Some(n) = a.number(name) else { return fallback }
-    if n <= 0.0 { 0 } else { std.f64.trunc(n).to_i64().to_u64() }
+    if n <= 0.0 { 0 } else { std.f64.trunc(std.f64.min(n, MOST)).to_i64().to_u64() }
 }
 
 pub fn Args.word(a: Args, i: u64) -> str { a.words.get_cloned(i) ?? "" }
