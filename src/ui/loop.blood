@@ -469,6 +469,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     u.look_for_captures()
     u.bring_elements()
     u.tend_shortcut()
+    u.forget_unseen()
     u.hand_out()
     if u.suggest_at is .Some(t) && now >= t { u.suggest_at = .None; u.suggest(false) }
     u.scroll_edge()

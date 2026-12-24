@@ -38,6 +38,8 @@ pub enum ModalKind {
     Captures,
     /// The frames of a recording; `stage` is `note` while its text is typed.
     Recording,
+    /// One picture and the remarks on it; `stage` is `note` while one is typed.
+    Picture,
 }
 
 /// Where a flash-jump label leads.
@@ -137,7 +139,7 @@ pub fn Modal.takes_text(m: Modal) -> bool { m.fields.len() > 0 || m.kind is .Fla
 pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump | .GitFilter }
 
 /// The status bar calls the ones without a text field `MODAL`.
-pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate | .Quotas | .Captures | .Recording }
+pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate | .Quotas | .Captures | .Recording | .Picture }
 
 pub fn App.open_modal(mut a: App, move m: Modal) {
     if !m.kind.is_overlay() { m.back = if a.focus is .Settings | .Git { a.focus } else { .Navigation } }
@@ -253,7 +255,7 @@ pub fn App.option_count(a: App) -> u64 {
         .UpdateAvailable => 2,
         .PageSizes => m.count,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
-            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas | .TurnReview => 0,
+            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas | .TurnReview | .Picture => 0,
     }
 }
 
@@ -303,7 +305,7 @@ priv fn App.after_edit(mut a: App) {
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
             | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate | .GitFilter | .GitCommit
-            | .SettingText | .Quotas | .PageSizes | .TurnReview | .Captures | .Recording => {}
+            | .SettingText | .Quotas | .PageSizes | .TurnReview | .Captures | .Recording | .Picture => {}
     }
 }
 

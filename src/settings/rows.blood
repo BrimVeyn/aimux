@@ -79,7 +79,7 @@ struct Told {
     restart: bool = false,
 }
 
-const TOLD: [Told; 40] = [
+const TOLD: [Told; 41] = [
     Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
     Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
     Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
@@ -106,6 +106,7 @@ const TOLD: [Told; 40] = [
     Told { id: "multiRepo.enabled", label: "Multi-repo", description: "Aggregate the status of git repos nested under the project." },
     Told { id: "multiRepo.maxDepth", label: "Multi-repo depth", description: "How far below the project to look for them. 1 = its direct children." },
     Told { id: "captures.offer", label: "Offer new captures", description: "Says when a screenshot or a recording was saved, and attaches it to the assistant in front on a key." },
+    Told { id: "captures.conversation", label: "Pictures in the conversation", description: "Shows the pictures Claude's tools return where they were taken. In Claude's classic screen this needs the Claude Code hooks; full screen, Claude draws them itself." },
     Told { id: "captures.folder", label: "Captures folder", description: "Where to look for them. All pictures and recordings in a folder named here count.", placeholder: "where the system saves them" },
     Told { id: "captures.shortcut", label: "Capture shortcut", description: "Captures from any application, for the assistant last in front. Empty turns it off.", placeholder: "off" },
     Told { id: "snippets.triggerChar", label: "Snippet trigger", description: "Type this, then a trigger, to expand a snippet. One character." },
@@ -271,7 +272,7 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
         Section { id: "setup", label: "Setup", glyph: "✦", rows: setup },
         Section { id: "workspace", label: "Workspaces", glyph: "⌂", rows: bases },
         Section { id: "git", label: "Git", glyph: "⎇", rows: git },
-        Section { id: "captures", label: "Captures", glyph: "▣", rows: all_stored(c, ["captures.shortcut", "captures.offer", "captures.folder", "pageCaptures.sizes", "pageCaptures.browser"]) },
+        Section { id: "captures", label: "Captures", glyph: "▣", rows: all_stored(c, ["captures.shortcut", "captures.offer", "captures.folder", "captures.conversation", "pageCaptures.sizes", "pageCaptures.browser"]) },
         Section { id: "commands", label: "Commands", glyph: "❯", rows: commands },
         Section { id: "editor", label: "Editor", glyph: "✎", rows: all_stored(c, ["externalEditor.command", "externalEditor.kind"]) },
         Section { id: "statusBar", label: "Status bar", glyph: "▬", rows: all_stored(c, ["statusBar.separator", "statusBar.hints", "statusBar.aiUsage.enabled", "statusBar.aiUsage.pollSeconds"]) },

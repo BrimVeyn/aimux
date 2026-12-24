@@ -20,6 +20,11 @@ pub struct HookEvent {
     /// The tool it used, in a `PostToolUse`, and the file it edited with it.
     pub tool: str = "",
     pub file: Option<str> = .None,
+    /// How many pictures its tool answered, and whether Claude draws small versions of them where it has the screen to itself.
+    pub pictures: u64 = 0,
+    pub thumbnails: bool = true,
+    /// A subagent made the call, by what newer versions say; it is then not in the conversation.
+    pub apart: bool = false,
 }
 
 priv struct Caller {
@@ -38,6 +43,10 @@ pub struct Door {
     priv callers: Vec<Caller>,
     /// What came in since these were last cleared.
     pub events: Vec<HookEvent>,
+    /// Where the hook is to keep pictures; empty until the daemon says.
+    pub pictures_dir: str = "",
+    /// The tabs with room for pictures between their lines, and whether each has the screen to itself.
+    pub roomy: Vec<(str, bool)> = [],
 }
 
 pub fn Door.open() -> Door needs { std.sys.Net } fails { std.sys.IoError } {
@@ -184,7 +193,8 @@ priv fn Door.answer(mut d: Door, path: str, body: str) -> (u64, str) {
     match read_hook(body) {
         .Ok(event) => {
             d.events.push(event.clone())
-            (200, "ok")
+            if event.pictures == 0 || d.pictures_dir == "" { return (200, "ok") }
+            (200, "pictures\n${if has_room(event, d.roomy) { "rows" } else { "none" }}\n${d.pictures_dir}")
         }
         .Err(problem) => (400, problem.clone())
     }
@@ -204,5 +214,14 @@ pub fn read_hook(body: str) -> Result<HookEvent, str> {
         let input = aimux.json.get(v, "tool_input")
         file = aimux.json.get_text(input, if tool == "NotebookEdit" { "notebook_path" } else { "file_path" })
     }
-    .Ok(HookEvent { tool, file, tab, name, from_subagent: (aimux.json.get_text(v, "parent_tool_use_id") ?? "").len() > 0, prompt })
+    let from_subagent = (aimux.json.get_text(v, "parent_tool_use_id") ?? "") != ""
+    let apart = (aimux.json.get_text(v, "agent_id") ?? "") != ""
+    .Ok(HookEvent { tool, file, tab, name, from_subagent, prompt, apart, pictures: (aimux.json.get_num(v, "aimuxPictures") ?? 0.0).to_u64(), thumbnails: aimux.json.get_bool(v, "aimuxThumbnails") ?? true })
+}
+
+/// Whether Claude is to leave lines free for the pictures of an event: where they can be drawn, and where
+/// it does not draw them itself. `roomy` is as in `Door`.
+pub fn has_room(e: HookEvent, roomy: Vec<(str, bool)>) -> bool {
+    for r in roomy { if r.0 == e.tab { return !e.from_subagent && !e.apart && !(r.1 && e.thumbnails) } }
+    false
 }

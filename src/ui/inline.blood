@@ -1,0 +1,161 @@
+/// Pictures between the lines of a conversation, in Claude's classic screen. Claude itself leaves the
+/// lines free, asked by its hook, and every one of them says which picture it is for: so there is
+/// nothing to remember here, and scrolling, redrawing and resizing are Claude's business.
+namespace aimux.ui
+
+/// Keys of the pictures held for it.
+const INLINE: str = "inline:"
+/// What remembers that they were offered.
+const OFFERED: str = "conversationPicturesOffered"
+/// Out of sight for this long, a picture is let go of; it is read again when it comes back.
+const INLINE_MS: i64 = 60000
+const INLINE_SIDE: u64 = 800
+const WIDEST: i64 = 60
+
+/// A picture asked for by its key, and what is known of it.
+pub struct Asked {
+    pub key: str,
+    pub size: Option<(i64, i64)> = .None,
+    pub why: str = "",
+    pub seen_at: i64 = 0,
+}
+
+/// The size of a held picture. `None` while it is being read.
+fn Ui.held_picture(mut u: Ui, key: str, move source: Source) -> Option<Result<(i64, i64), str>> {
+    for i in 0..u.asked.len() {
+        if u.asked[i].key != key { continue }
+        u.asked[i].seen_at = u.now
+        if u.asked[i].size is .Some(s) { return .Some(.Ok(s)) }
+        return if u.asked[i].why != "" { .Some(.Err(u.asked[i].why.clone())) } else { .None }
+    }
+    u.asked.push(Asked { key: key.clone(), seen_at: u.now })
+    u.start(.Draw { name: key.clone(), source: move source })
+    .None
+}
+
+/// Takes a picture made for it. Whether it was one.
+fn Ui.hear_held(mut u: Ui, key: str, drawing: Drawing) -> bool {
+    if !key.starts_with(INLINE) && !key.starts_with(VIEWED) { return false }
+    for i in 0..u.asked.len() {
+        if u.asked[i].key != key { continue }
+        match drawing {
+            .Ready { data, width, height } => {
+                u.asked[i].size = .Some((width, height))
+                hold_picture(mut u, key, data, width.to_u32(), height.to_u32())
+            }
+            .Refused { reason } => u.asked[i].why = reason.clone(),
+        }
+    }
+    true
+}
+
+fn Ui.drop_held(mut u: Ui, start: str) {
+    for a in u.asked { if a.key.starts_with(start) { release_picture(mut u, a.key) } }
+    u.asked.retain { a => !a.key.starts_with(start) }
+}
+
+/// Draws a held picture over a part of the screen.
+fn Ui.draw_held(mut u: Ui, key: str, r: aimux.state.Rect) {
+    let size: (i64, i64) = (0, 0)
+    for a in u.asked { if a.key == key && a.size is .Some(s) { size = s } }
+    let (rows, cols) = (r.h.to_u64(), r.w.to_u64())
+    u.draw_picture("", "$key|${rows}x$cols", aimux.pictures.Shown {
+        name: 0, row: 0, col: 0, rows, cols, width: size.0.to_u32(), height: size.1.to_u32(), part: .Cells { row: 0, col: 0, rows, cols },
+    }, r)
+}
+
+/// Finds the lines left free in a tab and pins their pictures there, and takes the marks off the screen.
+fn Ui.fill_rows(mut u: Ui, i: u64, screen: aimux.ipc.Screen, r: aimux.state.Rect) {
+    if u.app.tabs[i].assistant != "claude" { return }
+    let p = u.palette()
+    let tab = u.app.tabs[i].id.clone()
+    unpin_pictures(mut u, tab)
+    if u.offers_rows(i) && screen.lines.any({ l => names_picture(l.text()) }) { u.offer_rows() }
+    let shown = u.draws_pictures() && u.config.flag("captures.conversation")
+    let done: Vec<(u64, i64)> = []
+    for n in 0..screen.lines.len() {
+        let y = r.y + n.to_i64()
+        if y >= r.y + r.h { break }
+        let .Some((id, row, col)) = aimux.captures.read_tag(screen.lines[n].text()) else { continue }
+        let left = col.to_i64()
+        u.canvas.blank(area(r.x + left, y, std.num.min(aimux.captures.TAG_WIDTH, r.w - left), 1))
+        if row == 0 && n > 0 { u.tidy_heading(r, n - 1, screen) }
+        let top = n.to_i64() - row.to_i64()
+        if (done.any { d => d.0 == id && d.1 == top }) { continue }
+        done.push((id, top))
+        let key = "$INLINE$id"
+        let room = area(0, 0, std.num.min(WIDEST, r.w - left - 1), aimux.captures.ROWS.to_i64())
+        if room.w < 4 { continue }
+        let label = if !shown { "(a picture)" } else {
+            match u.held_picture(key, .Kept { tab: tab.clone(), session: u.app.tabs[i].session.clone(), id, side: INLINE_SIDE }) {
+                .None => "",
+                .Some(.Err(why)) => "($why)",
+                .Some(.Ok((w, h))) => {
+                    let at = u.media.fit(room, w, h, true)
+                    pin_picture(mut u, tab, key, screen.viewport_y + top, left, at.h.to_u64(), at.w.to_u64())
+                    ""
+                }
+            }
+        }
+        if label != "" && row == 0 { let _ = u.canvas.text(r.x + left, y, room.w, label, p.muted, PLAIN) }
+    }
+}
+
+/// Whether the pictures of this tab could be drawn between its lines, were it not for the hooks.
+fn Ui.offers_rows(u: Ui, i: u64) -> bool {
+    !u.rows_offered && !u.config.flag("integrations.claudeHooks") && u.config.flag("captures.conversation") && u.draws_pictures()
+        && u.app.tabs[i].assistant == "claude" && !u.app.tabs[i].modes.alternate_buffer
+}
+
+/// Said once in a profile's life; the switch is the user's.
+fn Ui.offer_rows(mut u: Ui) {
+    u.rows_offered = true
+    if aimux.json.has(u.prefs.raw, OFFERED) { return }
+    aimux.json.set(mut u.prefs.raw, OFFERED, aimux.json.boolean(true))
+    u.save()
+    let keys = u.keys_of("comment-picture")
+    u.toasts.push(Toast {
+        tone: .Info, title: "Claude's pictures can show in the conversation", since: u.now, stay: 15000,
+        text: "Turn on the Claude Code hooks in Settings › Integrations.${if keys == "" { "" } else { " $keys opens the last picture either way." }}",
+    })
+}
+
+/// The line under a tool's call when it read a picture: its name.
+fn names_picture(line: str) -> bool {
+    let t = line.trim()
+    if !t.starts_with("⎿") { return false }
+    let low = std.text.ascii_lower_str(t)
+    for end in [".png", ".jpg", ".jpeg", ".webp", ".gif"] { if low.ends_with(end) { return true } }
+    false
+}
+
+/// Above the picture Claude names the hook that asked for the room, which says nothing to the reader.
+priv fn Ui.tidy_heading(mut u: Ui, r: aimux.state.Rect, n: u64, screen: aimux.ipc.Screen) {
+    let text = screen.lines[n].text()
+    let from = std.text.find(text, "PostToolUse:") ?? { return }
+    let to = std.text.find(text, " says: ") ?? { return }
+    if to < from { return }
+    let left = std.text.str_width(text[0..from]).to_i64()
+    let word = text[to + 7..text.len()].trim_end()
+    let y = r.y + n.to_i64()
+    u.canvas.blank(area(r.x + left, y, std.num.min(std.text.str_width(text.trim_end()).to_i64(), r.w) - left, 1))
+    let keys = u.keys_of("comment-picture")
+    let _ = u.canvas.text(r.x + left, y, r.w - left, if keys == "" { word } else { "$word · $keys to comment" }, u.palette().muted, PLAIN)
+}
+
+/// Blanks cells and leaves what is behind them.
+fn Canvas.blank(mut c: Canvas, r: aimux.state.Rect) {
+    for y in r.y..r.y + r.h {
+        for x in r.x..r.x + r.w {
+            if x < 0 || y < 0 || x >= c.cols() || y >= c.rows() { continue }
+            c.put_glyph(x.to_u64(), y.to_u64(), 32)
+        }
+    }
+}
+
+/// Lets go of what has not been seen for a while.
+fn Ui.forget_unseen(mut u: Ui) {
+    let now = u.now
+    for a in u.asked { if a.key.starts_with(INLINE) && now - a.seen_at > INLINE_MS { release_picture(mut u, a.key) } }
+    u.asked.retain { a => !a.key.starts_with(INLINE) || now - a.seen_at <= INLINE_MS }
+}

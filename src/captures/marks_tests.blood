@@ -1,0 +1,26 @@
+/// Numbers on pictures, and what is said under them.
+namespace aimux.captures
+
+test "numbers are drawn beside their place, inside the picture, on any ground" {
+    for ground in [0u8, 128, 255] {
+        let p = image.Image { w: 600, h: 400, pixels: Vec.filled(960000, ground) }
+        let out = draw_marks(p, [Mark { x: 0.5, y: 0.5, text: "" }, Mark { x: 0.0, y: 0.0, text: "" }, Mark { x: 1.0, y: 1.0, text: "" }])
+        assert out.w == 600 && out.h == 400
+        let centre = (200u64 * 600 + 300) * 4
+        assert out.pixels[centre] == FILL[0] && out.pixels[centre + 1] == FILL[1]
+        // Far from any mark nothing changed.
+        assert out.pixels[(20u64 * 600 + 500) * 4] == ground
+        let light: u64 = 0
+        let dark: u64 = 0
+        for i in 0..240000u64 { if out.pixels[i * 4] == 255 { light += 1 }; if out.pixels[i * 4] == 20 { dark += 1 } }
+        assert light > 300 && dark > 200
+    }
+}
+
+test "remarks go under their numbers" {
+    let one = Mark { x: 0.0, y: 0.0, text: " too\nwide " }
+    let two = Mark { x: 0.0, y: 0.0, text: "" }
+    assert about_marks([[one.clone(), two.clone()]]) == "My remarks, by the numbers drawn on the image: (1) too wide; (2) look here."
+    assert about_marks([[one.clone()], [], [two]]) == "Image 1, by the numbers drawn on it: (1) too wide. Image 3, by the numbers drawn on it: (1) look here."
+    assert about_marks([[]]) == ""
+}

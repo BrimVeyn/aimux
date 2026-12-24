@@ -56,7 +56,7 @@ Windows that open over the interface have modes of their own:
 - `modal.turn-review`, `modal.rename-tab`, `modal.split-picker`, `modal.flash-jump`
 - `modal.snippet-picker.filtering`, `modal.snippet-editor`
 - `modal.theme-picker.filtering`, `modal.help.filtering`, `modal.quotas`
-- `modal.page-sizes`, `modal.captures`, `modal.recording`, `modal.recording.note`
+- `modal.page-sizes`, `modal.captures`, `modal.recording`, `modal.recording.note`, `modal.picture`, `modal.picture.note`
 - `modal.settings-search.filtering`, `modal.setting-text`
 - `modal.git-file-filter`, `modal.git-commit`, `modal.git-commit.confirm`,
   `modal.git-commit.generating`
@@ -204,9 +204,10 @@ Navigation and diff scroll keys (`j`/`k`, `Ctrl+N`/`Ctrl+P`, `h`/`l`, arrows,
 
 ### Sharing images
 
-`Leader+s`, `Leader+a` and `Leader+g` are the actions `take-capture`, `attach-capture` and `open-captures`,
-in `navigation` and `terminal-input`. The captures have the mode `modal.captures`, the frames of a
-recording `modal.recording`, and its line of text `modal.recording.note`. See
+`Leader+s`, `Leader+a`, `Leader+g` and `Leader+v` are the actions `take-capture`, `attach-capture`,
+`open-captures` and `comment-picture`, in `navigation` and `terminal-input`. The captures have the mode `modal.captures`, the frames of a
+recording `modal.recording`, and its line of text `modal.recording.note`. A picture seen large has the mode
+`modal.picture`, and a remark being typed `modal.picture.note`. See
 [Sharing images](sharing-images.md).
 
 ### `git-log`
