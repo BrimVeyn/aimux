@@ -74,12 +74,11 @@ answers with one of `feat` `fix` `refactor` `perf` `docs` `test` `chore` `ci`
 placeholder beats inventing a convention.
 
 Your repo has its own convention? Write it down under **Settings → Automation →
-Branch naming rules**, or in `aimux.config.ts`:
+Branch naming rules**, or in `aimux.toml`:
 
-```ts
-autoRename: {
-  branchInstructions: 'Prefix with the Jira ticket from the prompt: ABC-123/short-subject',
-},
+```toml
+[auto_rename]
+branch_instructions = "Prefix with the Jira ticket from the prompt: ABC-123/short-subject"
 ```
 
 The rules are added to the naming prompt and take precedence over the built-in
