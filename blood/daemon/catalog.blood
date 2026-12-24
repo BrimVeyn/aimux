@@ -1,0 +1,89 @@
+/// Changes to `aimux-projects.json` made here, for when no UI is attached; with one attached the
+/// change is left to it, as it holds the open project's state.
+namespace aimux.daemon
+
+/// Why a change was not made.
+pub struct Denied { pub message: str }
+
+priv fn deny(message: str) fails { Denied } { fail Denied { message: message.clone() } }
+
+priv fn save(projects: Vec<aimux.catalog.ProjectRecord>) needs { std.sys.Env, std.sys.Fs } fails { Denied } {
+    try {
+        aimux.catalog.save_projects(projects)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Denied { message: "could not save the projects: ${aimux.files.why(kind)}" },
+    }
+}
+
+priv fn index_of(projects: Vec<aimux.catalog.ProjectRecord>, id: str) -> u64 fails { Denied } {
+    for i in 0..projects.len() { if projects[i].id == id { return i } }
+    fail Denied { message: "project not found: $id" }
+}
+
+/// Adds a project and returns its id.
+pub fn create_project(name: str, path: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Denied } {
+    let projects = aimux.catalog.load_projects().projects
+    let now = aimux.ids.now_iso()
+    let p = aimux.catalog.ProjectRecord {
+        id: aimux.ids.prefixed("project"), name: name.clone(), project_path: path.clone(), created_at: now.clone(),
+        updated_at: now.clone(), last_opened_at: now, snapshot: .Some(aimux.catalog.empty_snapshot()),
+    }
+    let id = p.id.clone()
+    if path is .Some(at) && at.len() > 0 {
+        let w = aimux.catalog.primary_workspace(at)
+        p.active_workspace_id = .Some(w.id.clone())
+        p.workspaces = .Some([move w])
+    }
+    projects.push(aimux.catalog.ensure_workspaces(move p))
+    save(projects)?
+    id
+}
+
+pub fn require_project(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Denied } {
+    let _ = index_of(aimux.catalog.load_projects().projects, id)?
+}
+
+/// Makes a project the one opened last.
+pub fn touch_project(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Denied } {
+    let projects = aimux.catalog.load_projects().projects
+    let i = index_of(projects, id)?
+    projects[i].last_opened_at = aimux.ids.now_iso()
+    save(projects)?
+}
+
+pub fn remove_project(id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Denied } {
+    let projects = aimux.catalog.load_projects().projects
+    let _ = projects.try_remove(index_of(projects, id)?)
+    save(projects)?
+}
+
+pub fn add_workspace(project: str, workspace: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Denied } {
+    let projects = aimux.catalog.load_projects().projects
+    let i = index_of(projects, project)?
+    let invalid = "addWorkspaceRecord.workspace must be a WorkspaceRecord"
+    let value = std.json.Value.parse(workspace) ?? .Null
+    let w = try {
+        aimux.catalog.WorkspaceRecord.read(value)?
+    } catch {
+        aimux.catalog.Unreadable {} => fail Denied { message: invalid },
+    }
+    if projects[i].workspace(w.id) is .Some(_) { deny("workspace already exists: ${w.id}")? }
+    let all = projects[i].workspaces.clone() ?? []
+    all.push(move w)
+    projects[i].workspaces = .Some(move all)
+    projects[i].updated_at = aimux.ids.now_iso()
+    save(projects)?
+}
+
+pub fn remove_workspace(project: str, workspace: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Denied } {
+    let projects = aimux.catalog.load_projects().projects
+    let i = index_of(projects, project)?
+    if projects[i].workspace(workspace) is .None { deny("workspace not found: $workspace")? }
+    let left: Vec<aimux.catalog.WorkspaceRecord> = []
+    for w in projects[i].workspaces.clone() ?? [] { if w.id != workspace { left.push(w.clone()) } }
+    projects[i].workspaces = .Some(move left)
+    if projects[i].active_workspace_id is .Some(id) && id == workspace { projects[i].active_workspace_id = .None }
+    if projects[i].snapshot is .Some(s) { projects[i].snapshot = .Some(aimux.catalog.prune_workspace(s, workspace)) }
+    projects[i].updated_at = aimux.ids.now_iso()
+    save(projects)?
+}

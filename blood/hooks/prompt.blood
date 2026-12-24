@@ -1,0 +1,195 @@
+/// Finds the prompts a user sends to an assistant: from the program's own hooks where it has them,
+/// else by following what is typed. The typed text is edited here the way a shell line is, and given
+/// up as soon as a key does something that cannot be followed, such as recalling history.
+namespace aimux.hooks
+
+priv const MAX_PROMPT: u64 = 8000
+
+@derive(Copy, Eq, Show)
+pub enum Origin { Hook, Keystrokes }
+
+pub fn Origin.name(o: Origin) -> str { if o is .Hook { "hook" } else { "keystrokes" } }
+
+/// The line being typed in one tab.
+pub struct Typed {
+    priv chars: Vec<std.text.Char>,
+    priv cursor: u64,
+    priv escape: str,
+    priv pasting: bool,
+    /// What is on the line is not known any more; the next Enter submits something unseen.
+    priv lost: bool,
+}
+
+pub fn Typed.new() -> Typed { Typed { chars: [], cursor: 0, escape: "", pasting: false, lost: false } }
+
+/// Follows some input. Returns the prompt when the input submits one that is known.
+pub fn Typed.feed(mut t: Typed, input: str) -> Option<str> {
+    for c in input.chars() {
+        let code: u32 = c
+        if t.escape.len() > 0 {
+            t.feed_escape(c)
+            continue
+        }
+        if code == 27 {
+            t.escape = "\u{1b}"
+            continue
+        }
+        if t.pasting {
+            t.insert(if code == 13 { std.text.Char('\n') } else { c })
+            continue
+        }
+        match code {
+            13 | 10 => {
+                let lost = t.lost
+                let prompt = std.text.trim(t.text())
+                t.reset()
+                if lost { return .None }
+                if prompt.len() > 0 { return .Some(prompt) }
+            }
+            127 | 8 => t.backspace()
+            1 => t.cursor = 0
+            5 => t.cursor = t.chars.len()
+            2 => t.move_by(-1)
+            6 => t.move_by(1)
+            4 => t.delete()
+            11 => t.chars.truncate(t.cursor)
+            21 => {
+                t.chars.clear()
+                t.cursor = 0
+            }
+            23 => t.delete_word()
+            3 => t.reset()
+            12 => {}
+            _ => if code < 32 { t.lose() } else { t.insert(c) }
+        }
+    }
+    .None
+}
+
+priv fn Typed.reset(mut t: Typed) { t = Typed.new() }
+
+priv fn Typed.lose(mut t: Typed) {
+    t.chars.clear()
+    t.cursor = 0
+    t.lost = true
+}
+
+priv fn Typed.text(t: Typed) -> str {
+    let out = ""
+    for c in t.chars { out.push(std.text.from_scalar(c)) }
+    out
+}
+
+priv fn Typed.insert(mut t: Typed, c: std.text.Char) {
+    if t.chars.len() >= MAX_PROMPT { return }
+    t.chars.insert(t.cursor, c) ?? ()
+    t.cursor += 1
+}
+
+priv fn Typed.delete(mut t: Typed) {
+    if t.cursor < t.chars.len() { let _ = t.chars.try_remove(t.cursor) }
+}
+
+priv fn Typed.backspace(mut t: Typed) {
+    if t.cursor == 0 { return }
+    t.cursor -= 1
+    t.delete()
+}
+
+priv fn Typed.delete_word(mut t: Typed) {
+    while t.cursor > 0 && std.text.is_whitespace(t.chars[t.cursor - 1]) { t.backspace() }
+    while t.cursor > 0 && !std.text.is_whitespace(t.chars[t.cursor - 1]) { t.backspace() }
+}
+
+priv fn Typed.move_by(mut t: Typed, by: i64) {
+    let to = std.num.clamp(t.cursor.to_i64() + by, 0, t.chars.len().to_i64())
+    t.cursor = to.to_u64()
+}
+
+priv fn Typed.feed_escape(mut t: Typed, c: std.text.Char) {
+    t.escape.push(std.text.from_scalar(c))
+    let seq = t.escape.clone()
+    let code: u32 = c
+    if seq.len() == 2 && (code == 13 || code == 10) {
+        t.escape = ""
+        t.insert(std.text.Char('\n'))
+        return
+    }
+    if seq.starts_with("\u{1b}]") {
+        if code == 7 || seq.ends_with("\u{1b}\\") { t.escape = "" }
+        return
+    }
+    if seq.starts_with("\u{1b}O") {
+        if seq.len() < 3 { return }
+        t.escape = ""
+        t.follow(code, 1)
+        return
+    }
+    if !seq.starts_with("\u{1b}[") {
+        t.escape = ""
+        t.lose()
+        return
+    }
+    if seq.len() == 2 || code < 64 || code > 126 { return }
+    t.escape = ""
+    let params = seq[2..seq.len() - 1].clone()
+    let fields = params.split(";")
+    if code == 126 {
+        match params {
+            "200" => { t.pasting = true; return }
+            "201" => { t.pasting = false; return }
+            "1" => { t.cursor = 0; return }
+            "4" => { t.cursor = t.chars.len(); return }
+            "3" => { t.delete(); return }
+            _ => {}
+        }
+    }
+    // Shift+Enter, as kitty and as xterm send it.
+    let kitty = code == 117 && fields[0] == "13"
+    let xterm = code == 126 && fields[0] == "27" && fields.len() > 2 && fields[2] == "13"
+    if kitty || xterm {
+        t.insert(std.text.Char('\n'))
+        return
+    }
+    // Moving by words, whose edges every program sets itself.
+    if (code == 67 || code == 68) && params.contains(";") {
+        t.lose()
+        return
+    }
+    t.follow(code, std.num.max(std.num.parse_i64(fields[0]) ?? 1, 1))
+}
+
+priv fn Typed.follow(mut t: Typed, final: u32, count: i64) {
+    match final {
+        65 | 66 => t.lose()
+        68 => t.move_by(-count)
+        67 => t.move_by(count)
+        72 => t.cursor = 0
+        70 => t.cursor = t.chars.len()
+        _ => {}
+    }
+}
+
+priv struct Source {
+    typed: Typed,
+    /// The program reports its prompts itself, so its keystrokes are not looked at any more.
+    hooked: bool,
+}
+
+/// The prompts of every tab.
+pub struct Prompts { priv tabs: Map<str, Source> }
+
+pub fn Prompts.new() -> Prompts { Prompts { tabs: Map.new() } }
+
+/// Follows input written to a tab; returns the prompt it submits.
+pub fn Prompts.typed(mut p: Prompts, tab: str, input: str) -> Option<str> {
+    let source = p.tabs.remove(tab) ?? Source { typed: Typed.new(), hooked: false }
+    let prompt: Option<str> = if source.hooked { .None } else { source.typed.feed(input) }
+    p.tabs.insert(tab.clone(), move source)
+    prompt
+}
+
+/// Notes that a tab's program reports prompts by itself.
+pub fn Prompts.hooked(mut p: Prompts, tab: str) { p.tabs.insert(tab.clone(), Source { typed: Typed.new(), hooked: true }) }
+
+pub fn Prompts.forget(mut p: Prompts, tab: str) { let _ = p.tabs.remove(tab) }

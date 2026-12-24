@@ -1,0 +1,1036 @@
+/// The daemon: every UI and command connects here. It knows all tabs of all projects, passes what
+/// clients ask on to the terminal manager, and tells them what happens. One thread and one readiness
+/// queue; a client that waits for the manager holds up nobody but itself.
+namespace aimux.daemon
+
+priv const READ_CHUNK_CLIENT: u64 = 65536
+
+/// How often the screens are looked at for what the assistants are doing.
+priv const TICK_NS: u64 = 500000000
+
+/// A client this far behind is not reading any more.
+priv const MAX_BACKLOG: u64 = 67108864
+
+priv struct Client {
+    /// Names the connection for good, where a descriptor is soon used again.
+    serial: u64,
+    fd: i32,
+    inbox: aimux.protocol.Inbox,
+    outbox: std.bytes.Bytes,
+    version: Option<u64>,
+    project: Option<str>,
+    /// It has no screen: see `aimux.ipc.Request.Attach`.
+    thin: bool,
+    follows: bool,
+    /// A request of its is not answered yet; the ones behind it wait their turn.
+    busy: bool,
+}
+
+/// What to do with the manager's answer to a request.
+priv enum Then {
+    Nothing,
+    Ok,
+    Attach { project: str },
+    Create { project: str, tab: aimux.ipc.Tab },
+    SetActive { project: str, tab: Option<str> },
+    Write { tab: str, data: str },
+    /// One of the tabs a removed workspace leaves; the last one answers.
+    Sweep,
+}
+
+priv struct Pending {
+    id: u64,
+    kind: str,
+    client: u64,
+    request: str,
+    then: Then,
+    deadline: u64,
+}
+
+/// A question on its way through a UI.
+priv struct Asked {
+    call: str,
+    verb: str,
+    client: u64,
+    request: str,
+    deadline: u64,
+}
+
+priv enum Whom {
+    Everyone,
+    /// Those that shook hands.
+    Greeted,
+    Project { id: str },
+    /// Those with a screen.
+    Uis,
+}
+
+priv struct Server {
+    poll: std.sys.Poller,
+    listener: i32,
+    signals: i32,
+    clients: Vec<Client>,
+    last_serial: u64,
+    /// Descriptors in the queue, and whether each is also watched for writing.
+    watched: Map<i32, bool>,
+    link: Link,
+    pending: Vec<Pending>,
+    asked: Vec<Asked>,
+    last_call: u64,
+    registry: Registry,
+    active: Map<str, Option<str>>,
+    sizes: Map<str, (u64, u64)>,
+    watch: aimux.status.Watch,
+    prompts: aimux.hooks.Prompts,
+    renamer: aimux.hooks.Renamer,
+    door: aimux.hooks.Door,
+    hook_file: str,
+    next_tick: u64,
+}
+
+/// Runs until told to stop. Returns 1 when another daemon already serves this profile.
+pub fn run(move rename: aimux.hooks.RenameConfig) -> u8 needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let dir = aimux.paths.runtime_dir()
+    aimux.paths.ensure_private_dir(dir)
+    let path = aimux.ipc.daemon_socket()
+    if aimux.ipc.answers(path) {
+        let pid = if aimux.ipc.socket_owner(path) is .Some(n) { " (pid $n)" } else { "" }
+        std.sys.Stdio.eprintln("aimux daemon already running$pid")
+        return 1
+    }
+    for left in ["daemon.sock", "daemon.handoff.json", "daemon.old.sock"] { std.sys.Fs.remove("$dir/$left") ?? () }
+    let link = Link.new()
+    if link.open() is .Some(problem) {
+        std.sys.Stdio.eprintln("aimux daemon: $problem")
+        return 1
+    }
+    try {
+        serve(dir, path, move link, move rename)?
+        0
+    } catch {
+        std.sys.IoError { kind, path: at } => {
+            std.sys.Stdio.eprintln("aimux daemon: ${std.sys.io(kind, at)}")
+            1
+        }
+    }
+}
+
+priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.RenameConfig) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Term, .Int])?
+    defer { signals.close() ?? () }
+    let signal_fd = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { -1 }
+    let door = aimux.hooks.Door.open() ?? aimux.hooks.Door.shut()
+    let hook_file = ""
+    if door.listener >= 0 {
+        hook_file = "$dir/claude-hook.url"
+        write_private(hook_file, door.url())
+    }
+    let listener = std.sys.Unix.listen(path, 64)?
+    defer std.sys.Net.close_quiet(move listener)
+    // Unlinked first on the way out, so nobody connects to a daemon that is leaving.
+    defer { for name in ["daemon.sock", "daemon.pid", "daemon.version", "claude-hook.url"] { std.sys.Fs.remove("$dir/$name") ?? () } }
+    aimux.paths.chmod(path, 384)
+    std.sys.Net.set_nonblocking(listener, true)?
+    write_private("$dir/daemon.pid", "${std.sys.Process.pid()}")
+    write_private("$dir/daemon.version", process_version())
+
+    let s = Server {
+        poll: std.sys.Poll.open()?,
+        listener: listener.borrow().raw_fd(),
+        signals: signal_fd,
+        clients: [],
+        last_serial: 0,
+        watched: Map.new(),
+        link: move link,
+        pending: [],
+        asked: [],
+        last_call: 0,
+        registry: Registry { tabs: [] },
+        active: Map.new(),
+        sizes: Map.new(),
+        watch: aimux.status.Watch.new(aimux.paths.env_ms("AIMUX_TURN_SETTLE_MS", aimux.status.DEFAULT_SETTLE_MS)),
+        prompts: aimux.hooks.Prompts.new(),
+        renamer: aimux.hooks.Renamer.new(move rename),
+        door: move door,
+        hook_file,
+        next_tick: 0,
+    }
+    s.watch_fd(s.listener, false)
+    if signal_fd >= 0 { s.watch_fd(signal_fd, false) }
+    s.tell_audience(false)
+    let failed: Option<std.sys.IoError> = try {
+        s.loop_until_told()?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    let Server { poll, clients, link, renamer, door, .. } = move s
+    renamer.shut_down()
+    link.close()
+    door.close()
+    for c in clients { close_fd(c.fd) }
+    std.sys.Poll.close(mut poll) ?? ()
+    if failed is .Some(err) { fail err }
+}
+
+priv fn process_version() -> str { "blood-${aimux.VERSION}" }
+
+priv fn write_private(path: str, text: str) needs { aimux.paths.Posix, std.sys.Fs } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) ?? ()
+    aimux.paths.chmod(path, 384)
+}
+
+priv fn close_fd(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(move std.os.from_raw(fd)) }
+
+// ---- The loop
+
+/// Watches `fd` for reading, and for writing when `writing`; does nothing if it already is.
+priv fn Server.watch_fd(mut s: Server, fd: i32, writing: bool) needs { std.sys.Poll } {
+    let interest = std.sys.Interest.of(.Readable)
+    if writing { interest = interest.with(.Writable) }
+    let token = std.sys.Token { raw: fd.to_u64() }
+    match s.watched.get_cloned(fd) {
+        .Some(before) => {
+            if before == writing { return }
+            std.sys.Poll.modify(mut s.poll, fd, token, interest) ?? ()
+        }
+        .None => std.sys.Poll.register(mut s.poll, fd, token, interest) ?? ()
+    }
+    s.watched.insert(fd, writing)
+}
+
+/// Has to come before `fd` is closed, or at the latest before it is used again.
+priv fn Server.unwatch_fd(mut s: Server, fd: i32) needs { std.sys.Poll } {
+    if s.watched.remove(fd) is .Some(_) { std.sys.Poll.deregister(mut s.poll, fd) ?? () }
+}
+
+/// How long to sleep, for ever when nothing is due.
+priv fn Server.timeout(s: Server, now: u64) -> Option<u64> {
+    let due = std.u64.MAX
+    if s.registry.tabs.len() > 0 || !s.watch.is_empty() { due = s.next_tick }
+    // Both lists are in the order things were asked, and everything has the same time to answer.
+    if s.pending.len() > 0 { due = std.num.min(due, s.pending[0].deadline) }
+    if s.asked.len() > 0 { due = std.num.min(due, s.asked[0].deadline) }
+    if s.renamer.next_due(now) is .Some(at) { due = std.num.min(due, at) }
+    if s.door.is_busy() { due = std.num.min(due, now + TICK_NS) }
+    if due == std.u64.MAX { return .None }
+    .Some(if due > now { due - now } else { 0 })
+}
+
+priv fn Server.loop_until_told(mut s: Server) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { std.sys.IoError } {
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    loop {
+        s.settle_watches()
+        let wait = s.timeout(std.sys.Clock.now())
+        let _ = std.sys.Poll.wait(mut s.poll, mut ready, wait)?
+        for i in 0..ready.len() {
+            let fd = ready[i].token.raw.to_i32()
+            if fd == s.signals { return }
+            if fd == s.listener {
+                while aimux.hooks.accept_one(s.listener) is .Some(new) { s.welcome(new) }
+            } else if fd == s.link.fd {
+                s.hear_manager()
+            } else if !s.hear_door(fd) {
+                s.hear_client(fd)
+            }
+        }
+        let now = std.sys.Clock.now()
+        s.expire(now)
+        s.rename_tabs(now)
+        if now >= s.next_tick {
+            s.next_tick = now + TICK_NS
+            s.look_around(now)
+        }
+    }
+}
+
+/// Sends what the sockets accept now, and asks to hear when they take more.
+priv fn Server.settle_watches(mut s: Server) needs { std.sys.Poll, std.sys.Net } {
+    let i: u64 = 0
+    while i < s.clients.len() {
+        let open = aimux.ipc.write_some(s.clients[i].fd, mut s.clients[i].outbox)
+        if !open || s.clients[i].outbox.len() > MAX_BACKLOG {
+            s.drop_client(i)
+            continue
+        }
+        s.watch_fd(s.clients[i].fd, s.clients[i].outbox.len() > 0)
+        i += 1
+    }
+    if s.link.is_open() {
+        let _ = s.link.flush()
+        s.watch_fd(s.link.fd, s.link.wants_write())
+    }
+    for c in s.door.watched() { s.watch_fd(c.0, c.1) }
+}
+
+// ---- Clients
+
+priv fn Server.welcome(mut s: Server, fd: i32) {
+    s.last_serial += 1
+    s.clients.push(Client {
+        serial: s.last_serial,
+        fd,
+        inbox: aimux.protocol.Inbox.new(),
+        outbox: std.bytes.Bytes.new(),
+        version: .None,
+        project: .None,
+        thin: false,
+        follows: false,
+        busy: false,
+    })
+    if s.clients.len() == 1 { s.tell_audience(true) }
+}
+
+/// Lets the manager know whether anybody is there to see screens change.
+priv fn Server.tell_audience(mut s: Server, on: bool) {
+    if !s.link.is_open() || !s.link.has("setBroadcastEnabled") { return }
+    let _ = s.link.ask("setBroadcastEnabled", "{\"enabled\":$on}")
+}
+
+priv fn Server.drop_client(mut s: Server, i: u64) needs { std.sys.Poll, std.sys.Net } {
+    let fd = s.clients[i].fd
+    s.unwatch_fd(fd)
+    close_fd(fd)
+    let _ = s.clients.try_remove(i)
+    if s.clients.len() == 0 { s.tell_audience(false) }
+}
+
+priv fn Server.client(s: Server, serial: u64) -> Option<u64> {
+    for i in 0..s.clients.len() { if s.clients[i].serial == serial { return .Some(i) } }
+    .None
+}
+
+priv fn Server.hear_client(mut s: Server, fd: i32) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let found: Option<u64> = .None
+    for i in 0..s.clients.len() { if s.clients[i].fd == fd { found = .Some(i) } }
+    let .Some(i) = found else { return }
+    let serial = s.clients[i].serial
+    let got = aimux.ipc.read_some(fd, mut s.clients[i].inbox.bytes, READ_CHUNK_CLIENT)
+    s.serve_client(serial)
+    if got is .Ended && s.client(serial) is .Some(at) { s.drop_client(at) }
+}
+
+/// Carries out what a client has asked, up to a request that needs the manager.
+priv fn Server.serve_client(mut s: Server, serial: u64) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    loop {
+        let .Some(i) = s.client(serial) else { return }
+        if s.clients[i].busy { return }
+        let frame: Option<std.bytes.Bytes> = try {
+            s.clients[i].inbox.next()?
+        } catch {
+            aimux.protocol.Refused { message, .. } => {
+                s.answer(serial, "unreadable-request", .Error { message })
+                continue
+            }
+        }
+        let .Some(payload) = frame else { return }
+        try {
+            let (id, request) = aimux.ipc.parse_request(payload.view_of())?
+            try {
+                s.handle(i, id, request)?
+            } catch {
+                Denied { message } => s.answer(serial, id, .Error { message }),
+            }
+        } catch {
+            aimux.ipc.Refused { id, message } => {
+                s.answer(serial, if id.len() > 0 { id } else { "unreadable-request" }, .Error { message })
+            }
+        }
+    }
+}
+
+/// Answers a request; nothing if the client has left.
+priv fn Server.answer(mut s: Server, serial: u64, request: str, answer: aimux.ipc.Answer) {
+    let .Some(i) = s.client(serial) else { return }
+    s.clients[i].busy = false
+    aimux.protocol.push_frame(mut s.clients[i].outbox, answer.to_json(request))
+}
+
+priv fn Server.tell(mut s: Server, whom: Whom, event: aimux.ipc.Event) {
+    let json = ""
+    for c in mut s.clients {
+        let hears = match whom {
+            .Everyone => true,
+            .Greeted => c.version is .Some(_),
+            .Project { id } => c.project is .Some(p) && p == id,
+            .Uis => c.project is .Some(_) && !c.thin,
+        }
+        if !hears { continue }
+        if json.len() == 0 { json = event.to_json() }
+        aimux.protocol.push_frame(mut c.outbox, json)
+    }
+}
+
+/// Tells the followers of the daemon's own events. Comes before the message to the other clients.
+priv fn Server.emit(mut s: Server, name: str, payload: str) needs { std.sys.Clock } {
+    let json = ""
+    for c in mut s.clients {
+        if !c.follows { continue }
+        if json.len() == 0 {
+            let event: aimux.ipc.Event = .Daemon { at: aimux.ids.now_iso(), name: name.clone(), payload: payload.clone() }
+            json = event.to_json()
+        }
+        aimux.protocol.push_frame(mut c.outbox, json)
+    }
+}
+
+/// Whether a UI is attached, which then owns the state of its project and changes to the catalog.
+priv fn Server.has_ui(s: Server) -> bool {
+    for c in s.clients { if c.project is .Some(_) && !c.thin { return true } }
+    false
+}
+
+// ---- Requests
+
+priv const EVENT_NAMES: str = "tab:status|tab:turnComplete|tab:question|tab:prompt|tab:added|tab:renamed|tab:closed|project:status|project:created|project:switched|project:closed|workspace:added|workspace:removed"
+
+/// Asks the manager on behalf of a client, which is answered when the manager has.
+priv fn Server.forward(mut s: Server, i: u64, request: str, kind: str, payload: str, move then: Then) needs { std.sys.Clock } fails { Denied } {
+    if !s.link.is_open() { deny("Terminal manager socket is unavailable")? }
+    s.clients[i].busy = true
+    s.ask_manager(s.clients[i].serial, request, kind, payload, move then)
+}
+
+priv fn Server.ask_manager(mut s: Server, client: u64, request: str, kind: str, payload: str, move then: Then) needs { std.sys.Clock } {
+    let id = s.link.ask(kind, payload)
+    s.pending.push(Pending {
+        id, kind: kind.clone(), client, request: request.clone(), then: move then,
+        deadline: std.sys.Clock.now() + aimux.ipc.ANSWER_NS,
+    })
+}
+
+/// `{"projectId":…,"tabId":…}` to add to.
+priv fn about(project: str, tab: str) -> aimux.ipc.Obj {
+    let o = aimux.ipc.Obj.new()
+    o.text("projectId", project)
+    if tab.len() > 0 { o.text("tabId", tab) }
+    o
+}
+
+priv fn Server.handle(mut s: Server, i: u64, id: str, request: aimux.ipc.Request) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Denied } {
+    let me = s.clients[i].serial
+    match request {
+        .Hello { min, max } => {
+            if min > aimux.ipc.VERSION.to_f64() || max < aimux.ipc.MIN_VERSION.to_f64() {
+                deny("No compatible app protocol version")?
+            }
+            let selected = std.num.min(aimux.ipc.VERSION, max.to_u64())
+            s.clients[i].version = .Some(selected)
+            s.answer(me, id, .Hello {
+                hello: aimux.ipc.Hello {
+                    min: aimux.ipc.MIN_VERSION,
+                    max: aimux.ipc.VERSION,
+                    selected,
+                    process_version: process_version(),
+                    app_version: .Some(aimux.VERSION),
+                    capabilities: aimux.ipc.capabilities(),
+                    manager_capabilities: s.link.capabilities.clone(),
+                    manager_version: s.link.version,
+                },
+            })
+            return
+        }
+        .Ping => { s.answer(me, id, .Ok); return }
+        .FollowEvents => {
+            s.clients[i].follows = true
+            s.answer(me, id, .Result { json: "{\"events\":${aimux.ipc.text_list(EVENT_NAMES.split("|"))},\"subscribed\":true}" })
+            return
+        }
+        .AskUi { verb, payload } => { s.ask_ui(i, id, verb, payload); return }
+        .UiReply { call, outcome } => { s.take_ui_reply(call, outcome); s.answer(me, id, .Result { json: "{}" }); return }
+        _ => {}
+    }
+    let on_tab = match request {
+        .CreateTab { .. } | .Write { .. } | .RenameTab { .. } | .ResizeClient { .. } | .ResizeTab { .. } | .Scroll { .. }
+        | .ScrollToBottom { .. } | .SetActiveTab { .. } | .CloseTab { .. } => true,
+        _ => false,
+    }
+    let project = s.clients[i].project.clone() ?? ""
+    if on_tab && project.len() == 0 { deny("No project attached")? }
+    let version = s.clients[i].version ?? { fail Denied { message: "Protocol handshake required before attach" } }
+
+    match request {
+        .Attach { version: spoken, project: wanted, cols, rows, snapshot, thin } => {
+            if spoken != version.to_f64() { deny("Protocol mismatch: client v${spoken.to_i64()}, daemon v$version")? }
+            s.attach(i, id, wanted, cols, rows, snapshot, thin)?
+        }
+        .ListTabs { project: wanted } => {
+            let answer = s.list_tabs(wanted)
+            s.answer(me, id, answer)
+        }
+        .CreateTab { tab } => s.create_tab(i, id, project, tab)?
+        .Write { tab, data } => {
+            let o = about(project, tab)
+            o.text("data", data)
+            s.forward(i, id, "write", o.finish(), .Write { tab: tab.clone(), data: data.clone() })?
+        }
+        .RenameTab { tab, title } => {
+            let known = s.registry.find(tab) is .Some(at) && s.registry.tabs[at].project == project
+            if !known { deny("Tab not found in attached project: $tab")? }
+            s.rename(tab, title.trim())
+            s.answer(me, id, .Ok)
+        }
+        .ResizeClient { cols, rows } => {
+            s.sizes.insert(project.clone(), (cols, rows))
+            s.forward(i, id, "resizeClient", sized(about(project, ""), cols, rows), .Ok)?
+        }
+        .ResizeTab { tab, cols, rows } => s.forward(i, id, "resizeTab", sized(about(project, tab), cols, rows), .Ok)?
+        .Scroll { tab, lines } => {
+            let o = about(project, tab)
+            o.number("deltaLines", lines)
+            s.forward(i, id, "scroll", o.finish(), .Ok)?
+        }
+        .ScrollToBottom { tab } => s.forward(i, id, "scrollToBottom", about(project, tab).finish(), .Ok)?
+        .SetActiveTab { tab } => {
+            let o = about(project, "")
+            o.text_or_null("tabId", tab)
+            s.forward(i, id, "setActiveTab", o.finish(), .SetActive { project: project.clone(), tab: tab.clone() })?
+        }
+        .CloseTab { tab } => {
+            s.forget_tab(project, tab, true)
+            s.forward(i, id, "closeTab", about(project, tab).finish(), .Ok)?
+        }
+        .DisposeAll => {
+            if project.len() == 0 { s.answer(me, id, .Ok); return }
+            let gone: Vec<str> = []
+            for t in s.registry.tabs { if t.project == project { gone.push(t.id.clone()) } }
+            for tab in gone { s.forget_tab(project, tab, true) }
+            let _ = s.active.remove(project)
+            let _ = s.sizes.remove(project)
+            s.forward(i, id, "disposeSession", about(project, "").finish(), .Ok)?
+        }
+        .CreateProject { .. } | .SwitchProject { .. } | .CloseProject { .. } | .AnnounceProjectSwitched { .. } => {
+            s.change_projects(request)?
+            s.answer(me, id, .Ok)
+        }
+        .AddWorkspace { project: owner, workspace } => {
+            let relayed = s.has_ui()
+            if !relayed { add_workspace(owner, workspace)? }
+            s.emit("workspace:added", "{\"projectId\":${aimux.ipc.quoted(owner)},\"workspace\":$workspace}")
+            if relayed { s.tell(.Greeted, .WorkspaceAdded { project: owner.clone(), workspace: workspace.clone() }) }
+            s.answer(me, id, .Ok)
+        }
+        .RemoveWorkspace { project: owner, workspace_id } => {
+            let relayed = s.has_ui()
+            if !relayed { remove_workspace(owner, workspace_id)? }
+            let o = about(owner, "")
+            o.text("workspaceId", workspace_id)
+            s.emit("workspace:removed", o.finish())
+            if relayed { s.tell(.Greeted, .WorkspaceRemoved { project: owner.clone(), workspace_id: workspace_id.clone() }) }
+            // The workspace's directory is on its way out; nothing may go on running in it.
+            let left = s.registry.in_workspace(owner, workspace_id)
+            for tab in left {
+                s.forget_tab(owner, tab, true)
+                if s.link.is_open() {
+                    s.clients[i].busy = true
+                    s.ask_manager(me, id, "closeTab", about(owner, tab).finish(), .Sweep)
+                }
+            }
+            if !s.clients[i].busy { s.answer(me, id, .Ok) }
+        }
+        _ => {}
+    }
+}
+
+priv fn sized(move o: aimux.ipc.Obj, cols: u64, rows: u64) -> str {
+    o.number("cols", cols.to_i64())
+    o.number("rows", rows.to_i64())
+    o.finish()
+}
+
+priv fn Server.attach(mut s: Server, i: u64, id: str, project: str, cols: u64, rows: u64, snapshot: Option<str>, thin: bool) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Denied } {
+    s.clients[i].project = .Some(project.clone())
+    s.clients[i].thin = thin
+    let size = (cols, rows)
+    if thin { size = s.sizes.get_cloned(project) ?? (80, 24) }
+    s.sizes.insert(project.clone(), size)
+    if !s.link.is_open() {
+        if s.link.open() is .Some(problem) { deny(problem)? }
+        s.tell_audience(true)
+    }
+    let o = about(project, "")
+    o.opt_raw("projectSnapshot", snapshot)
+    o.number("protocolVersion", (s.link.version ?? 0).to_i64())
+    s.forward(i, id, "attachSession", sized(move o, size.0, size.1), .Attach { project: project.clone() })?
+}
+
+priv fn Server.list_tabs(mut s: Server, project: str) -> aimux.ipc.Answer {
+    let tabs: Vec<aimux.ipc.TabSummary> = []
+    for t in mut s.registry.tabs {
+        if t.project != project { continue }
+        t.refresh()
+        let last_line: Option<str> = if t.look is .Some(look) { look.last_line.clone() } else { .None }
+        tabs.push(aimux.ipc.TabSummary {
+            id: t.id.clone(),
+            assistant: t.assistant.clone(),
+            title: t.title.clone() ?? "",
+            command: t.command.clone(),
+            status: t.status ?? .Running,
+            activity: s.watch.status_of(t.id),
+            workspace_id: t.workspace_id.clone(),
+            worker_name: t.worker_name.clone(),
+            last_line,
+        })
+    }
+    .Tabs { tabs, active: s.active.get_cloned(project) ?? .None }
+}
+
+priv fn Server.create_tab(mut s: Server, i: u64, id: str, project: str, new: aimux.ipc.NewTab) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Denied } {
+    if new.worker_name is .Some(name) {
+        if !s.link.has("workerMetadata") {
+            deny("the running terminal manager does not support worker metadata; restart aimux before creating named workers")?
+        }
+        if s.registry.worker(project, name) is .Some(other) {
+            deny("worker name already exists in this project: $name ($other)")?
+        }
+    }
+    let cols = new.cols
+    let rows = new.rows
+    if cols == 0 || rows == 0 {
+        let size = s.sizes.get_cloned(project) ?? {
+            fail Denied { message: "createTab requested size fallback (cols=0 or rows=0) but no UI has attached to this project yet" }
+        }
+        if cols == 0 { cols = size.0 }
+        if rows == 0 { rows = size.1 }
+    }
+    let words: Vec<str> = [new.command.clone()]
+    for a in new.args { words.push(a.clone()) }
+    let command = std.text.join(words, " ")
+    let auto_rename: Option<str> = .None
+    if new.auto_rename && s.renamer.config.covers(new.assistant) { auto_rename = .Some("eligible") }
+
+    let env = aimux.ipc.Obj.new()
+    env.text("AIMUX_PANE_ID", new.tab)
+    if s.hook_file.len() > 0 { env.text("AIMUX_HOOK_URL_FILE", s.hook_file) }
+    env.opt_text("AIMUX_TERM_COLORS", new.term_colors)
+    let o = about(project, new.tab)
+    o.text("assistant", new.assistant)
+    o.text("title", new.title)
+    o.text("command", new.command)
+    o.texts("args", new.args)
+    o.opt_text("cwd", new.cwd)
+    o.raw("env", env.finish())
+    o.opt_text("workspaceId", new.workspace_id)
+    o.opt_text("workerName", new.worker_name)
+    o.opt_text("autoRenameStatus", auto_rename)
+
+    let tab = aimux.ipc.Tab {
+        id: new.tab.clone(),
+        assistant: new.assistant.clone(),
+        title: new.title.clone(),
+        command: command.clone(),
+        activity: .Some(.Idle),
+        workspace_id: new.workspace_id.clone(),
+        worker_name: new.worker_name.clone(),
+        auto_rename: auto_rename.clone(),
+    }
+    s.forward(i, id, "createTab", sized(move o, cols, rows), .Create { project: project.clone(), tab })?
+    s.registry.remember(Entry {
+        id: new.tab.clone(),
+        project: project.clone(),
+        assistant: new.assistant.clone(),
+        command,
+        title: .Some(new.title.clone()),
+        status: .Some(.Starting),
+        workspace_id: new.workspace_id.clone(),
+        worker_name: new.worker_name.clone(),
+        auto_rename,
+    })
+}
+
+/// Drops all that is known of a tab. `said` when followers are to hear that it closed.
+priv fn Server.forget_tab(mut s: Server, project: str, tab: str, said: bool) needs { std.sys.Clock, std.sys.Process } {
+    if s.registry.find(tab) is .Some(at) { let _ = s.registry.tabs.try_remove(at) }
+    s.prompts.forget(tab)
+    s.renamer.forget(tab)
+    if s.active.get_cloned(project) is .Some(shown) && shown is .Some(id) && id == tab { s.active.insert(project.clone(), .None) }
+    if said { s.emit("tab:closed", about(project, tab).finish()) }
+}
+
+/// Gives a tab a name that automatic naming leaves alone.
+priv fn Server.rename(mut s: Server, tab: str, title: str) needs { std.sys.Clock, std.sys.Process } {
+    let .Some(at) = s.registry.find(tab) else { return }
+    s.registry.tabs[at].title = .Some(title.clone())
+    s.registry.tabs[at].auto_rename = .Some("attempted")
+    let project = s.registry.tabs[at].project.clone()
+    s.renamer.forget(tab)
+    let o = about(project, tab)
+    o.text("title", title)
+    s.emit("tab:renamed", o.finish())
+    if s.link.is_open() && s.link.has("tabMetadata") {
+        let o = about(project, tab)
+        o.text("title", title)
+        o.text("autoRenameStatus", "attempted")
+        let _ = s.link.ask("updateTabMetadata", o.finish())
+    }
+    s.tell(.Project { id: project.clone() }, .TabMetadata {
+        project: project.clone(), tab: tab.clone(), title: .Some(title.clone()), auto_rename: .Some("attempted"),
+    })
+}
+
+priv fn Server.change_projects(mut s: Server, request: aimux.ipc.Request) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Denied } {
+    let relayed = s.has_ui()
+    match request {
+        .CreateProject { name, path, switch_to } => {
+            let made = ""
+            if !relayed { made = create_project(name, path)? }
+            let o = aimux.ipc.Obj.new()
+            o.text("name", name)
+            o.opt_text("projectPath", path)
+            s.emit("project:created", o.finish())
+            if relayed {
+                s.tell(.Greeted, .ProjectCreateRequested { name: name.clone(), path: path.clone(), switch_to })
+            } else if switch_to {
+                s.tell(.Greeted, .ProjectSwitched { project: made })
+            }
+        }
+        .SwitchProject { project } => {
+            if relayed {
+                require_project(project)?
+                s.tell(.Greeted, .ProjectSwitchRequested { project: project.clone() })
+            } else {
+                touch_project(project)?
+                s.tell(.Greeted, .ProjectSwitched { project: project.clone() })
+            }
+        }
+        .CloseProject { project } => {
+            if relayed { require_project(project)? } else { remove_project(project)? }
+            s.emit("project:closed", about(project, "").finish())
+            if relayed { s.tell(.Greeted, .ProjectCloseRequested { project: project.clone() }) }
+        }
+        .AnnounceProjectSwitched { project } => {
+            s.emit("project:switched", about(project, "").finish())
+            s.tell(.Greeted, .ProjectSwitched { project: project.clone() })
+        }
+        _ => {}
+    }
+}
+
+// ---- Questions to the UI
+
+priv fn Server.ask_ui(mut s: Server, i: u64, id: str, verb: str, payload: str) needs { std.sys.Clock } {
+    let me = s.clients[i].serial
+    if !s.has_ui() {
+        s.answer(me, id, .Result { json: "{\"attached\":false,\"detail\":\"no UI attached — is aimux running on this profile?\"}" })
+        return
+    }
+    s.last_call += 1
+    let call = "call-${s.last_call}"
+    s.clients[i].busy = true
+    s.asked.push(Asked {
+        call: call.clone(), verb: verb.clone(), client: me, request: id.clone(),
+        deadline: std.sys.Clock.now() + aimux.ipc.ANSWER_NS,
+    })
+    s.tell(.Uis, .UiAsked { call, verb: verb.clone(), payload: payload.clone() })
+}
+
+/// The first UI to answer is the one that counts.
+priv fn Server.take_ui_reply(mut s: Server, call: str, outcome: Result<str, str>) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let found: Option<u64> = .None
+    for i in 0..s.asked.len() { if s.asked[i].call == call { found = .Some(i) } }
+    let .Some(i) = found else { return }
+    let .Some(a) = s.asked.try_remove(i) else { return }
+    match outcome {
+        .Ok(json) => {
+            let inner = json.trim()
+            let more = if inner.starts_with("{") { inner[1..inner.len()].trim() } else { "}" }
+            s.answer(a.client, a.request, .Result { json: "{\"attached\":true${if more == "}" { "" } else { "," }}$more" })
+        }
+        .Err(message) => s.answer(a.client, a.request, .Error { message: message.clone() })
+    }
+    s.serve_client(a.client)
+}
+
+// ---- The manager
+
+priv fn Server.hear_manager(mut s: Server) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let fd = s.link.fd
+    // Before the descriptor is closed: the next socket may get the same number.
+    s.link.on_ready()
+    if !s.link.is_open() { let _ = s.watched.remove(fd) }
+    while s.link.next() is .Some(said) {
+        match said {
+            .Event { kind, json } => s.on_manager_event(kind, json)
+            .Answer { id, kind, json } => {
+                let found: Option<u64> = .None
+                for i in 0..s.pending.len() {
+                    if s.pending[i].id == id {
+                        found = .Some(i)
+                        break
+                    }
+                }
+                let .Some(i) = found else { continue }
+                let .Some(p) = s.pending.try_remove(i) else { continue }
+                s.finish(move p, kind, json)
+            }
+        }
+    }
+    if !s.link.is_open() { s.lose_manager() }
+}
+
+/// The manager is gone, and every program with it. A new one is started at the next attach.
+priv fn Server.lose_manager(mut s: Server) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    s.link.close()
+    let waiting = move s.pending
+    s.pending = []
+    for p in move waiting { s.refuse(move p, "Terminal manager socket is unavailable") }
+    let gone: Vec<(str, str)> = []
+    for t in s.registry.tabs { gone.push((t.project.clone(), t.id.clone())) }
+    for t in gone {
+        s.forget_tab(t.0, t.1, true)
+        s.tell(.Project { id: t.0.clone() }, .TabError { tab: t.1.clone(), message: "the terminal manager stopped, and this program with it" })
+    }
+}
+
+/// Answers the client of a request that came to nothing.
+priv fn Server.refuse(mut s: Server, move p: Pending, message: str) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    match p.then {
+        .Create { project, tab } => s.forget_tab(project, tab.id, false)
+        // The other tabs still have to close, and that one did not is no reason to refuse.
+        .Sweep => { s.end_sweep(p.client, p.request); return }
+        _ => {}
+    }
+    s.answer(p.client, p.request, .Error { message: message.clone() })
+    s.serve_client(p.client)
+}
+
+priv fn Server.end_sweep(mut s: Server, client: u64, request: str) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    for p in s.pending { if p.client == client && p.request == request && p.then is .Sweep { return } }
+    s.answer(client, request, .Ok)
+    s.serve_client(client)
+}
+
+priv fn Server.finish(mut s: Server, move p: Pending, kind: str, json: str) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let wanted = if p.then is .Attach { .. } { "attachResult" } else { "ok" }
+    if kind != wanted {
+        let f = aimux.ipc.Fields { kind, c: std.json.Cursor.new(json[0..json.len()]) }
+        let said: Option<str> = if f.get("message") is .Some(v) { aimux.ipc.text_value(v) } else { .None }
+        let message = said ?? "Unexpected response for ${p.kind}: $kind"
+        s.refuse(move p, message)
+        return
+    }
+    match p.then {
+        .Nothing => {}
+        .Ok => s.answer(p.client, p.request, .Ok)
+        .Write { tab, data } => {
+            s.answer(p.client, p.request, .Ok)
+            if s.prompts.typed(tab, data) is .Some(prompt) { s.on_prompt(tab, prompt, .Keystrokes) }
+        }
+        .SetActive { project, tab } => {
+            s.active.insert(project.clone(), tab.clone())
+            s.answer(p.client, p.request, .Ok)
+        }
+        .Create { project, tab } => {
+            s.answer(p.client, p.request, .Ok)
+            let slim = std.json.Value.parse(tab.to_json()) ?? .Null
+            aimux.json.remove(mut slim, "buffer")
+            s.emit("tab:added", "{\"projectId\":${aimux.ipc.quoted(project)},\"tab\":${slim.encode()}}")
+            s.tell(.Project { id: project.clone() }, .TabAdded { project: project.clone(), tab: tab.clone() })
+        }
+        .Attach { project } => {
+            let answer = s.finish_attach(p.client, project, json)
+            s.answer(p.client, p.request, answer)
+        }
+        .Sweep => { s.end_sweep(p.client, p.request); return }
+    }
+    s.serve_client(p.client)
+}
+
+/// Takes in the tabs of a project that was just attached, and describes them to the client.
+priv fn Server.finish_attach(mut s: Server, client: u64, project: str, json: str) -> aimux.ipc.Answer needs { std.sys.Clock } {
+    let version: u64 = 0
+    if s.client(client) is .Some(i) { version = s.clients[i].version ?? 0 }
+    let f = aimux.ipc.Fields { kind: "attachResult", c: std.json.Cursor.new(json[0..json.len()]) }
+    let attached = try {
+        aimux.ipc.read_attached(f)?
+    } catch {
+        aimux.ipc.Bad { message } => return .Error { message },
+    }
+    s.active.insert(project.clone(), attached.active.clone())
+    for t in attached.tabs {
+        s.registry.remember(Entry {
+            id: t.id.clone(),
+            project: project.clone(),
+            assistant: t.assistant.clone(),
+            command: t.command.clone(),
+            title: .Some(t.title.clone()),
+            status: .Some(t.status),
+            workspace_id: t.workspace_id.clone(),
+            worker_name: t.worker_name.clone(),
+            auto_rename: t.auto_rename.clone(),
+            viewport: t.viewport.clone(),
+        })
+    }
+    // Looked at now, so that the client learns with the tabs what each is doing.
+    s.look_at(project, false, std.sys.Clock.now())
+    s.say_signals()
+    for t in mut attached.tabs {
+        if s.watch.status_of(t.id) is .Some(a) { t.activity = .Some(a) }
+        let .Some(at) = s.registry.find(t.id) else { continue }
+        if s.registry.tabs[at].auto_rename is .Some(state) { t.auto_rename = .Some(state.clone()) }
+        if s.registry.tabs[at].title is .Some(title) { t.title = title.clone() }
+        if s.registry.tabs[at].worker_name is .Some(name) { t.worker_name = .Some(name.clone()) }
+    }
+    attached.version = version
+    attached.projects = s.watch.project_statuses()
+    .Attached { attached }
+}
+
+priv fn Server.on_manager_event(mut s: Server, kind: str, json: str) needs { std.sys.Clock, std.sys.Process } {
+    let f = aimux.ipc.Fields { kind, c: std.json.Cursor.new(json[0..json.len()]) }
+    try {
+        let project = f.text("projectId")?
+        let tab = f.text("tabId")?
+        match kind {
+            "tabRender" => {
+                let .Some(v) = f.get("viewport") else { return }
+                let viewport = aimux.ipc.raw_value(v)
+                if s.registry.find(tab) is .Some(at) {
+                    s.registry.tabs[at].show(viewport)
+                    s.registry.tabs[at].project = project.clone()
+                }
+                let modes = if f.get("terminalModes") is .Some(m) { aimux.ipc.raw_value(m) } else { aimux.project.DEFAULT_MODES }
+                s.tell(.Project { id: project }, .TabRender { tab, viewport, modes })
+            }
+            "tabExit" => {
+                s.forget_tab(project, tab, s.registry.find(tab) is .Some(_))
+                s.tell(.Project { id: project }, .TabExit { tab, exit_code: f.integer("exitCode")? })
+            }
+            "tabError" => s.tell(.Project { id: project }, .TabError { tab, message: f.text("message")? })
+            _ => {}
+        }
+    } catch {
+        aimux.ipc.Bad { .. } => {}
+    }
+}
+
+// ---- Time
+
+/// Gives up on what was asked too long ago.
+priv fn Server.expire(mut s: Server, now: u64) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    while s.pending.len() > 0 && s.pending[0].deadline <= now {
+        let .Some(p) = s.pending.try_remove(0) else { return }
+        let message = "Manager request timed out after 10000ms: ${p.kind}"
+        s.refuse(move p, message)
+    }
+    while s.asked.len() > 0 && s.asked[0].deadline <= now {
+        let .Some(a) = s.asked.try_remove(0) else { return }
+        s.answer(a.client, a.request, .Error { message: "the UI did not answer within 10000ms: ${a.verb}" })
+        s.serve_client(a.client)
+    }
+    let closed: Vec<i32> = []
+    s.door.expire(now, mut closed)
+    for fd in closed { let _ = s.watched.remove(fd) }
+}
+
+priv fn Server.rename_tabs(mut s: Server, now: u64) needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    for named in s.renamer.tick(now) {
+        if named.title is .Some(title) {
+            s.rename(named.tab, title)
+            continue
+        }
+        // Naming it as it is called now ends the matter.
+        if s.registry.find(named.tab) is .Some(at) && s.registry.tabs[at].title is .Some(title) && title.len() > 0 {
+            s.rename(named.tab, title.clone())
+        }
+    }
+}
+
+priv fn Server.look_at(mut s: Server, project: str, ticking: bool, now: u64) {
+    let status = aimux.ipc.ProjectStatus { working: false, waiting: false }
+    for i in 0..s.registry.tabs.len() {
+        if s.registry.tabs[i].project != project { continue }
+        s.registry.tabs[i].refresh()
+        let t = s.registry.tabs[i]
+        status.add(s.watch.look_at(project, aimux.status.Subject {
+            id: t.id, assistant: t.assistant, command: t.command, workspace_id: t.workspace_id.clone(), look: t.look,
+        }, ticking, now))
+    }
+    s.watch.set_project(project, status)
+}
+
+/// Looks at every tab once.
+priv fn Server.look_around(mut s: Server, now: u64) needs { std.sys.Clock } {
+    let projects = s.registry.projects()
+    s.watch.begin_sweep()
+    for p in projects { s.look_at(p, true, now) }
+    s.watch.end_sweep(projects)
+    s.say_signals()
+}
+
+priv fn Server.say_signals(mut s: Server) needs { std.sys.Clock } {
+    let signals = std.mem.take(mut s.watch.signals)
+    for signal in signals {
+        match signal {
+            .Tab { project, tab, status, workspace_id } => {
+                let o = about(project, tab)
+                o.text("status", status.name())
+                o.opt_text("workspaceId", workspace_id)
+                s.emit("tab:status", o.finish())
+                s.tell(.Everyone, .TabStatus {
+                    project: project.clone(), tab: tab.clone(), status, workspace_id: workspace_id.clone(),
+                })
+            }
+            .TurnComplete { project, tab, idle_ms, workspace_id } => {
+                let o = about(project, tab)
+                o.number("idleMs", idle_ms)
+                o.opt_text("workspaceId", workspace_id)
+                s.emit("tab:turnComplete", o.finish())
+                s.tell(.Greeted, .TabTurnComplete {
+                    project: project.clone(), tab: tab.clone(), idle_ms, workspace_id: workspace_id.clone(),
+                })
+            }
+            .Question { project, tab, question } => {
+                let o = about(project, tab)
+                o.text("kind", question.kind)
+                o.text("prompt", question.prompt)
+                if question.options is .Some(list) { o.texts("options", list) }
+                s.emit("tab:question", o.finish())
+                s.tell(.Greeted, .TabQuestion {
+                    project: project.clone(), tab: tab.clone(), kind: question.kind.clone(),
+                    prompt: question.prompt.clone(), options: question.options.clone(),
+                })
+            }
+            .Project { project, status } => {
+                let o = about(project, "")
+                o.raw("status", status.to_json())
+                s.emit("project:status", o.finish())
+                s.tell(.Everyone, .ProjectStatus { project: project.clone(), status })
+            }
+        }
+    }
+}
+
+// ---- Hooks and prompts
+
+priv fn Server.on_prompt(mut s: Server, tab: str, prompt: str, origin: aimux.hooks.Origin) needs { std.sys.Clock } {
+    let .Some(at) = s.registry.find(tab) else { return }
+    let o = about(s.registry.tabs[at].project, tab)
+    o.text("prompt", prompt)
+    o.text("source", origin.name())
+    s.emit("tab:prompt", o.finish())
+    if s.registry.tabs[at].auto_rename is .Some(state) && state == "eligible" {
+        s.renamer.on_prompt(tab, s.registry.tabs[at].assistant, prompt, std.sys.Clock.now())
+    }
+}
+
+/// `false` when `fd` does not belong to the hook server.
+priv fn Server.hear_door(mut s: Server, fd: i32) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let closed: Vec<i32> = []
+    let now = std.sys.Clock.now()
+    if fd == s.door.listener {
+        s.door.accept(now)
+        return true
+    }
+    let ours = s.door.on_ready(fd, mut closed)
+    let events = std.mem.take(mut s.door.events)
+    for one in closed { let _ = s.watched.remove(one) }
+    for e in events {
+        s.watch.on_hook(e.tab, e.name, e.from_subagent, now)
+        if e.prompt is .Some(prompt) && !e.from_subagent {
+            s.prompts.hooked(e.tab)
+            s.on_prompt(e.tab, prompt, .Hook)
+        }
+    }
+    ours
+}

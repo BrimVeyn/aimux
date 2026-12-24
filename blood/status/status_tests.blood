@@ -98,14 +98,16 @@ priv const MS: u64 = 1000000
 priv fn round(mut w: Watch, line: Option<str>, at_ms: u64) -> Vec<Signal> {
     w.signals = []
     w.begin_sweep()
+    let status = aimux.ipc.ProjectStatus { working: false, waiting: false }
+    let projects: Vec<str> = []
     if line is .Some(text) {
         let look: Option<Look> = .Some(screen([text.clone()]))
-        w.look_at("p", [Subject { id: "t", assistant: "claude", command: "claude", workspace_id: .Some("w"), look }], true, at_ms * MS)
-        w.end_sweep(["p"])
-    } else {
-        w.look_at("p", [], true, at_ms * MS)
-        w.end_sweep([])
+        let tab = Subject { id: "t", assistant: "claude", command: "claude", workspace_id: .Some("w"), look }
+        status.add(w.look_at("p", tab, true, at_ms * MS))
+        w.set_project("p", status)
+        projects.push("p")
     }
+    w.end_sweep(projects)
     w.signals.clone()
 }
 
