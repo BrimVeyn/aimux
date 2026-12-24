@@ -1,0 +1,309 @@
+/// The terminal around aimux, for tests: runs a program in a PTY, keeps its screen and its Kitty graphics in `vt`,
+/// and says what a person would see. A program of its own (`blood build aimux.outer.main`), and no part of `aimux`.
+///
+/// `outer COLS ROWS [--deaf] [--name NAME] [--log FILE] COMMAND ARGS…`, with a script on stdin, a step per line:
+///
+///     wait MS             lets the program run
+///     until MS TEXT       waits for TEXT on the screen; ends with 1 when it does not come
+///     type TEXT           sends TEXT; \r \n \t \e \xHH are understood
+///     size COLS ROWS      resizes the window
+///     text                prints the rows
+///     look                prints a character per cell: `.` where there is no picture, else its colour there
+///     pictures            prints what is stored and what is placed
+///     traffic             prints what was sent since the last time: bytes, and graphics commands by kind
+///
+/// A cell is 10 by 20 pixels. `--deaf` is a terminal that knows nothing of pictures, and `--name` what
+/// the terminal calls itself when asked (`CSI > q`).
+namespace aimux.outer
+
+const CELL_W: u32 = 10
+const CELL_H: u32 = 20
+
+struct Traffic {
+    bytes: u64 = 0,
+    sent: u64 = 0,
+    placed: u64 = 0,
+    deleted: u64 = 0,
+}
+
+struct Outer {
+    term: vt.Terminal,
+    program: pty.Pty,
+    deaf: bool,
+    name: str,
+    gone: bool = false,
+    traffic: Traffic = Traffic {},
+    log: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Pixels by image id and generation: a PNG is decoded once.
+    pixels: Vec<(u64, image.Image)> = [],
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let args = std.os.args()
+        let cols = std.num.parse_u64(args.get_cloned(0) ?? "") ?? 0
+        let rows = std.num.parse_u64(args.get_cloned(1) ?? "") ?? 0
+        let at: u64 = 2
+        let deaf = false
+        let log = ""
+        let name = "ghostty 1.3.1"
+        while at < args.len() && args[at].starts_with("--") {
+            if args[at] == "--deaf" { deaf = true }
+            if args[at] == "--name" { at += 1; name = args.get_cloned(at) ?? "" }
+            if args[at] == "--log" { at += 1; log = args.get_cloned(at) ?? "" }
+            at += 1
+        }
+        if cols == 0 || rows == 0 || at >= args.len() {
+            std.sys.Stdio.eprintln("usage: outer COLS ROWS [--deaf] [--log FILE] COMMAND ARGS… < SCRIPT")
+            return 2
+        }
+        let size = window(cols, rows)
+        let program = try {
+            pty.Pty.spawn(args[at], args.slice(at + 1, args.len()), pty.SpawnOptions.new(size))?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot start ${args[at]}"); return 2 }
+        }
+        let term = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(rows, cols), scrollback: .Disabled, color_scheme: .Dark })
+        term.pixel_size = .Some(vt.PixelSize.new(cols.to_u32() * CELL_W, rows.to_u32() * CELL_H))
+        let o = Outer { term: move term, program: move program, deaf, name }
+        let script = std.sys.Stdio.read_all_bytes(1048576) ?? std.bytes.Bytes.new()
+        let code: u8 = 0
+        for step in (script.to_str() ?? "").split("\n") {
+            if !o.take(step) { code = 1; break }
+        }
+        if log != "" { std.sys.Fs.write_atomic(log, o.log.view_of()) ?? () }
+        let Outer { program: p, .. } = move o
+        let _ = p.kill_and_close()
+        code
+    }
+}
+
+fn window(cols: u64, rows: u64) -> pty.WinSize {
+    pty.WinSize { rows: rows.to_u16(), cols: cols.to_u16(), xpixel: (cols * CELL_W.to_u64()).to_u16(), ypixel: (rows * CELL_H.to_u64()).to_u16() }
+}
+
+fn Outer.take(mut o: Outer, step: str) -> bool needs { std.sys.Host, pty.PtySys, std.os.Libc } {
+    let cut = step.find(" ") ?? step.len()
+    let verb = step[0..cut].clone()
+    let rest = step[std.num.min(cut + 1, step.len())..step.len()].clone()
+    match verb {
+        "wait" => o.run(std.num.parse_u64(rest) ?? 0, "")
+        "until" => {
+            let space = rest.find(" ") ?? { return false }
+            let text = rest[space + 1..rest.len()].clone()
+            if !o.run(std.num.parse_u64(rest[0..space]) ?? 1000, text) {
+                say("never came: $text\n${o.rows_text()}")
+                return false
+            }
+        }
+        "type" => { o.program.write_all(typed(rest).view_of()) ?? () }
+        "size" => {
+            let words = rest.split_whitespace()
+            let cols = std.num.parse_u64(words[0]) ?? 80
+            let rows = std.num.parse_u64(words[1]) ?? 24
+            o.program.resize(window(cols, rows)) ?? ()
+            o.term.resize_with_pixels(vt.GridSize.new(rows, cols), .Some(vt.PixelSize.new(cols.to_u32() * CELL_W, rows.to_u32() * CELL_H)))
+        }
+        "text" => say(o.rows_text())
+        "look" => say(o.looks())
+        "pictures" => say(o.listed())
+        "traffic" => {
+            let t = o.traffic
+            say("bytes ${t.bytes} sent ${t.sent} placed ${t.placed} deleted ${t.deleted}\n")
+            o.traffic = Traffic {}
+        }
+        _ => {}
+    }
+    true
+}
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
+
+/// Lets the program run for that long, or until `text` shows; whether it did.
+fn Outer.run(mut o: Outer, ms: u64, text: str) -> bool needs { std.sys.Host, pty.PtySys, std.os.Libc } {
+    let end = std.sys.Clock.now() + ms * 1000000
+    loop {
+        if text != "" && o.rows_text().contains(text) { return true }
+        if o.gone || std.sys.Clock.now() >= end { return text == "" }
+        let chunk = std.bytes.Bytes.new()
+        let _ = o.program.read_within(mut chunk, std.time.millis(20)) ?? 0
+        if o.program.is_eof() { o.gone = true }
+        if chunk.len() > 0 { o.hear(chunk.view_of()) }
+    }
+}
+
+fn Outer.hear(mut o: Outer, data: [u8]) needs { pty.PtySys, std.os.Libc } {
+    o.log.push_bytes(data)
+    o.traffic.bytes += data.len
+    // A command cut between two reads is counted by its first bytes; tests read totals, not fragments.
+    for i in 0..data.len {
+        if data[i] != 0x1bu8 || i + 2 >= data.len || data[i + 1] != '_' || data[i + 2] != 'G' { continue }
+        let end = i + 3
+        while end < data.len && data[end] != ';' && data[end] != 0x1bu8 { end += 1 }
+        let keys = std.bytes.to_str(data[i + 3..end]) ?? ""
+        let parts = keys.split(",")
+        if parts.contains("a=t") || parts.contains("a=T") { o.traffic.sent += 1 }
+        if parts.contains("a=p") || parts.contains("a=T") { o.traffic.placed += 1 }
+        if parts.contains("a=d") { o.traffic.deleted += 1 }
+    }
+    if std.text.from_utf8_lossy(data).contains("\u{1b}[16t") { o.program.write_all(b"\x1b[6;20;10t") ?? () }
+    o.term.feed(data)
+    let events: Vec<vt.Event> = []
+    o.term.drain_events(mut events)
+    for ev in events {
+        if ev is .Reply(bytes) {
+            let text = bytes.to_str() ?? ""
+            if o.deaf && text.starts_with("\u{1b}_G") { continue }
+            if text.starts_with("\u{1b}P>|") {
+                o.program.write_all(std.bytes.of_str("\u{1b}P>|${o.name}\u{1b}\\").view_of()) ?? ()
+            } else {
+                o.program.write_all(bytes.view_of()) ?? ()
+            }
+        }
+    }
+}
+
+fn typed(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if b != '\\' || i >= text.len() { out.push_byte(b); continue }
+        let c = text.byte(i)
+        i += 1
+        if c == 'x' && i + 2 <= text.len() {
+            let v = std.text.from_hex(text[i..i + 2]) ?? []
+            if v.len() == 1 { out.push_byte(v[0]) }
+            i += 2
+            continue
+        }
+        out.push_byte(if c == 'r' { 13u8 } else if c == 'n' { 10u8 } else if c == 't' { 9u8 } else if c == 'e' { 27u8 } else { c })
+    }
+    out
+}
+
+fn Outer.rows_text(o: Outer) -> str {
+    let out = ""
+    for row in 0..o.term.rows() { out.push(o.term.row_text(row).trim_end()); out.push("\n") }
+    out
+}
+
+/// One picture on the screen, in cells, and the part of the image it shows.
+struct Shown { id: u32, row: i64, col: i64, rows: i64, cols: i64, x: u32, y: u32, w: u32, h: u32, z: i32 }
+
+fn Outer.shown(o: Outer) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    let alt = o.term.is_alt_screen()
+    let top = if alt { o.term.alt.viewport_abs_row(0) } else { o.term.primary.viewport_abs_row(0) }
+    for p in o.term.kitty_placements_sorted(alt) {
+        if p.anchor is .Absolute { abs_row, col, .. } {
+            let (w, h) = o.size_of(p.image_id)
+            out.push(Shown {
+                id: p.image_id, row: abs_row.to_i64() - top.to_i64(), col: col.to_i64(), rows: p.rows.to_i64(), cols: p.cols.to_i64(),
+                x: p.src_x, y: p.src_y, w: if p.src_w == 0 { w - std.num.min(w, p.src_x) } else { p.src_w },
+                h: if p.src_h == 0 { h - std.num.min(h, p.src_y) } else { p.src_h }, z: p.z_index,
+            })
+        }
+    }
+    out
+}
+
+fn Outer.size_of(o: Outer, id: u32) -> (u32, u32) {
+    for im in o.term.sink.kitty.images { if im.id == id { return (im.width, im.height) } }
+    (0, 0)
+}
+
+fn Outer.listed(o: Outer) -> str {
+    let out = ""
+    for im in o.term.sink.kitty.images { out.push("image ${im.id} ${im.width}x${im.height}\n") }
+    for s in o.shown() {
+        out.push("placed ${s.id} at ${s.row},${s.col} size ${s.rows}x${s.cols} of ${s.x},${s.y} ${s.w}x${s.h} z ${s.z}\n")
+    }
+    for r in o.term.kitty_viewport_placeholders() {
+        out.push("cells ${r.image_id} at ${r.row},${r.col} width ${r.width_cols} from ${r.src_row},${r.src_col}\n")
+    }
+    if out == "" { "none\n" } else { out }
+}
+
+/// The colour at the middle of every cell, by the name of the nearest of eight.
+fn Outer.looks(mut o: Outer) -> str {
+    let rows = o.term.rows().to_i64()
+    let cols = o.term.cols().to_i64()
+    let cells: Vec<u8> = []
+    for _ in 0..rows * cols { cells.push('.') }
+    for s in o.shown() {
+        for y in 0..s.rows {
+            for x in 0..s.cols {
+                let (r, c) = (s.row + y, s.col + x)
+                if r < 0 || c < 0 || r >= rows || c >= cols { continue }
+                let px = s.x + (((x.to_f64() + 0.5) * s.w.to_f64() / s.cols.to_f64()).to_u32())
+                let py = s.y + (((y.to_f64() + 0.5) * s.h.to_f64() / s.rows.to_f64()).to_u32())
+                cells[(r * cols + c).to_u64()] = o.color(s.id, px, py)
+            }
+        }
+    }
+    for run in o.term.kitty_viewport_placeholders() {
+        let (h, w) = o.virtual_size(run.image_id)
+        let (iw, ih) = o.size_of(run.image_id)
+        for x in 0..run.width_cols {
+            let at = run.row * cols.to_u64() + run.col + x.to_u64()
+            if at >= cells.len() { continue }
+            if w == 0 || run.src_col + x >= w || run.src_row >= h { cells[at] = '?'; continue }
+            // Fitted in its cells keeping its proportions, as Kitty and Ghostty do.
+            let (bw, bh) = ((w * CELL_W).to_f64(), (h * CELL_H).to_f64())
+            let scale = std.num.min(bw / iw.to_f64(), bh / ih.to_f64())
+            let fx = ((run.src_col + x).to_f64() + 0.5) * CELL_W.to_f64() - (bw - iw.to_f64() * scale) / 2.0
+            let fy = (run.src_row.to_f64() + 0.5) * CELL_H.to_f64() - (bh - ih.to_f64() * scale) / 2.0
+            if fx < 0.0 || fy < 0.0 { cells[at] = ' '; continue }
+            cells[at] = o.color(run.image_id, (fx / scale).to_u32(), (fy / scale).to_u32())
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for r in 0..rows.to_u64() {
+        let from = r * cols.to_u64()
+        out.push_bytes(cells.view_of()[from..from + cols.to_u64()])
+        out.push_byte('\n')
+    }
+    out.to_str() ?? ""
+}
+
+fn Outer.virtual_size(o: Outer, id: u32) -> (u32, u32) {
+    for p in o.term.sink.kitty.placements { if p.image_id == id && p.anchor is .Virtual { return (p.rows, p.cols) } }
+    (0, 0)
+}
+
+fn Outer.color(mut o: Outer, id: u32, x: u32, y: u32) -> u8 {
+    for i in 0..o.term.sink.kitty.images.len() {
+        if o.term.sink.kitty.images[i].id != id { continue }
+        let w = o.term.sink.kitty.images[i].width
+        let h = o.term.sink.kitty.images[i].height
+        if x >= w || y >= h { return ' ' }
+        let at = (y.to_u64() * w.to_u64() + x.to_u64())
+        let key = (id.to_u64() << 32) ^ o.term.sink.kitty.images[i].root_gen
+        match o.term.sink.kitty.images[i].root {
+            .Rgb(b) => { let v = b.view_of(); return named(v[at * 3], v[at * 3 + 1], v[at * 3 + 2]) }
+            .Rgba(b) => { let v = b.view_of(); return named(v[at * 4], v[at * 4 + 1], v[at * 4 + 2]) }
+            .Png { bytes, .. } => {
+                let known = false
+                for p in o.pixels { if p.0 == key { known = true } }
+                if !known {
+                    let made: Option<image.Image> = try image.decode(bytes.view_of(), image.Caps.default())
+                    match made { .Some(im) => o.pixels.push((key, move im)), .None => return '!' }
+                }
+                for p in o.pixels {
+                    if p.0 != key { continue }
+                    let v = p.1.pixels.view_of()
+                    return named(v[at * 4], v[at * 4 + 1], v[at * 4 + 2])
+                }
+            }
+        }
+    }
+    '?'
+}
+
+/// Black, Red, Green, Yellow, bLue, Magenta, Cyan, White.
+fn named(r: u8, g: u8, b: u8) -> u8 {
+    let n = (if r > 127 { 1u64 } else { 0 }) + (if g > 127 { 2 } else { 0 }) + (if b > 127 { 4 } else { 0 })
+    "KRGYLMCW".byte(n)
+}

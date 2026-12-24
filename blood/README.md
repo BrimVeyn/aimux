@@ -68,5 +68,20 @@ bun tools/compare-cli.ts ./aimux blood workers    # one part of them, on this da
 - History is counted in bytes: a tab keeps at least 1000 lines, and often more.
 - After part of a wrapped line is erased, the two may disagree on whether it is still one line.
 
-`vt` also implements the Kitty keyboard and graphics protocols, sixel and in-band resize. A pane does
-not offer them, because the UI cannot deliver them yet: `replies.blood` keeps `vt` from saying yes.
+`vt` also implements the Kitty keyboard protocol, sixel and in-band resize. A pane does not offer them,
+because the UI cannot deliver them yet: `replies.blood` keeps `vt` from saying yes.
+
+## Pictures in panes
+
+What Claude Code 2.1.358 does, observed in a PTY with `tools/outer.blood` and transcripts opened by
+`claude --resume FILE`:
+
+- It draws thumbnails of the images the user attached **and** of those its tools return: what `Read` reads, and
+  what an MCP tool such as a browser screenshot answers. Only fullscreen (`tui: fullscreen`); in the classic
+  screen there is none of either kind.
+- It asks the terminal with a graphics query (`a=q`) and `CSI > q`. A terminal qualifies when it answers `OK` to the
+  first and calls itself `ghostty …` or `kitty…` to the second. `TERM` and `TERM_PROGRAM` do not matter.
+- `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` stands in for both answers, even inside tmux.
+  `CLAUDE_CODE_IMAGE_THUMBNAILS=0` turns thumbnails off, and so does `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
+- It sends a PNG of at most 256 pixels a side (`a=T,U=1,q=2,f=100,p=1`) and draws it with Unicode placeholders,
+  so a thumbnail is no source for a full-size view: that is in the transcript (`~/.claude/projects`).
