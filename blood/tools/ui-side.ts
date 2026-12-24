@@ -346,6 +346,34 @@ done
     })
   }
 
+  /** A release of the next version on this disk, packed the way a real one is. */
+  release(): void {
+    const machine = `${process.platform}-${process.arch}`
+    const tools = join(import.meta.dir, '../release')
+    const out = join(this.root, 'release')
+    for (const args of [
+      [join(tools, 'package.sh'), process.env.AIMUX_NEXT ?? '', machine, out],
+      [join(tools, 'checksums.sh'), out],
+    ]) {
+      const run = Bun.spawnSync(args)
+      if (run.exitCode !== 0) throw new Error(`${args.join(' ')}: ${run.stderr.toString()}`)
+    }
+    const name = `aimux-${machine}.tar.gz`
+    const sum = readFileSync(join(out, 'SHA256SUMS'), 'utf8').split(' ')[0] ?? ''
+    const url = `file://${join(out, name)}`
+    writeFileSync(
+      join(out, 'latest.json'),
+      JSON.stringify({
+        assets: [{ browser_download_url: url, digest: `sha256:${sum}`, name }],
+        tag_name: 'v99.1.0',
+      })
+    )
+    this.extra = {
+      AIMUX_DISABLE_UPDATE_CHECK: '0',
+      AIMUX_RELEASE_API: `file://${join(out, 'latest.json')}`,
+    }
+  }
+
   /** Two linked plugins: the example with readouts, and one with a pane, a command and keys. */
   plugins(): void {
     cpSync(join(import.meta.dir, '../examples/plugins/turns'), join(this.root, 'turns'), {
@@ -584,6 +612,12 @@ esac
   }
 
   /** Runs git in the first project's repository. */
+  /** What git says of the project, for a check of what the UI left there. */
+  gitSays(...args: string[]): string {
+    const run = Bun.spawnSync(['git', ...args], { cwd: join(this.root, 'w'), env: this.env() })
+    return run.stdout.toString().trim()
+  }
+
   git(...a: string[]): void {
     const date = '2026-01-02T00:00:00Z'
     const env = { ...this.env(), GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
@@ -826,7 +860,14 @@ chmodSync(path, 0o600)
   }
 
   has(text: string): boolean {
-    return this.text().some((l) => l.includes(text))
+    if (this.text().some((l) => l.includes(text))) return true
+    // As it stands on the screen, version and all.
+    return this.screen().some((r) =>
+      r
+        .map((c) => c.text)
+        .join('')
+        .includes(text)
+    )
   }
 
   pids(): number[] {
