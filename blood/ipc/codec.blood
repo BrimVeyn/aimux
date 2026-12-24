@@ -564,14 +564,17 @@ priv fn Fields.activity(f: Fields, key: str) -> Option<Activity> fails { Bad } {
     found
 }
 
-priv fn read_attached(f: Fields) -> Attached fails { Bad } {
+/// Reads the answer to an attach; the terminal manager's own, which has no project statuses, too.
+pub fn read_attached(f: Fields) -> Attached fails { Bad } {
     let tabs: Vec<Tab> = []
     let list = f.list("tabs")?
     while next_object(mut list, "attachResult.tabs")? is .Some(t) { tabs.push(read_tab(t.c)?) }
     let projects: Vec<(str, ProjectStatus)> = []
-    let list = f.list("initialProjectStatuses")?
-    while next_object(mut list, "attachResult.initialProjectStatuses")? is .Some(one) {
-        projects.push((one.text("projectId")?, one.project_status()?))
+    if f.get("initialProjectStatuses") is .Some(_) {
+        let list = f.list("initialProjectStatuses")?
+        while next_object(mut list, "attachResult.initialProjectStatuses")? is .Some(one) {
+            projects.push((one.text("projectId")?, one.project_status()?))
+        }
     }
     Attached { version: f.cells("protocolVersion")?, tabs, active: f.opt_or_null("activeTabId")?, projects }
 }

@@ -1,0 +1,197 @@
+/// The door Claude Code's hooks knock at: a tiny HTTP server on the loopback address, part of the
+/// daemon's event loop. One request per connection, and nothing but `POST /hook/claude`.
+namespace aimux.hooks
+
+priv const MAX_REQUEST: u64 = 16000000
+priv const READ_CHUNK: u64 = 65536
+
+/// How long a caller may take to say everything.
+priv const PATIENCE_NS: u64 = 10000000000
+
+/// An assistant reporting on itself, from inside a tab.
+@derive(Eq, Show)
+pub struct HookEvent {
+    pub tab: str,
+    pub name: str,
+    /// It happened inside a subagent.
+    pub from_subagent: bool,
+    /// What the user asked, in a `UserPromptSubmit`.
+    pub prompt: Option<str>,
+}
+
+priv struct Caller {
+    fd: i32,
+    input: std.bytes.Bytes,
+    output: std.bytes.Bytes,
+    answered: bool,
+    /// It asked whether to go on sending, and was told to.
+    told: bool,
+    since: u64,
+}
+
+pub struct Door {
+    pub listener: i32,
+    pub port: u16,
+    priv callers: Vec<Caller>,
+    /// What came in since these were last cleared.
+    pub events: Vec<HookEvent>,
+}
+
+pub fn Door.open() -> Door needs { std.sys.Net } fails { std.sys.IoError } {
+    let any = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }
+    let fd = std.sys.Net.listen(any, std.sys.ListenOptions {})?
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let port = std.sys.Net.local_port(fd) ?? 0
+    Door { listener: std.os.into_raw(move fd), port, callers: [], events: [] }
+}
+
+/// One that nobody can knock at, for when no port could be had.
+pub fn Door.shut() -> Door { Door { listener: -1, port: 0, callers: [], events: [] } }
+
+pub fn Door.url(d: Door) -> str { "http://127.0.0.1:${d.port}/hook/claude" }
+
+pub fn Door.close(move d: Door) needs { std.sys.Net } {
+    for c in d.callers { std.sys.Net.close_quiet(move std.os.from_raw(c.fd)) }
+    if d.listener >= 0 { std.sys.Net.close_quiet(move std.os.from_raw(d.listener)) }
+}
+
+/// The descriptors to watch, and whether each has something left to write.
+pub fn Door.watched(d: Door) -> Vec<(i32, bool)> {
+    let out: Vec<(i32, bool)> = []
+    if d.listener >= 0 { out.push((d.listener, false)) }
+    for c in d.callers { out.push((c.fd, c.output.len() > 0)) }
+    out
+}
+
+pub fn Door.is_busy(d: Door) -> bool { d.callers.len() > 0 }
+
+pub fn Door.accept(mut d: Door, now: u64) needs { std.sys.Net } {
+    while accept_one(d.listener) is .Some(fd) {
+        d.callers.push(Caller {
+            fd, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), answered: false, told: false, since: now,
+        })
+    }
+}
+
+/// A new connection on a listening socket, made non-blocking.
+pub fn accept_one(listener: i32) -> Option<i32> needs { std.sys.Net } {
+    let l = std.os.from_raw(listener)
+    let next: Option<i32> = try {
+        .Some(std.os.into_raw(std.sys.Net.accept_nonblocking(l)?))
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let _ = std.os.into_raw(move l)
+    next
+}
+
+/// Moves a connection along. Returns `false` when `fd` is none of ours, and in `closed` the
+/// connections that ended.
+pub fn Door.on_ready(mut d: Door, fd: i32, mut closed: Vec<i32>) -> bool needs { std.sys.Net } {
+    for i in 0..d.callers.len() {
+        if d.callers[i].fd != fd { continue }
+        if !d.serve(i) {
+            closed.push(fd)
+            let _ = d.callers.try_remove(i)
+            std.sys.Net.close_quiet(move std.os.from_raw(fd))
+        }
+        return true
+    }
+    false
+}
+
+/// Ends the connections that take too long.
+pub fn Door.expire(mut d: Door, now: u64, mut closed: Vec<i32>) needs { std.sys.Net } {
+    let i: u64 = 0
+    while i < d.callers.len() {
+        if now - d.callers[i].since < PATIENCE_NS {
+            i += 1
+            continue
+        }
+        let fd = d.callers[i].fd
+        closed.push(fd)
+        let _ = d.callers.try_remove(i)
+        std.sys.Net.close_quiet(move std.os.from_raw(fd))
+    }
+}
+
+/// `false` once the connection is over.
+priv fn Door.serve(mut d: Door, i: u64) -> bool needs { std.sys.Net } {
+    let fd = d.callers[i].fd
+    let open = true
+    while open {
+        match aimux.ipc.read_some(fd, mut d.callers[i].input, READ_CHUNK) {
+            .Some => {}
+            .Nothing => break
+            .Ended => open = false
+        }
+        if d.callers[i].input.len() > MAX_REQUEST { return false }
+    }
+    if !d.callers[i].answered {
+        let input = d.callers[i].input.to_str() ?? ""
+        match read_request(input) {
+            .Partial { expects } => {
+                if !open { return false }
+                if expects && !d.callers[i].told {
+                    d.callers[i].told = true
+                    d.callers[i].output.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+                }
+            }
+            .Whole { path, body } => {
+                let (code, text) = d.answer(path, body)
+                let reason = if code == 200 { "OK" } else if code == 404 { "Not Found" } else { "Bad Request" }
+                d.callers[i].output.push_str("HTTP/1.1 $code $reason\r\nContent-Type: text/plain\r\nContent-Length: ${text.len()}\r\nConnection: close\r\n\r\n$text")
+                d.callers[i].answered = true
+            }
+        }
+    }
+    if !aimux.ipc.write_some(fd, mut d.callers[i].output) { return false }
+    !d.callers[i].answered || d.callers[i].output.len() > 0
+}
+
+@derive(Eq, Show)
+pub enum Heard {
+    /// More is to come. `expects` when the caller waits to be told to send its body.
+    Partial { expects: bool },
+    /// `path` is empty for anything but a POST.
+    Whole { path: str, body: str },
+}
+
+pub fn read_request(input: str) -> Heard {
+    let end = std.text.find(input, "\r\n\r\n") ?? { return .Partial { expects: false } }
+    let lines = input[0..end].clone().split("\r\n")
+    let words = lines[0].split(" ")
+    let length: u64 = 0
+    let expects = false
+    for i in 1..lines.len() {
+        let low = std.text.ascii_lower_str(lines[i])
+        if low.starts_with("content-length:") { length = std.num.parse_u64(low["content-length:".len()..low.len()].trim()) ?? 0 }
+        if low.starts_with("expect:") && low.contains("100-continue") { expects = true }
+    }
+    let from = end + 4
+    if length > MAX_REQUEST || input.len() - from < length { return .Partial { expects } }
+    let path = if words[0] == "POST" && words.len() > 1 { words[1].split("?")[0].clone() } else { "" }
+    .Whole { path, body: input[from..from + length].clone() }
+}
+
+priv fn Door.answer(mut d: Door, path: str, body: str) -> (u64, str) {
+    if path != "/hook/claude" { return (404, "Not Found") }
+    match read_hook(body) {
+        .Ok(event) => {
+            d.events.push(event.clone())
+            (200, "ok")
+        }
+        .Err(problem) => (400, problem.clone())
+    }
+}
+
+/// Reads what `aimux claude-hook` or the hook script sends.
+pub fn read_hook(body: str) -> Result<HookEvent, str> {
+    let .Ok(v) = try std.json.Value.parse(body) else { return .Err("Bad JSON") }
+    if !v.is_object() { return .Err("Body must be an object") }
+    let tab = aimux.json.get_text(v, "aimuxPaneId") ?? ""
+    let name = aimux.json.get_text(v, "hook_event_name") ?? ""
+    if tab.len() == 0 || name.len() == 0 { return .Err("Missing aimuxPaneId or hook_event_name") }
+    let prompt: Option<str> = if name == "UserPromptSubmit" { aimux.json.get_text(v, "prompt") } else { .None }
+    .Ok(HookEvent { tab, name, from_subagent: (aimux.json.get_text(v, "parent_tool_use_id") ?? "").len() > 0, prompt })
+}

@@ -1,0 +1,201 @@
+/// Names new tabs after the first thing asked in them. A tab's first prompts are gathered until the
+/// user pauses, then its own assistant is asked for a title in the background; after a few failures
+/// the title comes from the prompt itself.
+namespace aimux.hooks
+
+priv const MAX_PROMPTS: u64 = 3
+priv const MAX_JOBS: u64 = 2
+
+/// How often a running question is looked after.
+priv const POLL_NS: u64 = 50000000
+
+pub struct RenameConfig {
+    pub enabled: bool,
+    pub settle_ms: u64,
+    pub timeout_ms: u64,
+    pub max_attempts: u64,
+    /// How many words a prompt needs to say enough.
+    pub min_words: u64,
+    /// The model to ask, by assistant; its own default for the others.
+    pub models: Vec<(str, str)>,
+}
+
+/// What `aimux.toml` and the settings screen say.
+pub fn RenameConfig.load() -> RenameConfig needs { std.sys.Env, std.sys.Fs } {
+    let c = aimux.config.load()
+    let models: Vec<(str, str)> = []
+    for assistant in ["claude", "codex", "opencode", "grok", "kimi"] {
+        if c.rename_model(assistant) is .Some(model) { models.push((assistant.clone(), model.clone())) }
+    }
+    RenameConfig {
+        enabled: c.flag("autoRename.enabled"),
+        settle_ms: c.number("autoRename.settleMs").to_u64(),
+        timeout_ms: c.number("autoRename.timeoutMs").to_u64(),
+        max_attempts: c.number("autoRename.maxAttempts").to_u64(),
+        min_words: c.number("autoRename.minPromptWords").to_u64(),
+        models: move models,
+    }
+}
+
+/// Whether a new tab of `assistant` may be named automatically.
+pub fn RenameConfig.covers(c: RenameConfig, assistant: str) -> bool {
+    c.enabled && one_shot(assistant, "", .None) is .Some(_)
+}
+
+priv struct Unnamed {
+    tab: str,
+    assistant: str,
+    prompts: Vec<str>,
+    first: str,
+    attempts: u64,
+    /// When to ask: once the prompts have settled.
+    due: Option<u64>,
+    asking: bool,
+}
+
+/// A tab's new title; `None` when nothing made one, and the tab is to be left alone from now on.
+@derive(Eq, Show)
+pub struct Named {
+    pub tab: str,
+    pub title: Option<str>,
+}
+
+pub struct Renamer {
+    pub config: RenameConfig,
+    priv tabs: Vec<Unnamed>,
+    priv jobs: Vec<aimux.proc.Job>,
+    /// Whose job each of `jobs` is.
+    priv owners: Vec<str>,
+}
+
+pub fn Renamer.new(move config: RenameConfig) -> Renamer {
+    Renamer { config: move config, tabs: [], jobs: Vec.new_linear(), owners: [] }
+}
+
+priv fn Renamer.find(r: Renamer, tab: str) -> Option<u64> {
+    for i in 0..r.tabs.len() { if r.tabs[i].tab == tab { return .Some(i) } }
+    .None
+}
+
+/// Takes a prompt of a tab that has no name of its own yet.
+pub fn Renamer.on_prompt(mut r: Renamer, tab: str, assistant: str, prompt: str, now: u64) {
+    if !r.config.enabled || !is_telling(prompt, r.config.min_words) { return }
+    let i = r.find(tab) ?? r.tabs.len()
+    if i == r.tabs.len() {
+        r.tabs.push(Unnamed {
+            tab: tab.clone(), assistant: assistant.clone(), prompts: [], first: prompt.clone(), attempts: 0, due: .None,
+            asking: false,
+        })
+    }
+    add_prompt(mut r.tabs[i].prompts, prompt)
+    if !r.tabs[i].asking { r.tabs[i].due = .Some(now + r.config.settle_ms * 1000000) }
+}
+
+/// Keeps up to three prompts, none of them contained in another.
+priv fn add_prompt(mut prompts: Vec<str>, prompt: str) {
+    let new = std.text.lower(collapse(prompt))
+    let kept: Vec<str> = []
+    for old in prompts {
+        let known = std.text.lower(collapse(old))
+        if known.contains(new) { return }
+        if !new.contains(known) { kept.push(old.clone()) }
+    }
+    if kept.len() < MAX_PROMPTS { kept.push(prompt.clone()) }
+    prompts = move kept
+}
+
+/// Forgets a tab: it closed, or somebody named it.
+pub fn Renamer.forget(mut r: Renamer, tab: str) needs { std.sys.Process } {
+    if r.find(tab) is .Some(i) { let _ = r.tabs.try_remove(i) }
+    for i in 0..r.owners.len() {
+        if r.owners[i] != tab { continue }
+        let _ = r.owners.try_remove(i)
+        let job = r.jobs.try_remove(i)
+        if move job is .Some(j) { aimux.proc.Job.cancel(move j) }
+        return
+    }
+}
+
+/// When `tick` is next needed.
+pub fn Renamer.next_due(r: Renamer, now: u64) -> Option<u64> {
+    let next: Option<u64> = if r.owners.len() > 0 { .Some(now + POLL_NS) } else { .None }
+    for t in r.tabs {
+        if t.due is .Some(at) { next = .Some(std.num.min(at, next ?? at)) }
+    }
+    next
+}
+
+/// Asks what is due, and returns the tabs that got a title or never will.
+pub fn Renamer.tick(mut r: Renamer, now: u64) -> Vec<Named> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let done: Vec<Named> = []
+    r.collect(mut done)
+    let i: u64 = 0
+    while i < r.tabs.len() {
+        if !(r.tabs[i].due is .Some(at) && at <= now) || r.owners.len() >= MAX_JOBS {
+            i += 1
+            continue
+        }
+        r.tabs[i].due = .None
+        r.tabs[i].attempts += 1
+        if r.ask(i) {
+            r.tabs[i].asking = true
+            i += 1
+        } else {
+            done.push(r.give_up(i))
+        }
+    }
+    done
+}
+
+/// Starts the question for a tab; `false` when its assistant is not there to ask.
+priv fn Renamer.ask(mut r: Renamer, i: u64) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let assistant = r.tabs[i].assistant.clone()
+    let model: Option<str> = .None
+    for m in r.config.models { if m.0 == assistant { model = .Some(m.1.clone()) } }
+    let request = title_request(std.text.join(r.tabs[i].prompts, "\n\n"))
+    let argv = one_shot(assistant, request, model) ?? { return false }
+    if std.sys.which(argv[0], .AllowScripts) is .None { return false }
+    // A daemon started from inside a tab must not have this run report itself as that tab.
+    let env: Vec<(str, str)> = [("AIMUX_PANE_ID", ""), ("AIMUX_HOOK_URL", ""), ("AIMUX_HOOK_URL_FILE", "")]
+    r.jobs.push_linear(aimux.proc.Job.start(aimux.proc.Spec { argv, env, timeout_ms: r.config.timeout_ms }))
+    r.owners.push(r.tabs[i].tab.clone())
+    true
+}
+
+/// Takes the answers that have come.
+priv fn Renamer.collect(mut r: Renamer, mut done: Vec<Named>) needs { std.sys.Process } {
+    let j: u64 = 0
+    while j < r.owners.len() {
+        if !r.jobs[j].poll() {
+            j += 1
+            continue
+        }
+        let tab = r.owners.try_remove(j) ?? ""
+        let answer: Option<str> = .None
+        let job = r.jobs.try_remove(j)
+        if move job is .Some(ended) {
+            let said = aimux.proc.Job.finish(move ended)
+            if said.ok() { answer = read_title(said.stdout) }
+        }
+        let .Some(i) = r.find(tab) else { continue }
+        if answer is .Some(title) {
+            done.push(Named { tab, title: .Some(title.clone()) })
+            let _ = r.tabs.try_remove(i)
+        } else if r.tabs[i].attempts < r.config.max_attempts {
+            r.tabs[i].asking = false
+        } else {
+            done.push(r.give_up(i))
+        }
+    }
+}
+
+priv fn Renamer.give_up(mut r: Renamer, i: u64) -> Named {
+    let named = Named { tab: r.tabs[i].tab.clone(), title: plain_title(r.tabs[i].first) }
+    let _ = r.tabs.try_remove(i)
+    named
+}
+
+pub fn Renamer.shut_down(move r: Renamer) needs { std.sys.Process } {
+    let Renamer { jobs, .. } = move r
+    Vec.drain_with(move jobs) { move job => aimux.proc.Job.cancel(move job) }
+}

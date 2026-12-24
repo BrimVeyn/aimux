@@ -1,0 +1,91 @@
+/// The tabs of every project, as the daemon knows them between two things the manager says.
+namespace aimux.daemon
+
+pub struct Entry {
+    pub id: str,
+    pub project: str,
+    pub assistant: str,
+    pub command: str,
+    pub title: Option<str> = .None,
+    /// As told when the tab was opened or attached, which is not followed further.
+    pub status: Option<aimux.project.Status> = .None,
+    pub workspace_id: Option<str> = .None,
+    pub worker_name: Option<str> = .None,
+    pub auto_rename: Option<str> = .None,
+    /// The last screen, as JSON.
+    pub viewport: Option<str> = .None,
+    /// What it says, read when somebody needs it.
+    pub look: Option<aimux.status.Look> = .None,
+    pub look_is_old: bool = false,
+}
+
+pub fn Entry.is_attempted(e: Entry) -> bool { e.auto_rename is .Some(s) && s == "attempted" }
+
+pub fn Entry.show(mut e: Entry, viewport: str) {
+    e.viewport = .Some(viewport.clone())
+    e.look_is_old = true
+}
+
+pub fn Entry.refresh(mut e: Entry) {
+    if !e.look_is_old { return }
+    if e.viewport is .Some(json) { e.look = .Some(aimux.status.Look.read(json[0..json.len()])) }
+    e.look_is_old = false
+}
+
+pub struct Registry { pub tabs: Vec<Entry> }
+
+pub fn Registry.find(r: Registry, id: str) -> Option<u64> {
+    for i in 0..r.tabs.len() { if r.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Notes a tab, on top of what is known of it. A screen we have is newer than one that comes with an
+/// attach, and a name somebody gave is not taken back by a saved one.
+pub fn Registry.remember(mut r: Registry, move new: Entry) {
+    let i = r.find(new.id) ?? {
+        if new.viewport is .Some(_) { new.look_is_old = true }
+        r.tabs.push(move new)
+        return
+    }
+    let old = r.tabs[i].clone()
+    if old.is_attempted() {
+        new.title = old.title.clone()
+        new.auto_rename = old.auto_rename.clone()
+    }
+    if new.title is .None { new.title = old.title }
+    if new.auto_rename is .None { new.auto_rename = old.auto_rename }
+    if new.status is .None { new.status = old.status }
+    if new.workspace_id is .None { new.workspace_id = old.workspace_id }
+    if new.worker_name is .None { new.worker_name = old.worker_name }
+    if old.viewport is .Some(_) {
+        new.viewport = old.viewport
+        new.look = old.look
+        new.look_is_old = old.look_is_old
+    } else {
+        new.look_is_old = new.viewport is .Some(_)
+    }
+    r.tabs[i] = move new
+}
+
+/// The projects with tabs, by their first one.
+pub fn Registry.projects(r: Registry) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in r.tabs { if !out.contains(t.project) { out.push(t.project.clone()) } }
+    out
+}
+
+/// The tab of a project that goes by a worker name.
+pub fn Registry.worker(r: Registry, project: str, name: str) -> Option<str> {
+    for t in r.tabs {
+        if t.project == project && t.worker_name is .Some(n) && n == name { return .Some(t.id.clone()) }
+    }
+    .None
+}
+
+pub fn Registry.in_workspace(r: Registry, project: str, workspace: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in r.tabs {
+        if t.project == project && t.workspace_id is .Some(w) && w == workspace { out.push(t.id.clone()) }
+    }
+    out
+}
