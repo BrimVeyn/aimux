@@ -1,0 +1,278 @@
+/// `aimux.toml`: what the user writes, over what aimux starts with. See `docs/reference/config.md`.
+namespace aimux.config
+
+/// An assistant the user added or changed: what to start for it.
+@derive(Eq, Show)
+pub struct Backend {
+    pub id: str,
+    pub command: str,
+    pub args: Vec<str> = [],
+}
+
+/// A plugin named in the config rather than linked. `config` and `keymaps` win over the manifest and
+/// the registry.
+@derive(Eq)
+pub struct PluginEntry {
+    /// The directory of its manifest; relative to the config's own.
+    pub path: Option<str> = .None,
+    pub id: Option<str> = .None,
+    pub enabled: Option<bool> = .None,
+    pub config: std.json.Value = .Null,
+    /// Keys by binding id; `None` unbinds.
+    pub keymaps: Vec<(str, Option<str>)> = [],
+}
+
+pub struct Config {
+    pub keymaps: aimux.keymaps.Keymaps,
+    /// The theme and mode every start goes back to. The theme picked in the app wins over the first.
+    pub theme_id: Option<str> = .None,
+    pub theme_mode: Option<str> = .None,
+    pub backends: Vec<Backend> = [],
+    pub sidebar_widgets: Option<Vec<str>> = .None,
+    pub sidebar_width: Option<f64> = .None,
+    pub project_bar_visible: Option<bool> = .None,
+    pub diff_mode_ratio: Option<f64> = .None,
+    /// `tree` or `flat`.
+    pub file_list_mode: Option<str> = .None,
+    pub tree_compaction: Option<bool> = .None,
+    pub show_paths: Option<bool> = .None,
+    /// Pinned: read-only in the app, and the only ones that may run commands.
+    pub snippets: Vec<aimux.catalog.SnippetRecord> = [],
+    pub editor_args: Option<Vec<str>> = .None,
+    pub editor_terminal: Option<Vec<str>> = .None,
+    pub rename_models: Vec<(str, str)> = [],
+    pub usage_enabled: Option<bool> = .None,
+    pub usage_claude_plan: Option<str> = .None,
+    pub usage_codex_weekly_limit: Option<f64> = .None,
+    pub usage_tools: Option<Vec<str>> = .None,
+    pub plugins: Vec<PluginEntry> = [],
+    /// The settings the file gives, by row id. The settings screen marks them: they come back at
+    /// every start.
+    pub declared: Vec<(str, std.json.Value)> = [],
+    /// What the settings screen stored, by row id.
+    pub stored: Vec<(str, std.json.Value)> = [],
+    pub issues: Vec<Issue> = [],
+}
+
+pub fn config_path() -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/aimux.toml" }
+
+/// A TypeScript config from before, which nothing reads any more.
+pub fn old_config_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for name in ["aimux.config.ts", "aimux.config.js"] {
+        let path = "${aimux.paths.config_dir()}/$name"
+        if aimux.files.exists(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// The config of the profile over the defaults, and the settings screen's values under it. Problems
+/// are in `issues`; what they touch keeps its default.
+pub fn load() -> Config needs { std.sys.Env, std.sys.Fs } {
+    let c = parse(aimux.files.read(config_path()) ?? "")
+    c.use_stored(aimux.catalog.load_prefs())
+    c
+}
+
+/// Takes the settings screen's values from `aimux.json`.
+pub fn Config.use_stored(mut c: Config, prefs: aimux.catalog.Prefs) {
+    c.stored = []
+    for m in aimux.json.into_members(aimux.json.get(prefs.raw, "settings")) {
+        if m.1.is_bool() || m.1.is_str() || m.1.is_number() { c.stored.push((m.0.clone(), m.1.clone())) }
+    }
+}
+
+priv fn find(list: Vec<(str, std.json.Value)>, id: str) -> Option<std.json.Value> {
+    for m in list { if m.0 == id { return .Some(m.1.clone()) } }
+    .None
+}
+
+/// The value in force: the config file's, else the settings screen's, else the default.
+pub fn Config.value(c: Config, id: str) -> std.json.Value {
+    let .Some(r) = row(id) else { return .Null }
+    r.within(find(c.declared, id) ?? (find(c.stored, id) ?? r.default_value()))
+}
+
+/// What the setting would be had the settings screen never touched it.
+pub fn Config.baseline(c: Config, id: str) -> std.json.Value {
+    let .Some(r) = row(id) else { return .Null }
+    r.within(find(c.declared, id) ?? r.default_value())
+}
+
+pub fn Config.is_declared(c: Config, id: str) -> bool { find(c.declared, id) is .Some(_) }
+
+pub fn Config.is_stored(c: Config, id: str) -> bool { find(c.stored, id) is .Some(_) }
+
+pub fn Config.flag(c: Config, id: str) -> bool { c.value(id).as_bool() ?? false }
+
+pub fn Config.number(c: Config, id: str) -> f64 { c.value(id).as_f64() ?? 0.0 }
+
+pub fn Config.text(c: Config, id: str) -> str { c.value(id).as_str() ?? "" }
+
+/// Puts a value in force for this run and into `prefs`, as the settings screen does; `None` goes
+/// back to the baseline. The caller saves `prefs`.
+pub fn Config.change(mut c: Config, mut prefs: aimux.catalog.Prefs, id: str, value: Option<std.json.Value>) {
+    prefs.set_setting(id, value)
+    c.use_stored(prefs)
+}
+
+const MODELS: [(str, str); 2] = [("claude", "claude-haiku-4-5"), ("codex", "gpt-5-mini")]
+
+priv fn default_model(assistant: str) -> Option<str> {
+    for m in MODELS { if m.0 == assistant { return .Some(m.1.clone()) } }
+    .None
+}
+
+/// The model that writes commit messages for an assistant.
+pub fn Config.commit_model(c: Config, assistant: str) -> Option<str> {
+    let id = "autoCommit.models.$assistant"
+    let set = find(c.declared, id) ?? (find(c.stored, id) ?? .Null)
+    if set.as_str() is .Some(m) && m.trim().len() > 0 { return .Some(m.trim()) }
+    default_model(assistant)
+}
+
+/// The model that names tabs and branches for an assistant.
+pub fn Config.rename_model(c: Config, assistant: str) -> Option<str> {
+    for m in c.rename_models { if m.0 == assistant { return .Some(m.1.clone()) } }
+    default_model(assistant)
+}
+
+/// The character that opens a snippet trigger.
+pub fn Config.trigger_char(c: Config) -> str {
+    let t = c.text("snippets.triggerChar")
+    if std.text.char_count(t) == 1 { t } else { ":" }
+}
+
+/// Reads a config file's text.
+pub fn parse(text: str) -> Config {
+    let c = Config { keymaps: aimux.keymaps.defaults() }
+    let opened: Result<Reader, toml.Error> = try Reader.open(text)
+    match move opened {
+        .Err(e) => {
+            c.issues.push(Issue { line: e.line, message: "${e.msg} (column ${e.col}); the whole file is ignored" })
+            c
+        }
+        .Ok(r) => {
+            let reader = move r
+            read_all(mut reader, mut c)
+            reader.report_unknown()
+            reader.issues.sort_by { a, b => a.line.cmp(b.line) }
+            c.issues = reader.issues.clone()
+            c
+        }
+    }
+}
+
+priv fn read_all(mut r: Reader, mut c: Config) {
+    for row in ROWS {
+        if row.path.len() == 0 { continue }
+        let found: Option<std.json.Value> = match row.kind {
+            .Flag => if r.flag(row.path) is .Some(b) { .Some(aimux.json.boolean(b)) } else { .None }
+            .Text => if r.text(row.path) is .Some(s) { .Some(aimux.json.text(s)) } else { .None }
+            .Choice => if r.choice(row.path, row.options.split("|")) is .Some(s) { .Some(aimux.json.text(s)) } else { .None }
+            .Number => {
+                if r.number(row.path, row.min.to_f64(), row.max.to_f64()) is .Some(n) { .Some(aimux.json.num(n)) } else { .None }
+            }
+        }
+        if found is .Some(v) { c.declared.push((row.id.clone(), v.clone())) }
+    }
+    // The table takes any assistant; the two with a row in the settings screen are read above.
+    for name in r.names("auto_commit.models") {
+        if name == "claude" || name == "codex" { continue }
+        if r.text("auto_commit.models.$name") is .Some(m) {
+            c.declared.push(("autoCommit.models.$name", aimux.json.text(m)))
+        }
+    }
+    for name in r.names("auto_rename.models") {
+        if r.text("auto_rename.models.$name") is .Some(m) { c.rename_models.push((name.clone(), m)) }
+    }
+    if r.text("snippet_trigger_char") is .Some(t) && std.text.char_count(t) != 1 {
+        r.complain("snippet_trigger_char", "must be a single character (got \"$t\")")
+    }
+
+    c.theme_id = r.text("theme.initial_id")
+    c.theme_mode = r.choice("theme.initial_mode", ["dark", "light"])
+    c.sidebar_widgets = r.texts("sidebar.widgets")
+    c.sidebar_width = r.number("sidebar.width", 1.0, 1000.0)
+    c.project_bar_visible = r.flag("project_bar.initial_visible")
+    c.diff_mode_ratio = r.number("git_pane.initial_diff_mode_ratio", 0.05, 0.95)
+    c.file_list_mode = r.choice("git_pane.initial_file_list_mode", ["tree", "flat"])
+    c.tree_compaction = r.flag("git_pane.initial_tree_compaction")
+    c.show_paths = r.flag("git_pane.path.enabled")
+    c.editor_args = r.texts("external_editor.args")
+    c.editor_terminal = r.texts("external_editor.terminal")
+    c.usage_enabled = r.flag("status_bar.ai_usage.enabled")
+    c.usage_claude_plan = r.choice("status_bar.ai_usage.claude_plan", ["auto", "pro", "max5", "max20"])
+    c.usage_codex_weekly_limit = r.number("status_bar.ai_usage.codex_weekly_limit", 0.0, 1000000000000.0)
+    c.usage_tools = r.texts("status_bar.ai_usage.tools")
+
+    for id in r.names("backends") {
+        let command = r.text("backends.$id.command")
+        let args = r.texts("backends.$id.args") ?? []
+        if command is .Some(s) {
+            c.backends.push(Backend { id: id.clone(), command: s, args })
+        } else {
+            r.need("backends.$id", "command")
+        }
+    }
+    for i in 0..r.count("snippets") { read_snippet(mut r, mut c, "snippets.#$i") }
+    for i in 0..r.count("plugins") { read_plugin(mut r, mut c, "plugins.#$i") }
+
+    let keys = lookup(r.root, "keymaps")
+    r.known.push("keymaps")
+    if keys is .Some(table) {
+        let problems = aimux.keymaps.overlay(mut c.keymaps, table)
+        for p in problems { r.complain(p.0, p.1) }
+    }
+}
+
+/// Reports a member that has to be there, unless it was there and already refused.
+priv fn Reader.need(mut r: Reader, path: str, key: str) {
+    if lookup(r.root, "$path.$key") is .None { r.complain(path, "needs a `$key`") }
+}
+
+priv fn read_snippet(mut r: Reader, mut c: Config, at: str) {
+    let name = r.text("$at.name")
+    let text = r.text("$at.text")
+    let trigger = r.text("$at.trigger")
+    let vars: Vec<aimux.catalog.SnippetVar> = []
+    for v in r.names("$at.vars") {
+        let sh = r.text("$at.vars.$v.sh")
+        let timeout = r.number("$at.vars.$v.timeout", 1.0, 3600000.0)
+        let trim = r.flag("$at.vars.$v.trim")
+        if sh is .Some(s) {
+            vars.push(aimux.catalog.SnippetVar { name: v.clone(), sh: s, timeout, trim })
+        } else {
+            r.need("$at.vars.$v", "sh")
+        }
+    }
+    let .Some(n) = name else { return r.need(at, "name") }
+    let .Some(t) = text else { return r.need(at, "text") }
+    c.snippets.push(aimux.catalog.SnippetRecord {
+        id: "${aimux.catalog.CONFIG_PREFIX}$n", name: n, content: t, trigger, vars: move vars,
+    })
+}
+
+priv fn read_plugin(mut r: Reader, mut c: Config, at: str) {
+    let whole = lookup(r.root, at)
+    if whole is .Some(v) && v is .Str { v: path } {
+        r.known.push(at.clone())
+        if path.trim().len() > 0 { c.plugins.push(PluginEntry { path: .Some(path.clone()) }) }
+        return
+    }
+    let p = PluginEntry { path: r.text("$at.path"), id: r.text("$at.id"), enabled: r.flag("$at.enabled") }
+    if r.at("$at.config") is .Some(v) { p.config = to_json(v) }
+    for id in r.names("$at.keymaps") {
+        let path = "$at.keymaps.$id"
+        if lookup(r.root, path) is .Some(v) && v is .Bool { v: b } && !b {
+            r.known.push(path)
+            p.keymaps.push((id.clone(), .None))
+        } else if r.text(path) is .Some(keys) {
+            p.keymaps.push((id.clone(), .Some(keys)))
+        }
+    }
+    if p.path is .None && p.id is .None { return r.complain(at, "needs a `path` or an `id`") }
+    c.plugins.push(move p)
+}
+
+/// A TOML value as JSON, dates as they are written.
+pub fn to_json(v: toml.Value) -> std.json.Value { std.json.Value.parse(toml.encode_json(v, false)) ?? .Null }
