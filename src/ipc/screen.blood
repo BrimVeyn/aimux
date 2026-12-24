@@ -51,6 +51,33 @@ pub struct Screen {
     pub cursor_col: Option<i64> = .None,
     /// Where the program works. Older terminal managers do not say.
     pub cwd: Option<str> = .None,
+    /// Pictures the program put there, from the bottom up.
+    pub pictures: Vec<aimux.pictures.Shown> = [],
+}
+
+/// What `GetPicture` answers. `data` is base64, and the last part when `offset` and its length reach `size`.
+@derive(Eq, Show)
+pub struct PicturePart {
+    /// `png`, `rgb` or `rgba`.
+    pub format: str,
+    pub width: u32,
+    pub height: u32,
+    pub offset: u64,
+    /// Bytes of the whole.
+    pub size: u64,
+    pub data: str,
+}
+
+pub fn parse_picture(json: [u8]) -> PicturePart fails { Bad } {
+    let c = std.json.Cursor.new(json)
+    try {
+        PicturePart {
+            format: c.field("format")?.as_str()?, width: c.field("width")?.as_u64()?.to_u32(), height: c.field("height")?.as_u64()?.to_u32(),
+            offset: c.field("offset")?.as_u64()?, size: c.field("size")?.as_u64()?, data: c.field("data")?.as_str()?,
+        }
+    } catch {
+        std.json.Bad { at, .. } => fail Bad { message: "invalid picture at byte $at" },
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -110,6 +137,7 @@ priv fn read_screen(c: std.json.Cursor) -> Screen fails { std.json.Bad } {
             "cursorRow" => s.cursor_row = .Some(v.as_f64()?.to_i64())
             "cursorCol" => s.cursor_col = .Some(v.as_f64()?.to_i64())
             "cwd" => s.cwd = .Some(v.as_str()?)
+            "pictures" => s.pictures = read_pictures(v)?
             _ => {}
         }
     }
@@ -132,6 +160,37 @@ priv fn read_lines(c: std.json.Cursor) -> Vec<Line> fails { std.json.Bad } {
         }
         out.push(move line)
     }
+    out
+}
+
+priv fn read_pictures(c: std.json.Cursor) -> Vec<aimux.pictures.Shown> fails { std.json.Bad } {
+    let out: Vec<aimux.pictures.Shown> = []
+    let list = c
+    while list.next_elem()? is .Some(p) {
+        let size = read_numbers(p.field("size")?)?
+        if size.len() != 2 { continue }
+        let part: aimux.pictures.Part = .Cells { row: 0, col: 0, rows: 0, cols: 0 }
+        if p.opt_field("cells")? is .Some(v) {
+            let n = read_numbers(v)?
+            if n.len() != 4 { continue }
+            part = .Cells { row: n[0], col: n[1], rows: n[2], cols: n[3] }
+        } else {
+            let n = read_numbers(p.field("pixels")?)?
+            if n.len() != 4 { continue }
+            part = .Pixels { x: n[0].to_u32(), y: n[1].to_u32(), w: n[2].to_u32(), h: n[3].to_u32(), z: p.i64_or("z", 0)?.to_i32() }
+        }
+        out.push(aimux.pictures.Shown {
+            name: p.field("id")?.as_u64()?, row: p.field("row")?.as_i64()?, col: p.field("col")?.as_i64()?,
+            rows: p.field("rows")?.as_u64()?, cols: p.field("cols")?.as_u64()?, width: size[0].to_u32(), height: size[1].to_u32(), part,
+        })
+    }
+    out
+}
+
+priv fn read_numbers(c: std.json.Cursor) -> Vec<u64> fails { std.json.Bad } {
+    let out: Vec<u64> = []
+    let list = c
+    while list.next_elem()? is .Some(v) { out.push(std.num.min(v.as_u64()?, 4294967295)) }
     out
 }
 

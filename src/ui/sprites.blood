@@ -108,7 +108,7 @@ fn Ui.hear_sprites(mut u: Ui, move all: Vec<Sprite>) {
     for s in mut all {
         s.first = id
         for data in s.frames.clone() {
-            upload(mut out, data, id, false)
+            upload(mut out, data, id, "f=100", false)
             out.push_str("\u{1b}_Ga=p,U=1,i=$id,c=$SPRITE_COLUMNS,r=2,q=2;\u{1b}\\")
             id += 1
         }

@@ -102,6 +102,21 @@ text = "I'm on the {{branch}} branch."
 Where the git pane sits is not configured here: move it with the right-click menu, and aimux keeps
 the arrangement in `aimux.json`.
 
+## `captures`
+
+Screenshots and recordings to show to an assistant; see [Sharing images](../guide/sharing-images.md).
+
+| Key               | Type    | Default                     |                                                                                       |
+| ----------------- | ------- | --------------------------- | ------------------------------------------------------------------------------------- |
+| `captures.offer`  | boolean | `true`                      | Offer a screenshot or a recording when the system saves one.                          |
+| `captures.folder` | string  | where the system saves them | Where to look for them. All the pictures and recordings in a folder named here count. |
+
+## `panes`
+
+| Key              | Type    | Default |                                                                                                                                                                                |
+| ---------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `panes.pictures` | boolean | `true`  | Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, and not tmux. A Claude that is already running notices a change when it is restarted. |
+
 ## `status_bar`
 
 | Key                                      | Type                                                 | Default               |                                                                                           |
@@ -218,11 +233,13 @@ left out.
 | ---------------------------------------- | -------------------------------- | ---------------------------------- |
 | `activate-settings-row`                  |                                  | Change, or type a value, Change    |
 | `adjust-settings-row`                    | `integer`                        | Increase, Decrease                 |
+| `attach-capture`                         |                                  | Attach new capture                 |
 | `back-to-project-picker`                 |                                  | Cancel                             |
 | `back-to-snippet-picker`                 |                                  | Cancel                             |
 | `cancel-edit-custom-command`             |                                  | Cancel                             |
 | `cancel-git-file-filter`                 |                                  | Cancel                             |
 | `cancel-new-tab-modal`                   |                                  | Cancel                             |
+| `close-captures`                         |                                  | Close, Cancel                      |
 | `close-modal`                            |                                  | Close, Cancel, Hide                |
 | `close-overlay-modal`                    |                                  | Close                              |
 | `close-pane`                             |                                  | Close pane                         |
@@ -245,6 +262,7 @@ left out.
 | `confirm-workspace-delete-modal`         |                                  | Delete workspace                   |
 | `confirm-workspace-move`                 |                                  | Move                               |
 | `confirm-workspace-move-retry`           |                                  | Confirm                            |
+| `copy-capture-path`                      |                                  | Copy path                          |
 | `copy-git-hunk`                          |                                  | Copy change with its location      |
 | `create-project-escape`                  |                                  | Cancel                             |
 | `create-workspace-escape`                |                                  | Back/Cancel                        |
@@ -253,6 +271,7 @@ left out.
 | `ctrl-z-sidebar`                         |                                  | Focus sidebar                      |
 | `delete-selected-project`                |                                  |                                    |
 | `delete-selected-snippet`                |                                  |                                    |
+| `edit-recording-note`                    |                                  | Add a text                         |
 | `edit-selected-assistant`                |                                  | Edit                               |
 | `edit-selected-snippet`                  |                                  |                                    |
 | `enter-git-log`                          |                                  | Git log                            |
@@ -286,7 +305,9 @@ left out.
 | `jump-git-hunk`                          | `integer`                        | Next change, Previous change       |
 | `jump-settings-section`                  | `integer`                        | Next section, Prev section         |
 | `launch-selected-assistant`              |                                  | Launch                             |
+| `leave-recording-note`                   |                                  | Back to the frames                 |
 | `leave-terminal-input`                   |                                  | Leave insert                       |
+| `move-capture`                           | `left\|right\|up\|down`          | Next, Prev                         |
 | `move-modal-selection`                   | `integer`                        | Next, Prev                         |
 | `move-modal-selection-or-line`           | `integer`                        |                                    |
 | `move-settings-selection`                | `integer`                        | Next, Prev                         |
@@ -295,6 +316,8 @@ left out.
 | `new-tab`                                |                                  | New tab                            |
 | `next-sidebar-item`                      |                                  | Next project/workspace             |
 | `next-tab`                               |                                  | Next tab                           |
+| `open-capture-file`                      |                                  | Open                               |
+| `open-captures`                          |                                  | Captures                           |
 | `open-create-project-modal`              |                                  |                                    |
 | `open-flash-jump`                        |                                  | Flash jump                         |
 | `open-git-file-filter`                   |                                  | Search files                       |
@@ -336,6 +359,7 @@ left out.
 | `select-git-file-only`                   | `integer`                        | Next file, Prev file               |
 | `select-git-log-commit`                  | `integer`                        | Next commit, Previous commit       |
 | `select-restart-option`                  | `restore\|close`                 |                                    |
+| `send-captures`                          |                                  | Attach                             |
 | `send-git-hunk-to-agent`                 |                                  | Add change to the agent's prompt   |
 | `shift-git-head-offset`                  | `integer`                        | Newer commit, Older commit         |
 | `snippet-editor-newline`                 |                                  | Newline                            |
@@ -349,8 +373,10 @@ left out.
 | `switch-field`                           |                                  | Next field                         |
 | `switch-project-by-index`                | `integer`                        |                                    |
 | `switch-tab-by-index`                    | `integer`                        | Tab 1, Tab 2, Tab 3                |
+| `take-capture`                           |                                  | Capture the screen                 |
 | `theme-picker`                           |                                  | Theme picker                       |
 | `toggle-bar`                             | `left\|right`                    | Toggle right bar                   |
+| `toggle-capture`                         |                                  | Choose, Keep/drop                  |
 | `toggle-git-diff-view`                   |                                  | Toggle split/stacked               |
 | `toggle-git-file-list-mode`              |                                  | Toggle flat/tree                   |
 | `toggle-git-hide-reviewed`               |                                  | Hide reviewed files                |

@@ -34,6 +34,8 @@ priv enum Then {
     Create { project: str, tab: aimux.ipc.Tab },
     SetActive { project: str, tab: Option<str> },
     Write { tab: str, data: str },
+    /// The manager's answer as it is.
+    Relay,
     /// One of the tabs a removed workspace leaves; the last one answers.
     Sweep,
 }
@@ -77,6 +79,8 @@ priv struct Server {
     pending: Vec<Pending>,
     asked: Vec<Asked>,
     last_call: u64,
+    /// What the last UI said of its terminal. It stays when that UI leaves: the programs' pictures wait for the next.
+    pictures: Option<aimux.pictures.Host>,
     registry: Registry,
     active: Map<str, Option<str>>,
     sizes: Map<str, (u64, u64)>,
@@ -145,6 +149,7 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
         pending: [],
         asked: [],
         last_call: 0,
+        pictures: .None,
         registry: Registry { tabs: [] },
         active: Map.new(),
         sizes: Map.new(),
@@ -285,6 +290,13 @@ priv fn Server.welcome(mut s: Server, fd: i32) {
 priv fn Server.tell_audience(mut s: Server, on: bool) {
     if !s.link.is_open() || !s.link.has("setBroadcastEnabled") { return }
     let _ = s.link.ask("setBroadcastEnabled", "{\"enabled\":$on}")
+}
+
+/// Lets the manager know what the terminal around aimux draws. Asked for before the tabs that depend on it.
+priv fn Server.tell_pictures(mut s: Server) {
+    let .Some(host) = s.pictures else { return }
+    if !s.link.is_open() || !s.link.has("pictures") { return }
+    let _ = s.link.ask("setPictures", "{\"draws\":${host.draws},\"cellWidth\":${host.cell_w},\"cellHeight\":${host.cell_h}}")
 }
 
 priv fn Server.drop_client(mut s: Server, i: u64) needs { std.sys.Poll, std.sys.Net } {
@@ -431,6 +443,7 @@ priv fn Server.handle(mut s: Server, i: u64, id: str, request: aimux.ipc.Request
             return
         }
         .Ping => { s.answer(me, id, .Ok); return }
+        .SetPictures { host } => { s.pictures = .Some(host); s.tell_pictures(); s.answer(me, id, .Ok); return }
         .FollowEvents => {
             s.clients[i].follows = true
             s.answer(me, id, .Result { json: "{\"events\":${aimux.ipc.text_list(EVENT_NAMES.split("|"))},\"subscribed\":true}" })
@@ -442,7 +455,7 @@ priv fn Server.handle(mut s: Server, i: u64, id: str, request: aimux.ipc.Request
     }
     let on_tab = match request {
         .CreateTab { .. } | .Write { .. } | .RenameTab { .. } | .ResizeClient { .. } | .ResizeTab { .. } | .Scroll { .. }
-        | .ScrollToBottom { .. } | .SetActiveTab { .. } | .CloseTab { .. } => true,
+        | .ScrollToBottom { .. } | .SetActiveTab { .. } | .CloseTab { .. } | .GetPicture { .. } => true,
         _ => false,
     }
     let project = s.clients[i].project.clone() ?? ""
@@ -479,6 +492,12 @@ priv fn Server.handle(mut s: Server, i: u64, id: str, request: aimux.ipc.Request
             let o = about(project, tab)
             o.number("deltaLines", lines)
             s.forward(i, id, "scroll", o.finish(), .Ok)?
+        }
+        .GetPicture { tab, name, offset } => {
+            let o = about(project, tab)
+            o.number("picture", name.to_i64())
+            o.number("offset", offset.to_i64())
+            s.forward(i, id, "getPicture", o.finish(), .Relay)?
         }
         .ScrollToBottom { tab } => s.forward(i, id, "scrollToBottom", about(project, tab).finish(), .Ok)?
         .SetActiveTab { tab } => {
@@ -547,6 +566,7 @@ priv fn Server.attach(mut s: Server, i: u64, id: str, project: str, cols: u64, r
     if !s.link.is_open() {
         if s.link.open() is .Some(problem) { deny(problem)? }
         s.tell_audience(true)
+        s.tell_pictures()
     }
     let o = about(project, "")
     o.opt_raw("projectSnapshot", snapshot)
@@ -803,7 +823,7 @@ priv fn Server.end_sweep(mut s: Server, client: u64, request: str) needs { aimux
 }
 
 priv fn Server.finish(mut s: Server, move p: Pending, kind: str, json: str) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
-    let wanted = if p.then is .Attach { .. } { "attachResult" } else { "ok" }
+    let wanted = if p.then is .Attach { .. } { "attachResult" } else if p.then is .Relay { "pictureResult" } else { "ok" }
     if kind != wanted {
         let f = aimux.ipc.Fields { kind, c: std.json.Cursor.new(json[0..json.len()]) }
         let said: Option<str> = if f.get("message") is .Some(v) { aimux.ipc.text_value(v) } else { .None }
@@ -814,6 +834,7 @@ priv fn Server.finish(mut s: Server, move p: Pending, kind: str, json: str) need
     match p.then {
         .Nothing => {}
         .Ok => s.answer(p.client, p.request, .Ok)
+        .Relay => s.answer(p.client, p.request, .Result { json: json.clone() })
         .Write { tab, data } => {
             s.answer(p.client, p.request, .Ok)
             if s.prompts.typed(tab, data) is .Some(prompt) { s.on_prompt(tab, prompt, .Keystrokes) }

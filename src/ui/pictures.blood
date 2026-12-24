@@ -1,0 +1,479 @@
+/// Pictures in the panes: those the programs draw, and aimux's own put over a program's lines. The terminal around
+/// aimux draws them; it is sent each one once, under an id of ours.
+///
+/// Most are drawn by Unicode placeholders, cells that say "here goes that part of that picture": scrolling, clipping
+/// and whatever covers a pane then work on them as on text. A picture a program stretches or cuts has no such cells.
+/// It is placed over the pane in as many pieces as there are left of it once the frame is drawn.
+///
+/// For the rest of the interface: `picture_at` says what lies under a cell; `hold_picture`, `pin_picture`,
+/// `unpin_pictures` and `release_picture` show a picture of aimux's own. They are free functions, so that the other
+/// files here can call them while they are private.
+namespace aimux.ui
+
+/// Ids of ours follow those of `media.blood`.
+const FIRST_PANE_PICTURE: u64 = 0x300000
+const PANE_PICTURES: u64 = 0x400000
+/// What is kept once out of sight, in case it comes back: pixels in the terminal, and base64 here.
+const MOST_UNPACKED: u64 = 134217728
+const MOST_KEPT: u64 = 67108864
+/// Stands on blank cells under a placed picture while a frame is drawn, to tell what else was drawn there.
+const VEIL: u32 = 0x10fffd
+
+/// One the terminal has or is about to get. A size of its own makes it another one.
+struct Held {
+    key: str,
+    /// Empty for one of aimux's own.
+    tab: str,
+    name: u64,
+    /// The cells it is fitted in; 0 when it is placed instead.
+    rows: u64,
+    cols: u64,
+    width: u32,
+    height: u32,
+    format: str = "png",
+    data: str = "",
+    /// Bytes had, of how many; both 0 until the first part came.
+    had: u64 = 0,
+    size: u64 = 0,
+    whole: bool = false,
+    refused: bool = false,
+    /// What the terminal calls it, once it was sent.
+    id: u64 = 0,
+    shown_at: u64 = 0,
+}
+
+struct Own { key: str, data: str, width: u32, height: u32 }
+struct Pin { tab: str, key: str, line: i64, col: i64, rows: u64, cols: u64 }
+
+/// A picture on the screen, as last drawn.
+struct Lying { area: aimux.state.Rect, tab: str, key: str, shown: aimux.pictures.Shown }
+
+/// A cell with text on it, and how it looked before anything was drawn over the pane.
+struct Under { x: u64, y: u64, a: u64, b: u64 }
+
+struct Spread { at: u64, area: aimux.state.Rect, whole: aimux.state.Rect, shown: aimux.pictures.Shown, text: Vec<Under> }
+
+/// A piece of a picture where the terminal has it.
+@derive(Eq, Show)
+struct Piece { id: u64, area: aimux.state.Rect, x: u32, y: u32, w: u32, h: u32, z: i32 }
+
+/// What a click on a picture needs to know of it.
+pub struct FoundPicture {
+    pub tab: str,
+    /// Of a program's picture; stays the same for as long as the picture does.
+    pub name: u64 = 0,
+    /// Of one of aimux's own, as given to `hold_picture`.
+    pub own: str = "",
+    /// Its cells on the screen.
+    pub area: aimux.state.Rect,
+    pub width: u32,
+    pub height: u32,
+    /// `png`, `rgb` or `rgba`, in base64; empty while it is on its way.
+    pub format: str = "",
+    pub data: str = "",
+}
+
+pub struct Pictures {
+    /// The terminal said that it draws them.
+    pub answered: bool = false,
+    /// The daemon can hand them over. A terminal manager that cannot lists none.
+    pub served: bool = false,
+    pub told: Option<aimux.pictures.Host> = .None,
+    held: Vec<Held> = [],
+    own: Vec<Own> = [],
+    pins: Vec<Pin> = [],
+    lying: Vec<Lying> = [],
+    laid: Vec<Spread> = [],
+    placed: Vec<Piece> = [],
+    gone: Vec<u64> = [],
+    /// Named in this frame, and not sent yet.
+    fresh: Vec<u64> = [],
+    /// The one being fetched: one at a time, so that keys pressed meanwhile do not wait behind them all.
+    pub asking: Option<str> = .None,
+    sent: u64 = 0,
+    frame: u64 = 0,
+    /// The window changed, and the terminal may have moved what was placed.
+    moved: bool = false,
+}
+
+// The terminal around aimux -----------------------------------------------------------------------
+
+/// The question whether it draws pictures. Not asked of tmux and the like, whose panes are not the terminal's, nor of
+/// those known to print it.
+pub fn picture_query() -> str needs { std.sys.Env } {
+    let term = aimux.env.get("TERM") ?? ""
+    let deaf = (aimux.env.get("TMUX") ?? "") != "" || (aimux.env.get("STY") ?? "") != "" || (aimux.env.get("ZELLIJ") ?? "") != ""
+        || (aimux.env.get("TERM_PROGRAM") ?? "") == "Apple_Terminal" || term.starts_with("screen") || term.starts_with("tmux")
+        || term == "linux" || term == "dumb"
+    if deaf { "" } else { "\u{1b}_Gi=${FIRST_PANE_PICTURE},s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\" }
+}
+
+fn Pictures.hear(mut p: Pictures, raw: str) {
+    if raw.starts_with("\u{1b}_G") && raw.contains("i=${FIRST_PANE_PICTURE}") { p.answered = raw.contains(";OK") }
+}
+
+fn Ui.draws_pictures(u: Ui) -> bool { u.pictures.answered && u.config.flag("panes.pictures") }
+
+/// What programs may be told.
+fn Ui.picture_host(u: Ui) -> aimux.pictures.Host {
+    let (w, h) = u.media.cell
+    let known = w >= 2.0 && h >= 2.0
+    aimux.pictures.Host {
+        draws: u.draws_pictures(), cell_w: if known { std.f64.round(w).to_u64() } else { 0 }, cell_h: if known { std.f64.round(h).to_u64() } else { 0 },
+    }
+}
+
+/// Says so again when it changed.
+fn Ui.tell_pictures(mut u: Ui) {
+    if !u.attached || !u.pictures.served { return }
+    let host = u.picture_host()
+    if u.pictures.told == .Some(host) { return }
+    u.pictures.told = .Some(host)
+    u.send(.SetPictures { host })
+}
+
+// Fetching ---------------------------------------------------------------------------------------
+
+priv fn Ui.fetch_picture(mut u: Ui) {
+    if u.pictures.asking is .Some(_) || !u.attached || !u.pictures.served { return }
+    for h in u.pictures.held {
+        if h.whole || h.refused || h.shown_at != u.pictures.frame { continue }
+        u.pictures.asking = .Some(h.key.clone())
+        u.send(.GetPicture { tab: h.tab.clone(), name: h.name, offset: h.had })
+        return
+    }
+}
+
+/// Takes the daemon's answer to the question under way.
+fn Ui.hear_part(mut u: Ui, answer: aimux.ipc.Answer) {
+    let .Some(key) = u.pictures.asking.take() else { return }
+    let .Some(i) = u.pictures.find(key) else { return }
+    let part: Option<aimux.ipc.PicturePart> = if answer is .Result { json } { try aimux.ipc.parse_picture(json[0..json.len()]) } else { .None }
+    let .Some(p) = part else { u.pictures.held[i].refused = true; return }
+    if p.offset != u.pictures.held[i].had || p.size > aimux.pictures.PER_TAB { u.pictures.held[i].refused = true; return }
+    let pad: u64 = if p.data.ends_with("==") { 2 } else if p.data.ends_with("=") { 1 } else { 0 }
+    let bytes = p.data.len() / 4 * 3
+    let h = std.mem.take(mut u.pictures.held[i].data)
+    h.push(p.data)
+    u.pictures.held[i].data = move h
+    u.pictures.held[i].had += bytes - std.num.min(pad, bytes)
+    u.pictures.held[i].size = p.size
+    u.pictures.held[i].format = p.format.clone()
+    u.pictures.held[i].width = p.width
+    u.pictures.held[i].height = p.height
+    u.pictures.held[i].whole = u.pictures.held[i].had >= p.size
+    // An empty part would be asked for again for ever.
+    if bytes == 0 && !u.pictures.held[i].whole { u.pictures.held[i].refused = true }
+}
+
+/// The daemon went away with the question.
+fn Pictures.disconnected(mut p: Pictures) {
+    p.asking = .None
+    p.told = .None
+    p.served = false
+}
+
+priv fn Pictures.find(p: Pictures, key: str) -> Option<u64> { p.held.find_index { h => h.key == key } }
+
+// Aimux's own ------------------------------------------------------------------------------------
+
+/// Keeps a PNG, in base64, under `key`, to be pinned to panes.
+priv fn hold_picture(mut u: Ui, key: str, png: str, width: u32, height: u32) {
+    release_picture(mut u, key)
+    if aimux.pictures.too_large(width, height) { return }
+    u.pictures.own.push(Own { key: key.clone(), data: png.clone(), width, height })
+}
+
+priv fn release_picture(mut u: Ui, key: str) {
+    u.pictures.own.retain { o => o.key != key }
+    u.pictures.pins.retain { p => p.key != key }
+    u.pictures.drop_where { h => h.tab == "" && h.key.starts_with("$key|") }
+}
+
+/// Shows a held picture over `rows` by `cols` cells of a tab, fitted in them and moving with the text. `line` counts
+/// as `Screen.viewport_y` does: the first row on the screen is line `viewport_y`.
+priv fn pin_picture(mut u: Ui, tab: str, key: str, line: i64, col: i64, rows: u64, cols: u64) {
+    u.pictures.pins.push(Pin { tab: tab.clone(), key: key.clone(), line, col, rows, cols })
+}
+
+priv fn unpin_pictures(mut u: Ui, tab: str) { u.pictures.pins.retain { p => p.tab != tab } }
+
+/// The topmost picture of a pane at a cell of the screen. A modal or a menu over it is not looked at: `Canvas.under`
+/// tells whether the pane is what the pointer is on.
+priv fn picture_at(u: Ui, x: i64, y: i64) -> Option<FoundPicture> {
+    let i = u.pictures.lying.len()
+    while i > 0 {
+        i -= 1
+        let l = u.pictures.lying[i].area
+        if !l.has(x, y) { continue }
+        let key = u.pictures.lying[i].key.clone()
+        let s = u.pictures.lying[i].shown.clone()
+        let out = FoundPicture { tab: u.pictures.lying[i].tab.clone(), name: s.name, area: l, width: s.width, height: s.height }
+        if s.name == 0 { out.own = key[0..key.rfind("|") ?? key.len()].clone() }
+        if u.pictures.find(key) is .Some(h) && u.pictures.held[h].whole {
+            out.format = u.pictures.held[h].format.clone()
+            out.data = u.pictures.held[h].data.clone()
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+// Drawing ----------------------------------------------------------------------------------------
+
+/// Draws the pictures of a tab over its cells, which are at `r`.
+fn Ui.draw_pictures(mut u: Ui, tab: str, screen: aimux.ipc.Screen, r: aimux.state.Rect) {
+    if screen.pictures.len() == 0 && u.pictures.pins.len() == 0 || !u.draws_pictures() { return }
+    for s in screen.pictures {
+        let size = if s.part is .Cells { rows, cols, .. } { "${rows}x$cols" } else { "" }
+        u.draw_picture(tab, "$tab|${s.name}|$size", s, r)
+    }
+    for p in u.pictures.pins.clone() {
+        if p.tab != tab { continue }
+        for o in u.pictures.own.clone() {
+            if o.key != p.key { continue }
+            let s = aimux.pictures.Shown {
+                name: 0, row: p.line - screen.viewport_y, col: p.col, rows: p.rows, cols: p.cols, width: o.width, height: o.height,
+                part: .Cells { row: 0, col: 0, rows: p.rows, cols: p.cols },
+            }
+            u.draw_picture(tab, "${o.key}|${p.rows}x${p.cols}", s, r)
+        }
+    }
+}
+
+priv fn Ui.draw_picture(mut u: Ui, tab: str, key: str, s: aimux.pictures.Shown, r: aimux.state.Rect) {
+    let whole = area(r.x + s.col, r.y + s.row, s.cols.to_i64(), s.rows.to_i64())
+    let at = overlap(whole, overlap(r, area(0, 0, u.canvas.cols(), u.canvas.rows())))
+    if at.w <= 0 || at.h <= 0 { return }
+    let i = u.pictures.find(key) ?? {
+        let h = Held { key: key.clone(), tab: if s.name == 0 { "" } else { tab.clone() }, name: s.name, rows: 0, cols: 0, width: s.width, height: s.height }
+        if s.part is .Cells { rows, cols, .. } { h.rows = rows; h.cols = cols }
+        if s.name == 0 { for o in u.pictures.own { if key.starts_with("${o.key}|") { h.data = o.data.clone(); h.whole = true } } }
+        u.pictures.held.push(move h)
+        u.pictures.held.len() - 1
+    }
+    u.pictures.held[i].shown_at = u.pictures.frame
+    u.pictures.lying.push(Lying { area: at, tab: tab.clone(), key: key.clone(), shown: s.clone() })
+    if !u.pictures.held[i].whole { return }
+    u.pictures.name(i)
+    match s.part {
+        .Cells { row, col, .. } => {
+            let id = u.pictures.held[i].id
+            for y in at.y..at.y + at.h {
+                let bg = terminal.cell_style(u.canvas.grid, at.x.to_u64(), y.to_u64()).bg
+                let mark = scalar(vt.kitty_index_diacritic((row.to_i64() + y - whole.y).to_u16()))
+                let cells = ""
+                for x in at.x..at.x + at.w {
+                    let col_mark = scalar(vt.kitty_index_diacritic((col.to_i64() + x - whole.x).to_u16()))
+                    if mark == "" || col_mark == "" { break }
+                    cells.push("\u{10eeee}$mark$col_mark")
+                }
+                let _ = u.canvas.styled(at.x, y, at.w, cells, terminal.style_full(terminal.hex_color(id.to_u32()), bg, PLAIN))
+            }
+        }
+        .Pixels { .. } => {
+            let text = u.canvas.veil(at)
+            u.pictures.laid.push(Spread { at: i, area: at, whole, shown: s.clone(), text })
+        }
+    }
+}
+
+priv fn scalar(c: Option<u32>) -> str {
+    let out = std.bytes.Bytes.new()
+    if c is .Some(cp) { let _ = out.push_scalar(cp) }
+    out.to_str() ?? ""
+}
+
+fn overlap(a: aimux.state.Rect, b: aimux.state.Rect) -> aimux.state.Rect {
+    let (x, y) = (std.num.max(a.x, b.x), std.num.max(a.y, b.y))
+    area(x, y, std.num.max(0, std.num.min(a.x + a.w, b.x + b.w) - x), std.num.max(0, std.num.min(a.y + a.h, b.y + b.h) - y))
+}
+
+/// Gives it an id in the terminal, for the upload that comes with this frame.
+priv fn Pictures.name(mut p: Pictures, i: u64) {
+    if p.held[i].id > 0 { return }
+    p.held[i].id = FIRST_PANE_PICTURE + 1 + p.sent % PANE_PICTURES
+    p.sent += 1
+    p.fresh.push(p.held[i].id)
+}
+
+/// Marks the blank cells and remembers the others.
+fn Canvas.veil(mut c: Canvas, r: aimux.state.Rect) -> Vec<Under> {
+    let out: Vec<Under> = []
+    for y in r.y.to_u64()..(r.y + r.h).to_u64() {
+        for x in r.x.to_u64()..(r.x + r.w).to_u64() {
+            let cell = terminal.cell(c.grid, x, y)
+            let glyph = terminal.unpack_glyph(cell.a)
+            if glyph != 0 && glyph != 32 && glyph != VEIL { out.push(Under { x, y, a: cell.a, b: cell.b }); continue }
+            c.put_glyph(x, y, VEIL)
+        }
+    }
+    out
+}
+
+priv fn Canvas.put_glyph(mut c: Canvas, x: u64, y: u64, glyph: u32) {
+    let cell = terminal.cell(c.grid, x, y)
+    let _ = terminal.put_lanes(mut c.grid, y, x, [terminal.pack_cell_a(glyph, terminal.unpack_attr(cell.a), 1)], [cell.b])
+}
+
+/// Before anything of the frame is drawn.
+fn Pictures.begin(mut p: Pictures) {
+    p.frame += 1
+    p.lying = []
+    p.laid = []
+}
+
+/// The frame is drawn: the escapes to send before its cells, and those to send after.
+fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
+    if u.pictures.held.len() == 0 && u.pictures.placed.len() == 0 && u.pictures.gone.len() == 0 { return ("", "") }
+    let pieces: Vec<Piece> = []
+    for l in u.pictures.laid {
+        let id = u.pictures.held[l.at].id
+        for a in u.canvas.left_of(l) { pieces.push(piece(l, id, a)) }
+    }
+    for l in u.pictures.laid {
+        for y in l.area.y.to_u64()..(l.area.y + l.area.h).to_u64() {
+            for x in l.area.x.to_u64()..(l.area.x + l.area.w).to_u64() {
+                if terminal.unpack_glyph(terminal.cell(u.canvas.grid, x, y).a) == VEIL { u.canvas.put_glyph(x, y, 32) }
+            }
+        }
+    }
+    let tabs: Vec<str> = [t.id.clone() for t in u.app.tabs]
+    u.pictures.drop_where { h => h.tab != "" && !tabs.contains(h.tab) }
+    u.pictures.make_room()
+    u.fetch_picture()
+
+    let before = std.text.Builder.new()
+    for id in u.pictures.gone { before.push_str("\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\") }
+    u.pictures.gone = []
+    for id in std.mem.take(mut u.pictures.fresh) {
+        for h in u.pictures.held {
+            if h.id != id { continue }
+            let raw = if h.format == "rgb" { "f=24" } else { "f=32" }
+            let format = if h.format == "png" { "f=100" } else { "$raw,s=${h.width},v=${h.height}" }
+            upload(mut before, h.data, id, format, false)
+            if h.rows > 0 { before.push_str("\u{1b}_Ga=p,U=1,i=$id,c=${h.cols},r=${h.rows},q=2;\u{1b}\\") }
+        }
+    }
+    let after = std.text.Builder.new()
+    for i in 0..std.num.max(pieces.len(), u.pictures.placed.len()) {
+        let old = u.pictures.placed.get_cloned(i)
+        let new = pieces.get_cloned(i)
+        if old == new && !u.pictures.moved { continue }
+        if old is .Some(o) && !(new is .Some(n) && n.id == o.id) { after.push_str("\u{1b}_Ga=d,d=i,i=${o.id},p=${i + 1},q=2;\u{1b}\\") }
+        if new is .Some(n) {
+            after.push_str("\u{1b}7\u{1b}[${n.area.y + 1};${n.area.x + 1}H")
+            after.push_str("\u{1b}_Ga=p,i=${n.id},p=${i + 1},x=${n.x},y=${n.y},w=${n.w},h=${n.h},c=${n.area.w},r=${n.area.h},z=${n.z},C=1,q=2;\u{1b}\\\u{1b}8")
+        }
+    }
+    u.pictures.placed = move pieces
+    u.pictures.moved = false
+    (before.finish(), after.finish())
+}
+
+/// The part of the picture that belongs on the cells `a`.
+fn piece(l: Spread, id: u64, a: aimux.state.Rect) -> Piece {
+    let out = Piece { id, area: a, x: 0, y: 0, w: 1, h: 1, z: 0 }
+    if l.shown.part is .Pixels { x, y, w, h, z } {
+        let (left, wide) = pixel_range(w, a.x - l.whole.x, a.w, l.whole.w)
+        let (top, high) = pixel_range(h, a.y - l.whole.y, a.h, l.whole.h)
+        out.x = x + left
+        out.y = y + top
+        out.w = wide
+        out.h = high
+        out.z = z
+    }
+    out
+}
+
+/// The pixels for `count` cells from `from` on, when `size` pixels are spread over `cells`. At least one.
+fn pixel_range(size: u32, from: i64, count: i64, cells: i64) -> (u32, u32) {
+    let each = size.to_f64() / cells.to_f64()
+    let a = std.num.min(std.f64.round(from.to_f64() * each).to_u32(), size - 1)
+    let b = std.num.min(std.f64.round((from + count).to_f64() * each).to_u32(), size)
+    (a, std.num.max(b, a + 1) - a)
+}
+
+/// The cells of a picture nothing was drawn over, as rectangles.
+fn Canvas.left_of(c: Canvas, l: Spread) -> Vec<aimux.state.Rect> {
+    let done: Vec<aimux.state.Rect> = []
+    let open: Vec<aimux.state.Rect> = []
+    let t: u64 = 0
+    for y in l.area.y..l.area.y + l.area.h {
+        let runs: Vec<aimux.state.Rect> = []
+        for x in l.area.x..l.area.x + l.area.w {
+            let cell = terminal.cell(c.grid, x.to_u64(), y.to_u64())
+            let bare = terminal.unpack_glyph(cell.a) == VEIL
+            if t < l.text.len() && l.text[t].x == x.to_u64() && l.text[t].y == y.to_u64() {
+                bare = l.text[t].a == cell.a && l.text[t].b == cell.b
+                t += 1
+            }
+            if !bare { continue }
+            let last = runs.len()
+            if last > 0 && runs[last - 1].x + runs[last - 1].w == x { runs[last - 1].w += 1 } else { runs.push(area(x, y, 1, 1)) }
+        }
+        let next: Vec<aimux.state.Rect> = []
+        for o in open {
+            if runs.find_index({ n => n.x == o.x && n.w == o.w }) is .Some(k) {
+                next.push(area(o.x, o.y, o.w, o.h + 1))
+                let _ = runs.try_remove(k)
+            } else {
+                done.push(o)
+            }
+        }
+        for n in runs { next.push(n) }
+        open = move next
+    }
+    for o in open { done.push(o) }
+    done
+}
+
+// Letting go -------------------------------------------------------------------------------------
+
+priv fn Pictures.drop_where(mut p: Pictures, out: (Held) -> bool) {
+    for h in p.held { if h.id > 0 && out(h) { p.gone.push(h.id) } }
+    p.held.retain { h => !out(h) }
+}
+
+/// Drops what was longest out of sight until the rest is within bounds, and what could not be had.
+priv fn Pictures.make_room(mut p: Pictures) {
+    let now = p.frame
+    p.drop_where { h => h.refused && h.shown_at != now }
+    loop {
+        let pixels: u64 = 0
+        let kept: u64 = 0
+        let oldest: Option<u64> = .None
+        for i in 0..p.held.len() {
+            let h = p.held[i]
+            if h.id > 0 { pixels += h.width.to_u64() * h.height.to_u64() * 4 }
+            kept += h.data.len()
+            if h.shown_at == now { continue }
+            if oldest is .Some(o) && p.held[o].shown_at <= h.shown_at { continue }
+            oldest = .Some(i)
+        }
+        if pixels <= MOST_UNPACKED && kept <= MOST_KEPT { return }
+        let .Some(i) = oldest else { return }
+        let key = p.held[i].key.clone()
+        p.drop_where { h => h.key == key }
+    }
+}
+
+/// The terminal was given to another program, which may have taken the pictures with it. They are sent again.
+fn Pictures.lost(mut p: Pictures) {
+    for h in mut p.held { if h.id > 0 { p.gone.push(h.id); h.id = 0 } }
+    p.placed = []
+}
+
+/// Takes all of aimux's pictures out of the terminal.
+fn Ui.picture_leftovers(u: Ui) -> str {
+    let out = std.text.Builder.new()
+    let ids: Vec<u64> = u.media.gone.clone()
+    for id in u.pictures.gone { ids.push(id) }
+    for h in u.pictures.held { if h.id > 0 { ids.push(h.id) } }
+    for p in u.media.pictures { if p.id > 0 { ids.push(p.id) } }
+    for id in ids { out.push_str(wrapped(u.media.tmux, "\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\")) }
+    if u.sprites is .Some(all) {
+        for s in all { for n in 0..s.frames.len() { out.push_str("\u{1b}_Ga=d,d=I,i=${s.first + n},q=2;\u{1b}\\") } }
+    }
+    out.finish()
+}

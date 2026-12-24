@@ -70,6 +70,10 @@ pub enum Spot {
     StatsDay { key: str },
     StatsColor { name: str },
     CloseStats,
+    /// The toast that offers a new capture.
+    TakeOffer,
+    SendCaptures,
+    RecordingNote,
     /// The quotas in the status bar.
     Quotas,
 }

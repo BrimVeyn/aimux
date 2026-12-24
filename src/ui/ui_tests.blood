@@ -123,3 +123,66 @@ test "an address of a file is for this machine only" {
     assert is_here("Mac.local", "mac") && is_here("mac", "Mac.local") && is_here("mac", "mac")
     assert !is_here("mac.evil.com", "mac") && !is_here("mac.evil.com", "mac.local") && !is_here("x", "")
 }
+
+test "a picture's pixels are shared among its cells" {
+    assert pixel_range(100, 0, 5, 10) == (0, 50) && pixel_range(100, 5, 5, 10) == (50, 50)
+    assert pixel_range(2, 0, 1, 8) == (0, 1) && pixel_range(2, 7, 1, 8) == (1, 1)
+}
+
+/// The user's own settings are none of a test's business.
+priv fn nowhere() -> std.sys.EnvMap {
+    (try std.sys.EnvMap.from_in(.Exact, [("HOME", "/nonexistent"), ("XDG_RUNTIME_DIR", "/nonexistent")])).ok() ?? std.sys.EnvMap.empty_in(.Exact)
+}
+
+test "a picture of aimux's own is pinned to lines, found under a cell, and freed" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = load("0")
+        u.canvas = canvas(40, 12)
+        u.pictures.answered = true
+        let screen = aimux.ipc.Screen { viewport_y: 100 }
+        hold_picture(mut u, "shot", "QUJD", 80, 40)
+        pin_picture(mut u, "t", "shot", 98, 3, 4, 8)
+        // At row 2 and column 10 of the screen, so that two of its rows are above the pane.
+        u.pictures.begin()
+        u.draw_pictures("t", screen, area(10, 2, 20, 8))
+        let (before, after) = u.settle_pictures()
+        assert before.contains("f=100") && before.contains("QUJD") && before.contains("a=p,U=1") && before.contains("c=8,r=4") && after == ""
+        assert picture_at(u, 12, 2) is .None && picture_at(u, 13, 4) is .None && picture_at(u, 21, 3) is .None
+        assert picture_at(u, 13, 3) is .Some(f) && f.own == "shot" && f.data == "QUJD" && f.width == 80 && f.area == area(13, 2, 8, 2) && f.name == 0
+        // Drawn again, it is not sent again; the text went up by one line.
+        screen.viewport_y = 101
+        u.pictures.begin()
+        u.draw_pictures("t", screen, area(10, 2, 20, 8))
+        assert u.settle_pictures() == ("", "")
+        assert picture_at(u, 13, 2) is .Some(_) && picture_at(u, 13, 3) is .None
+        // Another tab does not have it.
+        u.pictures.begin()
+        u.draw_pictures("other", screen, area(10, 2, 20, 8))
+        assert picture_at(u, 13, 2) is .None
+        release_picture(mut u, "shot")
+        let (before, _) = u.settle_pictures()
+        assert before.contains("a=d,d=I,i=${FIRST_PANE_PICTURE + 1}")
+    } }
+}
+
+test "a placed picture gives way to what is drawn over it" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = load("0")
+        u.canvas = canvas(40, 12)
+        let plain = terminal.style_full(terminal.hex_color(0xffffff), terminal.hex_color(0), PLAIN)
+        let r = area(4, 2, 10, 6)
+        let _ = u.canvas.styled(5, 3, 3, "abc", plain)
+        let s = aimux.pictures.Shown { name: 1, row: 0, col: 0, rows: 6, cols: 10, width: 100, height: 60, part: .Pixels { x: 0, y: 0, w: 100, h: 60, z: 0 } }
+        let l = Spread { at: 0, area: r, whole: r, shown: s, text: u.canvas.veil(r) }
+        assert u.canvas.left_of(l) == [r]
+        // A window over its middle.
+        let _ = u.canvas.styled(7, 4, 4, "    ", plain)
+        let _ = u.canvas.styled(7, 5, 4, "    ", plain)
+        let left = u.canvas.left_of(l)
+        let cells: i64 = 0
+        for a in left { cells += a.w * a.h; assert overlap(a, area(7, 4, 4, 2)).w == 0 || overlap(a, area(7, 4, 4, 2)).h == 0 }
+        assert cells == 52 && left.len() == 4
+        let p = piece(l, 9, area(4, 6, 10, 2))
+        assert (p.x, p.y, p.w, p.h) == (0, 40, 100, 20)
+    } }
+}

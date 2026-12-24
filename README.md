@@ -29,6 +29,8 @@ snippets, themes, and fully configurable keymaps.
   squash-move a workspace's work into another
 - the [git log](docs/guide/git-mode.md#git-log) of the repository you work in, full
   screen, one key from the diff of any commit
+- [sharing images](docs/guide/sharing-images.md): a screenshot, or the frames of a screen
+  recording, in the prompt of the assistant with one key
 - built-in help generated from the resolved keymap
 - theme picker with 34 built-in [themes](docs/guide/themes.md), each dark and light
 
@@ -193,6 +195,7 @@ See [`docs/developer/architecture.md`](docs/developer/architecture.md).
 - [`docs/guide/projects.md`](docs/guide/projects.md)
 - [`docs/guide/workspaces.md`](docs/guide/workspaces.md)
 - [`docs/guide/git-mode.md`](docs/guide/git-mode.md)
+- [`docs/guide/sharing-images.md`](docs/guide/sharing-images.md)
 - [`docs/guide/keymaps.md`](docs/guide/keymaps.md)
 - [`docs/guide/themes.md`](docs/guide/themes.md)
 - [`docs/guide/settings.md`](docs/guide/settings.md)

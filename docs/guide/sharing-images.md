@@ -1,0 +1,96 @@
+---
+title: Sharing images
+description: Take a picture of the screen, offer new screenshots and recordings, and put them in an assistant's prompt.
+---
+
+# Sharing images
+
+What you see on the screen goes to the assistant in front with a key or two. aimux puts the pictures in
+its prompt and stops there: you write what you want about them, and you press `Enter`.
+
+| Key        | Does                                                           |
+| ---------- | -------------------------------------------------------------- |
+| `Leader+s` | Draw an area of the screen, and attach it                      |
+| `Leader+a` | Attach the screenshot or recording that was just saved         |
+| `Leader+g` | Open the captures: yours and the ones aimux took, newest first |
+
+They work in `navigation` and in `terminal-input`, and you can [change them](keymaps.md#sharing-images).
+
+## Take a picture
+
+`Leader+s` opens the tool of macOS: drag an area, or press `Space` to pick a window. `Esc` gives up, and
+nothing happens. The picture is for the tab that was in front when you pressed the key.
+
+macOS lets a terminal see the screen only if you allow it, in **System Settings › Privacy & Security ›
+Screen & System Audio Recording**. Allow the terminal aimux runs in, then restart it. aimux says so when
+that is what is missing.
+
+On Linux it uses `grim` with `slurp` on Wayland, `maim` on X11, else `gnome-screenshot` or `spectacle`.
+
+## New screenshots and recordings
+
+When macOS saves a screenshot or a recording, a small message offers it for 15 seconds. `Leader+a`, or a
+click on the message, attaches it. Several taken in a row are offered together. Leave the message alone
+and it goes away.
+
+aimux looks where macOS saves them: the folder chosen in the options of the Screenshot app, else your
+desktop. There it only takes files named like a capture, in any of the common languages. To have it look
+elsewhere, name the folder in the [settings](settings.md); all the pictures and recordings in that folder
+then count. On Linux it is `$XDG_SCREENSHOTS_DIR`, else `Screenshots` in your pictures folder.
+
+macOS may ask whether your terminal may read the desktop. If you refuse, aimux tells you once and offers
+nothing; the captures it takes itself still work.
+
+## The captures
+
+`Leader+g` shows them as pictures, in a terminal that can draw them (Ghostty, kitty, WezTerm), else as a
+list of names.
+
+| Key             | Does                                                             |
+| --------------- | ---------------------------------------------------------------- |
+| `h` `j` `k` `l` | Move; the arrow keys too                                         |
+| `Space`         | Choose it, or not any more                                       |
+| `Enter`         | Attach the chosen ones, in the order you chose them, or this one |
+| `o`             | Open it in the application of the system                         |
+| `y`             | Copy its path                                                    |
+| `Esc`           | Close                                                            |
+
+With the mouse, a click chooses and the **Attach** button attaches.
+
+aimux never moves, changes or deletes your files. The captures it took are its own: it keeps the last 100
+of them, for 7 days at most, in `~/.local/state/aimux-<profile>/captures`, which only you can read. The
+frames of recordings are kept there too.
+
+## Recordings
+
+Assistants do not watch videos, so a recording is turned into frames: the first, the last, and the
+moments where the picture changed and came to rest, 12 at most and never closer than half a second. You see
+them with their times before anything is attached.
+
+| Key             | Does                                      |
+| --------------- | ----------------------------------------- |
+| `h` `j` `k` `l` | Move                                      |
+| `Space`         | Drop the frame, or keep it after all      |
+| `i` or `Tab`    | Write a line of text to go with them      |
+| `Enter`         | Attach the frames, then the text          |
+| `Esc`           | Give up, also while the recording is read |
+
+The assistant gets the frames in order and a sentence with the name of the recording, its length, the time
+of each frame, and your text.
+
+This takes `ffmpeg`: `brew install ffmpeg` on macOS, or the package manager of your system.
+
+## Who gets what
+
+| In front                                 | What happens                                                                  |
+| ---------------------------------------- | ----------------------------------------------------------------------------- |
+| Claude Code, Codex, OpenCode             | The images are in the prompt, as if you had dropped the files there           |
+| Another assistant                        | The path of each file is in the prompt                                        |
+| A plain terminal                         | The path, escaped for the shell                                               |
+| An assistant asking a question           | Nothing is attached, as a path would be taken for the answer. Answer it first |
+| One started through `ssh` or a container | Nothing is attached: the file is not on that machine                          |
+| One that has ended, or none at all       | Nothing is attached. What you took with `Leader+s` is among the captures      |
+
+Pictures in a format assistants do not read, such as HEIC or TIFF, are attached as a PNG copy. Your
+clipboard is not touched. aimux sends the files nowhere: the assistant reads them from your disk, and what
+it then does with them is up to it.

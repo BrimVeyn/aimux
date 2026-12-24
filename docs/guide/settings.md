@@ -74,6 +74,12 @@ Two files, and which one gets written depends on the setting:
   widths, the theme mode, the launch command per assistant. Changing one of those
   from this screen is exactly the same as changing it with its keybinding.
 
+## Captures
+
+**Offer new captures** (`captures.offer`) says when a screenshot or a recording was saved, and is on.
+**Captures folder** (`captures.folder`) is where to look for them; empty, it is where the system saves them.
+See [Sharing images](sharing-images.md).
+
 ## Setup scripts
 
 The **Setup** section has one row per project, over that project's setup script
