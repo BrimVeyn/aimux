@@ -32,7 +32,7 @@ priv fn Ui.draw_empty(mut u: Ui, r: aimux.state.Rect) {
     let w = width_of(bits)
     u.canvas.line(middle(r, w), y, w, Line { bits: move bits })
     let _ = u.canvas.text(middle(r, 7), y + 1, 7, "No tabs", p.muted, PLAIN)
-    let button = area(middle(r, 17), y + 3, 17, 1)
+    let button = area(middle(r, 16), r.y + (r.h - 3) / 2 + 3, 17, 1)
     u.canvas.fill(button, p.primary)
     let _ = u.canvas.text(button.x + 2, button.y, 13, "New assistant", p.on_primary, PLAIN)
     u.canvas.spot(button, .NewTab)

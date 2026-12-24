@@ -50,7 +50,6 @@ priv fn Ui.asks_restart(u: Ui) -> bool {
 }
 
 pub fn Ui.on_key(mut u: Ui, k: aimux.input.Key) needs { Local } {
-    u.selection = .None
     if u.menu is .Some(_) { u.menu_key(k.chord); return }
     if u.app.modal.kind is .BreakingUpdate {
         if k.chord == "return" || k.chord == "enter" { u.app.close_modal(); u.todo.push(.ReplaceDaemon) }

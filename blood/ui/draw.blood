@@ -86,7 +86,7 @@ pub fn Canvas.text(mut c: Canvas, x: i64, y: i64, max: i64, text: str, ink: aimu
 pub fn Canvas.styled(mut c: Canvas, x: i64, y: i64, max: i64, text: str, style: terminal.Style) -> i64 {
     let room = std.num.min(max, c.cols() - x)
     if x < 0 || y < 0 || y >= c.rows() || room <= 0 { return 0 }
-    terminal.put_str_clipped(mut c.grid, x.to_u64(), y.to_u64(), room.to_u64(), text, style).to_i64()
+    terminal.put_str_clipped(mut c.grid, x.to_u64(), y.to_u64(), room.to_u64(), text, style).to_i64() - x
 }
 
 priv fn under(bg: terminal.Color, page: u32) -> u32 {

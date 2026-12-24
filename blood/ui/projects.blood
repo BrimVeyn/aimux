@@ -50,6 +50,9 @@ pub fn Ui.draw_projects(mut u: Ui, r: aimux.state.Rect) {
     if view.h <= 0 { return }
     terminal.push_clip(mut u.canvas.grid, u.canvas.within(view))
     let y = view.y - u.project_scroll.top
+    let bar = scroll_bar(view.h, total, u.project_scroll.top)
+    if bar.len() > 0 { view.w -= 1 }
+    for i in 0..bar.len() { u.canvas.track(view.x + view.w, view.y + i.to_i64(), bar[i]) }
     for row in rows {
         let line = area(view.x, y, view.w, row.height)
         y += row.height
@@ -80,7 +83,9 @@ priv fn Ui.draw_project(mut u: Ui, at: u64, r: aimux.state.Rect) {
     let _ = u.canvas.text(x, r.y, r.w - 2, if folded { "▸ " } else { "▾ " }, p.muted, PLAIN)
     u.canvas.spot(area(x, r.y, 2, 1), .Fold { id: id.clone() })
     x += 2
-    x += u.draw_label(x, r.y, r.w - 3, .Workspace { project: id.clone(), workspace: .None })
+    // Its own checkout goes by the project's label.
+    let main = u.app.projects[at].primary().map { move it => it.id.clone() }
+    x += u.draw_label(x, r.y, r.w - 3, .Workspace { project: id.clone(), workspace: main })
     let name = cut(u.app.projects[at].name, r.w - 6)
     let _ = u.canvas.text(x, r.y, r.x + r.w - 2 - x, name, p.text, PLAIN)
     let _ = u.canvas.text(r.x + r.w - 2, r.y, 1, "+", p.muted, PLAIN)
@@ -120,7 +125,7 @@ priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, 
     let _ = u.canvas.text(r.x, r.y, 1, if here { "▌" } else { " " }, p.primary, PLAIN)
     let _ = u.canvas.text(r.x + 1, r.y, 2, mark, mark_ink, PLAIN)
     let x = r.x + 3
-    x += u.draw_label(x, r.y, r.w - 4, .Workspace { project, workspace: .Some(w.id.clone()) })
+    if !(w.source is .Primary) { x += u.draw_label(x, r.y, r.w - 4, .Workspace { project, workspace: .Some(w.id.clone()) }) }
     let right = r.x + r.w - 1
     let end = right - counts
     let room = std.num.max(0, r.w - 4 - if counts > 0 { counts + 1 } else { 0 })

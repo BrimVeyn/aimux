@@ -80,7 +80,7 @@ priv fn Ui.draw_entry(mut u: Ui, x: i64, r: aimux.state.Rect, w: i64, l: Line) {
 
 priv fn Ui.entry_line(mut u: Ui, e: aimux.state.Entry, index: u64, here: bool) -> Line {
     let p = u.palette()
-    let focused = u.app.focus is .Insert | .Navigation && !u.app.modal.is_open()
+    let focused = u.app.focus is .Insert | .Navigation && (!u.app.modal.is_open() || u.app.modal.kind is .FlashJump)
     let mark = if here { if focused { "›" } else { "•" } } else if e.split { "·" } else { " " }
     let out = Line { spot: .Some(.Entry { id: e.id.clone() }) }
     out.bits.push(bit(" $mark ", if !here { p.muted } else if focused { p.primary } else { p.text }))

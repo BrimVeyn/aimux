@@ -26,10 +26,13 @@ pub fn Ui.list_key(u: Ui) -> str { "${u.app.modal.kind}/${u.app.modal.selected}/
 priv fn Ui.window(mut u: Ui, list: List, rows: i64) -> Vec<Line> {
     let key = u.list_key()
     u.list_scroll.follow(key, list.at, list.size, rows, list.lines.len().to_i64())
+    let bar = scroll_bar(rows, list.lines.len().to_i64(), u.list_scroll.top)
     let out: Vec<Line> = []
     for i in 0..rows {
         let at = (u.list_scroll.top + i).to_u64()
-        out.push(if at < list.lines.len() { list.lines[at].clone() } else { blank() })
+        let l = if at < list.lines.len() { list.lines[at].clone() } else { blank() }
+        l.track = bar.get_cloned(i.to_u64())
+        out.push(move l)
     }
     out
 }
@@ -55,7 +58,7 @@ pub fn Ui.draw_modal(mut u: Ui) {
         .RenameWorkspace => (MEDIUM, u.name_lines("Rename workspace")),
         .CreateProject => (wide, u.create_project_lines(wide)),
         .CreateWorkspace => (wide, u.create_workspace_lines(wide)),
-        .SnippetPicker => (wide, u.snippet_picker_lines()),
+        .SnippetPicker => (wide, u.snippet_picker_lines(wide)),
         .SnippetEditor => (wide, u.snippet_editor_lines(wide)),
         .ThemePicker => (MEDIUM, u.theme_picker_lines()),
         .Help => (LARGE, u.help_lines()),
@@ -69,7 +72,7 @@ pub fn Ui.draw_modal(mut u: Ui) {
 }
 
 /// Title, filter, list and footer.
-priv fn Ui.picker(mut u: Ui, title: str, none: str, list: List, footer: str, footer_ink: aimux.theme.Ink) -> Vec<Line> {
+priv fn Ui.picker(mut u: Ui, width: i64, title: str, none: str, list: List, footer: str, footer_ink: aimux.theme.Ink) -> Vec<Line> {
     let p = u.palette()
     let out: Vec<Line> = [line(title, p.text), blank(), entry(p, u.app.modal.fields[0], "Type to filter..."), blank()]
     if list.lines.len() == 0 {
@@ -81,7 +84,7 @@ priv fn Ui.picker(mut u: Ui, title: str, none: str, list: List, footer: str, foo
     }
     if footer != "" {
         out.push(blank())
-        out.push(line(footer, footer_ink))
+        for l in paragraph(footer, footer_ink, width - 4) { out.push(l.clone()) }
     }
     out
 }
@@ -128,7 +131,7 @@ priv fn Ui.new_tab_lines(mut u: Ui) -> Vec<Line> {
     if u.app.modal.pending is .Some(w) {
         footer = "Enter launches in the new workspace${if w.prompt.trim() != "" { " and sends your prompt" } else { "" }}"
     }
-    u.picker("New tab", "No matching assistants.", list, footer, p.muted)
+    u.picker(MEDIUM, "New tab", "No matching assistants.", list, footer, p.muted)
 }
 
 priv fn Ui.launching_lines(mut u: Ui) -> Vec<Line> {
@@ -178,7 +181,7 @@ priv fn Ui.project_picker_lines(mut u: Ui) -> Vec<Line> {
     }
     let last = shown.len()
     list.add(u.app.modal.selected == last, item(p, last, u.app.modal.selected == last, ItemText { title: [bit("Create new project", p.muted)] }))
-    u.picker("Projects", "", list, "", p.muted)
+    u.picker(LARGE, "Projects", "", list, "", p.muted)
 }
 
 priv fn Ui.name_lines(u: Ui, title: str) -> Vec<Line> {
@@ -267,7 +270,7 @@ priv fn preview(content: str) -> str {
     "${flat[0..at]}..."
 }
 
-priv fn Ui.snippet_picker_lines(mut u: Ui) -> Vec<Line> {
+priv fn Ui.snippet_picker_lines(mut u: Ui, width: i64) -> Vec<Line> {
     let p = u.palette()
     let list = List {}
     let shown = u.app.matching_snippets(u.app.modal.text())
@@ -284,7 +287,7 @@ priv fn Ui.snippet_picker_lines(mut u: Ui) -> Vec<Line> {
         list.add(active, lines)
     }
     let none = if u.app.modal.text() != "" { "No matching snippets." } else { "No snippets yet. Press n to create one." }
-    u.picker("Snippets", none, list, u.app.modal.problem ?? "", p.error)
+    u.picker(width, "Snippets", none, list, u.app.modal.problem ?? "", p.error)
 }
 
 priv fn Ui.snippet_editor_lines(mut u: Ui, width: i64) -> Vec<Line> {
@@ -306,12 +309,12 @@ priv fn Ui.theme_picker_lines(mut u: Ui) -> Vec<Line> {
     let picked = if shown.len() == 0 { 0 } else { std.num.min(u.app.modal.selected, shown.len() - 1) }
     for i in 0..shown.len() {
         let t = ItemText { title: [bit(aimux.theme.display_name(shown[i]), p.muted)] }
-        if shown[i] == u.themes.id { t.right.push(bit("current", p.primary)) }
+        if shown[i] == u.theme_before { t.right.push(bit("current", p.primary)) }
         list.add(i == picked, item(p, i, i == picked, move t))
     }
     let footer = "transparent ${if u.themes.transparent { "on" } else { "off" }} (ctrl-t) · mode ${if u.themes.light { "light" } else { "dark" }} (ctrl-l)"
     if shown.len() > 0 { footer = "${picked + 1}/${shown.len()} · $footer" }
-    u.picker("Select theme", "No themes available.", list, footer, p.muted)
+    u.picker(MEDIUM, "Select theme", "No themes available.", list, footer, p.muted)
 }
 
 /// The bindings the help lists: those of its scope, filtered.
@@ -342,7 +345,7 @@ priv fn Ui.help_lines(mut u: Ui) -> Vec<Line> {
     }
     let title = if u.app.modal.scope is .Some(mode) { "${aimux.input.mode_label(mode)} — keybindings" } else { "Keybindings" }
     let none = if u.app.modal.text() != "" { "No matching bindings." } else { "No bindings registered." }
-    u.picker(title, none, list, "", p.muted)
+    u.picker(LARGE, title, none, list, "", p.muted)
 }
 
 /// The branch of a workspace, or its name when it has none.

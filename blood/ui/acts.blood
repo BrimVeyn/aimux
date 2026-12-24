@@ -28,7 +28,7 @@ pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
         .RenameProject { project } => u.app.open_project_name(project, false),
         .DeleteProject { project } => u.delete_project(project, false),
         .RenameWorkspace { project, workspace } => u.app.open_rename_workspace(project, workspace),
-        .DeleteWorkspace { project, workspace } => u.ask_delete(project, workspace, "Its assistant tabs will be closed.", true, true),
+        .DeleteWorkspace { project, workspace } => u.ask_delete(project, workspace, "", true, true),
         .MoveWidget { id, side, index } => { u.app.bars.move_widget(id, side, index); u.keep_bars() }
         .ToggleWidget { id } => { u.app.bars.toggle_widget(id); u.keep_bars() }
         .AddWidget { side, id } => {

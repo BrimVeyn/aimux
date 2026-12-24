@@ -60,7 +60,7 @@ priv fn load(version: str) -> Ui needs { Local } {
 
     let u = Ui {
         app: move app, themes: move themes, host: aimux.theme.HostColors.new(), config: move config, prefs: move prefs,
-        version: version.clone(), home: aimux.env.home(), canvas: canvas(80, 24), now: aimux.ids.now_ms(),
+        version: version.clone(), home: aimux.env.home(), worktrees: aimux.worktrees.root(), canvas: canvas(80, 24), now: aimux.ids.now_ms(),
     }
     for i in issues { u.toast(.Error, "theme $i") }
     for i in u.config.issues.clone() { u.toast(.Error, "aimux.toml:${i.line}: ${i.message}") }

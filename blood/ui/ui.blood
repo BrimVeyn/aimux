@@ -118,6 +118,8 @@ pub struct Ui {
     pub prefs: aimux.catalog.Prefs,
     pub version: str = "",
     pub home: str = "",
+    /// Where aimux makes its worktrees.
+    pub worktrees: str = "",
     pub canvas: Canvas,
     /// Milliseconds since 1970, read once per turn.
     pub now: i64 = 0,

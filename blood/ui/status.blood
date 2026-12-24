@@ -80,9 +80,10 @@ pub fn Ui.draw_status(mut u: Ui, r: aimux.state.Rect) {
 }
 
 /// The name of the worktree a path belongs to, when aimux gave it one.
+/// The colour one of aimux's own worktrees is named after, which says as much as its path.
 priv fn Ui.colors_of(u: Ui, path: str) -> Option<str> {
-    for w in aimux.state.workspaces_of(u.project()?) { if w.path == path { return w.color.clone() } }
-    .None
+    let name = aimux.state.last_part(path)
+    if path.starts_with("${u.worktrees}/") && aimux.colors.hex(name) is .Some(_) { .Some(name) } else { .None }
 }
 
 priv const HINTS: u64 = 6

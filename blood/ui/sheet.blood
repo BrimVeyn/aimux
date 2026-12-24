@@ -18,6 +18,31 @@ pub struct Line {
     /// Parts of the line that answer on their own: the first cell (counted from the right edge when
     /// negative) and the width.
     pub parts: Vec<(i64, i64, Spot)> = [],
+    /// This row's piece of a scroll bar, which takes the last column.
+    pub track: Option<str> = .None,
+}
+
+const THUMB: u32 = 0x9a9ea3
+const TRACK: u32 = 0x252527
+
+/// The scroll bar of a list `total` long of which `rows` show from `top`, a string per row. It moves
+/// by half a row.
+pub fn scroll_bar(rows: i64, total: i64, top: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    let range = total - rows
+    if range <= 0 { return out }
+    let size = std.num.max(1, 2 * rows * rows / total)
+    let start = (2 * top * (2 * rows - size) + range) / (2 * range)
+    for y in 0..rows {
+        let upper = 2 * y >= start && 2 * y < start + size
+        let lower = 2 * y + 1 >= start && 2 * y + 1 < start + size
+        out.push(if upper && lower { "█" } else if upper { "▀" } else if lower { "▄" } else { " " })
+    }
+    out
+}
+
+fn Canvas.track(mut c: Canvas, x: i64, y: i64, piece: str) {
+    let _ = c.styled(x, y, 1, piece, terminal.style_full(terminal.hex_color(THUMB), terminal.hex_color(TRACK), PLAIN))
 }
 
 pub fn bit(text: str, ink: aimux.theme.Ink) -> Bit { Bit { text: text.clone(), ink } }
@@ -49,7 +74,9 @@ fn Canvas.bits(mut c: Canvas, x: i64, y: i64, max: i64, bits: Vec<Bit>) -> i64 {
     used
 }
 
-pub fn Canvas.line(mut c: Canvas, x: i64, y: i64, w: i64, l: Line) {
+pub fn Canvas.line(mut c: Canvas, x: i64, y: i64, width: i64, l: Line) {
+    let w = width
+    if l.track is .Some(piece) { w -= 1; c.track(x + w, y, piece) }
     if l.fill is .Some(ink) { c.fill(area(x, y, w, 1), ink) }
     let right = width_of(l.right)
     let _ = c.bits(x, y, w - right, l.bits)
@@ -166,7 +193,7 @@ pub fn Ui.draw_sheet(mut u: Ui, bounds: aimux.state.Rect, width: i64, lines: Vec
     let w = std.num.min(width, bounds.w)
     let h = lines.len().to_i64() + 2
     let x = bounds.x + (bounds.w - w) / 2
-    let y = bounds.y + std.num.max(0, bounds.h - h) / 2
+    let y = bounds.y + (std.num.max(0, bounds.h - h) + 1) / 2
     u.canvas.fill(area(x, y, w, h), p.panel)
     for i in 0..lines.len() { u.canvas.line(x + 2, y + 1 + i.to_i64(), w - 4, lines[i]) }
     if keys != "" { u.draw_keys(bounds, keys) }
@@ -182,10 +209,13 @@ priv fn Ui.draw_keys(mut u: Ui, bounds: aimux.state.Rect, mode: str) {
     let wide: i64 = 0
     for d in known {
         if d.description == "" { continue }
-        let keys = cut(d.keys, KEYS_WIDTH)
-        let pad = ""
-        for _ in 0..KEYS_WIDTH - std.text.str_width(keys).to_i64() { pad.push(" ") }
-        lines.push(line("$keys$pad${d.description}", p.muted))
+        let parts: Vec<str> = []
+        for part in wrap_text(d.keys, KEYS_WIDTH) { parts.push(part.trim().clone()) }
+        for i in 0..parts.len() {
+            let pad = ""
+            for _ in 0..KEYS_WIDTH - std.text.str_width(parts[i]).to_i64() { pad.push(" ") }
+            lines.push(line(if i == 0 { "${parts[i]}$pad${d.description}" } else { parts[i].clone() }, p.muted))
+        }
         wide = std.num.max(wide, KEYS_WIDTH + std.text.str_width(d.description).to_i64())
     }
     if lines.len() == 0 { return }
