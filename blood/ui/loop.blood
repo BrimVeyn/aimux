@@ -478,7 +478,7 @@ priv fn Ui.attach(mut u: Ui, mut wire: Wire) needs { Local, Wires } {
     let id = u.app.projects[p].id.clone()
     let .Some(c) = wire.client.take() else { return }
     let ask = c.send(.Attach {
-        version: c.hello.selected.to_f64(), project: id.clone(), cols: size.0.to_u64(), rows: size.1.to_u64(), snapshot, thin: true,
+        version: c.hello.selected.to_f64(), project: id.clone(), cols: size.0.to_u64(), rows: size.1.to_u64(), snapshot, thin: false,
     })
     wire.attaching = .Some((ask, id))
     wire.client = .Some(move c)
