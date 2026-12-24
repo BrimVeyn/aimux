@@ -29,6 +29,8 @@ pub enum Job {
     Connect { replace: bool },
     /// What a start of aimux leaves on the machine: its shell completion and, when asked for, Claude's hooks.
     Settle { claude_hooks: bool },
+    /// Reads the history the stats screen adds up.
+    ReadStats,
     /// Asks git, or tells it to do something.
     Git { path: str, about: About, request: aimux.git.Request },
     Draw { name: str, source: Source },
@@ -55,6 +57,8 @@ pub enum Job {
     /// Copies to the system's clipboard.
     Copy { text: str },
     Run { argv: Vec<str>, cwd: str, about: str },
+    /// A plugin's command; `about` names it if it fails.
+    RunCommand { spec: aimux.proc.Spec, about: str },
 }
 
 pub enum Answer {
@@ -64,6 +68,7 @@ pub enum Answer {
     Git { path: str, about: About, said: aimux.git.Answer },
     Drawn { name: str, drawing: Drawing },
     Pages { pages: Pages },
+    Stats { data: aimux.usage.StatsData },
     Suggested { mark: str, message: Option<(str, str)> },
     Unreachable { message: str, replacing: bool },
     Measured { asked: Vec<str>, drift: Vec<(str, Drift)> },
@@ -108,11 +113,13 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
         }
         .Settle { claude_hooks } => {
             aimux.cli.install_completion_once()
+            let _ = aimux.usage.start_rollup_if_due(aimux.usage.now_ms())
             if claude_hooks && !aimux.hooks.install_claude_hooks() {
                 return .Failed { message: "could not add the hooks to Claude's settings.json" }
             }
             .Nothing
         }
+        .ReadStats => .Stats { data: aimux.usage.StatsData.load(aimux.usage.now_ms()) }
         .Play { path, volume } => {
             for name in PLAYERS {
                 let .Some(bin) = std.sys.which(name, .BinaryOnly) else { continue }
@@ -211,6 +218,11 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
                 return .Nothing
             }
             .Failed { message: "Copy failed: install xclip, wl-clipboard, or xsel" }
+        }
+        .RunCommand { spec, about } => {
+            let said = aimux.proc.run_spec(spec)
+            if said.timed_out { return .Failed { message: "$about: timed out" } }
+            if said.ok() { .Nothing } else { .Failed { message: "$about: ${said.reason()}" } }
         }
         .Run { argv, cwd, about } => {
             let said = aimux.proc.run(argv, cwd)

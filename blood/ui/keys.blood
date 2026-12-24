@@ -46,6 +46,10 @@ pub fn Ui.mode(u: Ui) -> str {
             "generating" => "modal.git-commit.generating",
             _ => "modal.git-commit",
         },
+        .SettingSearch => "modal.settings-search.filtering",
+        .SettingText => "modal.setting-text",
+        .SettingKey => "",
+        .Quotas => "modal.quotas",
     }
 }
 
@@ -56,12 +60,14 @@ priv fn Ui.asks_restart(u: Ui) -> bool {
 }
 
 pub fn Ui.on_key(mut u: Ui, k: aimux.input.Key) needs { Local } {
+    u.counters.add(aimux.usage.KEYS, 1)
     if u.menu is .Some(_) { u.menu_key(k.chord); return }
     if u.app.modal.kind is .BreakingUpdate {
         if k.chord == "return" || k.chord == "enter" { u.app.close_modal(); u.todo.push(.ReplaceDaemon) }
         if k.chord == "C-c" { u.todo.push(.Quit) }
         return
     }
+    if u.app.modal.kind is .SettingKey { u.capture_key(k.chord); return }
     let mode = u.mode()
     if u.asks_restart() && u.config.keymaps.mode("restart-prompt") is .Some(m) {
         for b in m.bindings {
@@ -200,9 +206,6 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
         "swap-pane" => { u.app.swap_pane(direction(first)); u.save() }
         "resize-pane" => { u.app.resize_pane(n, if second == "horizontal" { .Horizontal } else { .Vertical }); u.save() }
 
-        "enter-settings" => u.app.focus = .Settings,
-        "enter-stats" => u.app.focus = .Stats,
-        "toggle-stats" => u.app.focus = if u.app.focus is .Stats { .Navigation } else { .Stats },
         "exit-settings" | "exit-stats" => u.app.focus = .Navigation,
 
         "close-modal" | "close-overlay-modal" | "cancel-new-tab-modal" | "create-workspace-escape" => u.app.close_modal(),
@@ -258,7 +261,7 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
             u.save()
         }
         "confirm-update-selection" => u.confirm_update(),
-        _ => { let _ = u.run_git(name, first) }
+        _ => if !u.run_settings(name, n) && !u.run_stats(name, n) && !u.run_plugin(name) { let _ = u.run_git(name, first) }
     }
 }
 

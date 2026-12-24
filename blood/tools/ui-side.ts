@@ -200,6 +200,7 @@ done
   env(): Record<string, string> {
     return {
       AIMUX_DISABLE_UPDATE_CHECK: '1',
+      AIMUX_NO_USAGE_ROLLUP: '1',
       AIMUX_PROFILE: 'cmp',
       AIMUX_TM_IDLE_EXIT_MS: '1500',
       COLORTERM: 'truecolor',
@@ -227,6 +228,116 @@ done
       `${this.root}/`
     )
     writeFileSync(join(this.config, file), text)
+  }
+
+  /** A year of made-up use, quotas asked a moment ago, and colours that named workspaces. */
+  usage(): void {
+    let seed = 7
+    const random = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return Math.floor((seed / 2147483648) * n)
+    }
+    const days = (scale: number): Record<string, object> => {
+      const out: Record<string, object> = {}
+      for (let back = 300; back >= 0; back--) {
+        if (random(5) === 0) continue
+        const at = new Date(Date.now() - back * 86_400_000)
+        const pad = (n: number): string => String(n).padStart(2, '0')
+        const key = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
+        const hours = Array.from({ length: 24 }, (_, h) => (h < 8 ? 0 : random(4 * scale)))
+        const prompts = hours.reduce((sum, n) => sum + n, 0)
+        const first = new Date(at.getFullYear(), at.getMonth(), at.getDate(), 9, random(60))
+        const [input, output, cacheRead, cacheWrite] = [
+          random(90_000),
+          random(200_000),
+          random(9_000_000),
+          random(400_000),
+        ]
+        out[key] = {
+          branches: { [`feat/thing-${random(6)}`]: prompts, main: 3 },
+          hours,
+          models: { 'claude-haiku-4-5-20251001': random(5e5), 'claude-opus-4-6': random(5e6) },
+          projects: { '/work/alpha': prompts, '/work/beta': random(20) },
+          promptChars: { count: prompts, max: 900, sum: prompts * (40 + random(90)) },
+          prompts,
+          sessions: {
+            [`s${back}`]: {
+              first: first.getTime(),
+              last: first.getTime() + random(3e7),
+              prompts,
+            },
+          },
+          tokens: {
+            cacheRead,
+            cacheWrite,
+            input,
+            output,
+            total: input + output + cacheRead + cacheWrite,
+          },
+          turnMs: { count: 10, max: 90_000, sum: random(900_000) },
+        }
+      }
+      return out
+    }
+    this.write('../usage-history.json', {
+      tools: { claude: days(3), codex: days(1) },
+      version: 2,
+    })
+    const counted: Record<string, object> = {}
+    for (const day of Object.keys(days(1)).slice(-40)) {
+      counted[day] = {
+        keys: random(9000),
+        longestRunMs: random(4e7),
+        runsStarted: 1 + random(5),
+        scrollLines: random(4000),
+        snippetsFired: random(9),
+        splitsHorizontal: random(4),
+        splitsVertical: random(6),
+        tabsOpened: random(20),
+        uptimeMs: random(5e7),
+        workspacesCreated: random(5),
+      }
+    }
+    this.write('../usage-counters.json', { days: counted, version: 1 })
+    this.write('../worktree-colors.json', { azure: 4, coral: 9, crimson: 2, teal: 1 })
+    const quota = (tool: string, percent: number): object => ({
+      fetchedAt: Date.now(),
+      snapshot: {
+        burnRatePerHour: null,
+        costUSD: null,
+        lastUpdated: new Date().toISOString(),
+        percent,
+        planTier: tool === 'claude' ? 'max20' : 'plus',
+        resetAt: null,
+        timeRemaining: '2h 10m',
+        tokens: { cache: 0, input: 0, output: 0, total: 0 },
+        tool,
+        windows: [
+          {
+            kind: 'session',
+            label: 'Session',
+            pace: { delta: 12, label: '12% in deficit', rightText: null, stage: 'behind' },
+            percent,
+            resetAt: new Date(Date.now() + 7_800_000).toISOString(),
+            timeRemaining: '2h 10m',
+            windowSeconds: 18_000,
+          },
+          {
+            kind: 'weekly',
+            label: 'Weekly',
+            pace: { delta: -9, label: '9% in reserve', rightText: null, stage: 'ahead' },
+            percent: 91,
+            resetAt: new Date(Date.now() + 200_000_000).toISOString(),
+            timeRemaining: '2d 7h',
+            windowSeconds: 604_800,
+          },
+        ],
+      },
+    })
+    this.write('../../../.cache/aimux/ai-usage.json', {
+      claude: quota('claude', 64),
+      codex: quota('codex', 12),
+    })
   }
 
   read(file: string): string {

@@ -388,13 +388,7 @@ pub fn Ui.setup(mut u: Ui, a: SetupAction) needs { Local } {
             u.run_setup(project.id, w)
         }
         .Stop => if u.setup_tab() is .Some(i) { u.close_tab(u.app.tabs[i].id.clone()) },
-        .Edit => {
-            let path = try { aimux.catalog.ensure_setup(project.id)? } catch {
-                std.sys.IoError { kind, .. } => { u.toast(.Error, "editor: ${aimux.files.why(kind)}"); return }
-            }
-            let cwd = project.active_path() ?? u.home.clone()
-            if u.edit(path, cwd) is .Some(why) { u.toast(.Error, "editor: $why") }
-        }
+        .Edit => u.edit_setup(project.id),
         .AskAgent => {
             let path = try { aimux.catalog.ensure_setup(project.id)? } catch {
                 std.sys.IoError { kind, .. } => { u.toast(.Error, aimux.files.why(kind)); return }
@@ -451,3 +445,12 @@ Requirements:
 
 When you are done, print the script's path and a one-line summary of what it does. Do not run it.
 """
+
+/// Opens the setup script of a project in the editor, making it first if need be.
+pub fn Ui.edit_setup(mut u: Ui, project: str) needs { Local } {
+    let path = try { aimux.catalog.ensure_setup(project)? } catch {
+        std.sys.IoError { kind, .. } => { u.toast(.Error, "editor: ${aimux.files.why(kind)}"); return }
+    }
+    let cwd = u.app.project_index(project).and_then { move i => u.app.projects[i].active_path() }
+    if u.edit(path, cwd ?? u.home.clone()) is .Some(why) { u.toast(.Error, "editor: $why") }
+}

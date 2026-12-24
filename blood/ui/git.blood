@@ -451,7 +451,10 @@ pub fn Ui.run_git(mut u: Ui, name: str, first: str) -> bool needs { Local } {
 
 fn Ui.toggle_list(mut u: Ui) {
     let list: aimux.diff.ListMode = if u.git.mode.list is .Tree { .Flat } else { .Tree }
-    let join = u.git.mode.join
+    u.set_git_list(list, u.git.mode.join)
+}
+
+pub fn Ui.set_git_list(mut u: Ui, list: aimux.diff.ListMode, join: bool) {
     u.git.mode.set_list(list, join)
     u.keep_git()
 }

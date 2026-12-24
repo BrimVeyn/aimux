@@ -196,7 +196,8 @@ pub fn action_problem(action: str) -> Option<str> {
     let words = action.split_whitespace()
     let name = words.get_cloned(0) ?? ""
     if name.len() == 0 { return .Some("names no action") }
-    if name.contains(".") { return .None }
+    // One of a plugin, `<plugin>/<id>`; the plugin may come later.
+    if name.contains(".") || name.contains("/") { return .None }
     for a in ACTIONS { if a.0 == name { return argument_problem(name, a.1, words) } }
     let best: str = ""
     let score: u64 = 5

@@ -5,13 +5,13 @@ const MEDIUM: i64 = 48
 const LARGE: i64 = 56
 
 /// The lines of a scrolling list and where its selection is.
-priv struct List {
+struct List {
     lines: Vec<Line> = [],
     at: i64 = 0,
     size: i64 = 1,
 }
 
-priv fn List.add(mut l: List, active: bool, lines: Vec<Line>) {
+fn List.add(mut l: List, active: bool, lines: Vec<Line>) {
     if active {
         l.at = l.lines.len().to_i64()
         l.size = lines.len().to_i64()
@@ -51,6 +51,10 @@ pub fn Ui.draw_modal(mut u: Ui) {
     let (width, lines) = match u.app.modal.kind {
         .None | .FlashJump | .GitFilter => return,
         .GitCommit => (wide, u.commit_lines(wide)),
+        .SettingSearch => (wide, u.setting_search_lines(wide)),
+        .SettingText => (MEDIUM, u.name_lines(u.app.modal.reason)),
+        .SettingKey => (MEDIUM, u.setting_key_lines()),
+        .Quotas => (QUOTAS_WIDTH, u.quotas_modal()),
         .NewTab => (MEDIUM, u.new_tab_lines()),
         .SplitPicker => (MEDIUM, u.new_tab_lines()),
         .ProjectPicker => (LARGE, u.project_picker_lines()),
@@ -73,7 +77,7 @@ pub fn Ui.draw_modal(mut u: Ui) {
 }
 
 /// Title, filter, list and footer.
-priv fn Ui.picker(mut u: Ui, width: i64, title: str, none: str, list: List, footer: str, footer_ink: aimux.theme.Ink) -> Vec<Line> {
+fn Ui.picker(mut u: Ui, width: i64, title: str, none: str, list: List, footer: str, footer_ink: aimux.theme.Ink) -> Vec<Line> {
     let p = u.palette()
     let out: Vec<Line> = [line(title, p.text), blank(), entry(p, u.app.modal.fields[0], "Type to filter..."), blank()]
     if list.lines.len() == 0 {

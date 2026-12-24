@@ -52,7 +52,7 @@ pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
             let outcome = u.answer(verb, payload)
             u.send(.UiReply { call: call.clone(), outcome })
         }
-        .Readouts { all } => u.readouts = all.clone(),
+        .Readouts { all } => u.hear_readouts(all),
         .TabQuestion { .. } | .ProjectSwitched { .. } | .Daemon { .. } | .Other { .. } => {}
     }
 }
@@ -127,8 +127,8 @@ priv fn Ui.answer(mut u: Ui, verb: str, payload: str) -> Result<str, str> needs 
         "ui:state" => {
             aimux.json.set(mut out, "activeTabId", aimux.json.text_or_null(u.app.active))
             let bars = aimux.json.obj()
-            aimux.json.set(mut bars, "left", bar_report(u.app.bars.left))
-            aimux.json.set(mut bars, "right", bar_report(u.app.bars.right))
+            aimux.json.set(mut bars, "left", u.bar_report(u.app.bars.left))
+            aimux.json.set(mut bars, "right", u.bar_report(u.app.bars.right))
             aimux.json.set(mut out, "bars", move bars)
             let focus = u.focus_mode()
             aimux.json.set_text(mut out, "focusMode", if focus == "git-mode" { "git" } else { focus })
@@ -186,14 +186,14 @@ priv fn Ui.answer(mut u: Ui, verb: str, payload: str) -> Result<str, str> needs 
     .Ok(aimux.json.pretty(out))
 }
 
-priv fn bar_report(b: aimux.state.Bar) -> std.json.Value {
+priv fn Ui.bar_report(u: Ui, b: aimux.state.Bar) -> std.json.Value {
     let widgets: Vec<std.json.Value> = []
     for w in b.widgets {
         let v = aimux.json.obj()
         aimux.json.set(mut v, "grow", aimux.json.int(w.grow))
         aimux.json.set_text(mut v, "id", w.id)
-        aimux.json.set_text(mut v, "label", widget_label(w.id))
-        aimux.json.set(mut v, "renderable", aimux.json.boolean(aimux.state.is_drawable(w.id)))
+        aimux.json.set_text(mut v, "label", u.widget_label(w.id))
+        aimux.json.set(mut v, "renderable", aimux.json.boolean(w.is_drawable()))
         aimux.json.set(mut v, "visible", aimux.json.boolean(w.visible))
         widgets.push(move v)
     }
@@ -239,6 +239,7 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         .StepDone => u.steps_done += 1,
         .Created { project, workspace } => {
             u.creating = .None
+            u.counters.add(aimux.usage.WORKSPACES_CREATED, 1)
             if u.app.project_index(project) is .Some(p) {
                 let all = aimux.state.workspaces_of(u.app.projects[p])
                 all.push(workspace.clone())
@@ -295,7 +296,7 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         .Pages { pages } => u.hear_pages(pages),
         .Suggested { mark, message } => u.hear_suggestion(mark, message),
         .Failed { message } => u.toast(.Error, message),
-        .Connected { .. } | .Outdated | .Unreachable { .. } | .Nothing => {}
+        .Connected { .. } | .Stats { .. } | .Outdated | .Unreachable { .. } | .Nothing => {}
     }
 }
 

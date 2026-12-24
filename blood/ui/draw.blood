@@ -56,6 +56,18 @@ pub enum Spot {
     DiffFold { hunk: u64, part: u64, top: i64, bottom: i64 },
     PageFold { run: u64 },
     AutoCommit,
+    SettingSection { index: u64 },
+    SettingRow { index: u64 },
+    SettingPage,
+    SearchSettings,
+    CloseSettings,
+    StatsPage { index: u64 },
+    StatsBody,
+    StatsDay { key: str },
+    StatsColor { name: str },
+    CloseStats,
+    /// The quotas in the status bar.
+    Quotas,
 }
 
 pub struct Hit {
@@ -150,6 +162,13 @@ pub fn cut(text: str, max: i64) -> str {
 }
 
 /// The longest start of `text` that takes at most `max` cells.
+/// `text` with spaces after it up to `width`.
+pub fn pad_to(text: str, width: i64) -> str {
+    let out = text.clone()
+    for _ in 0..std.num.max(0, width - std.text.str_width(text).to_i64()) { out.push(" ") }
+    out
+}
+
 pub fn prefix(text: str, max: i64) -> str {
     let at: u64 = 0
     let used: i64 = 0

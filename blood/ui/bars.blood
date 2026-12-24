@@ -4,14 +4,13 @@ namespace aimux.ui
 /// The cells between a widget and the panes, where a bar is grabbed to resize it.
 pub const GUTTER: i64 = 2
 
-/// A widget's name in menus. A widget added by a later stage also needs a line here, in
-/// `draw_widget`, and in `aimux.state.is_drawable`.
-pub fn widget_label(id: str) -> str {
+/// A widget's name in menus.
+pub fn Ui.widget_label(u: Ui, id: str) -> str {
     match id {
         "projects" => "Projects",
         "git" => "Git",
         "setup" => "Setup",
-        _ => id.clone(),
+        _ => (u.panel(id).map { move it => it.title.clone() }) ?? id.clone(),
     }
 }
 
@@ -22,7 +21,7 @@ priv fn Ui.draw_widget(mut u: Ui, id: str, r: aimux.state.Rect) {
         "projects" => u.draw_projects(r),
         "setup" => u.draw_setup(r),
         "git" => u.draw_git(r),
-        _ => { let _ = u.canvas.text(r.x + 1, r.y, r.w - 2, widget_label(id), u.themes.palette.text, PLAIN) },
+        _ => u.draw_panel(id, r),
     }
 }
 

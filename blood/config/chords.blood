@@ -66,6 +66,17 @@ priv fn token(inner: str) -> str {
     out
 }
 
+/// The notation of `chords`, which `parse` reads back.
+pub fn write(chords: Vec<str>, leader: str) -> str {
+    let out = ""
+    for c in chords {
+        let name = c.clone()
+        for s in SPECIAL { if s.1 == c { name = s.0.clone() } }
+        out.push(if c == leader { "<leader>" } else if name.len() == 1 { name } else { "<$name>" })
+    }
+    out
+}
+
 /// What is wrong with a notation a person wrote, if anything.
 pub fn problem(notation: str) -> Option<str> {
     if notation.len() == 0 { return .Some("is empty") }
