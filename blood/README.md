@@ -104,4 +104,17 @@ What Claude Code 2.1.358 does, observed in a PTY with `tools/outer.blood` and tr
   `unpin_pictures`, `release_picture`. A pin counts lines as `Screen.viewport_y` does, which stops growing
   once the scrollback is full: pin again when the screen changes.
 
+### The pictures of an assistant's tools
+
+- Classic screen: the `PostToolUse` hook keeps the picture (`captures/agent.blood`) and asks the daemon
+  whether there is room for it (`has_room`). If so it answers with a `systemMessage` of 8 lines a picture.
+  Each line carries a tag of 9 braille characters: which picture, which line of it, a checksum.
+  `ui/inline.blood` finds the tags on the screen at every frame, blanks them and pins the picture there, so
+  nothing has to be remembered when Claude scrolls, redraws or resumes.
+- Fullscreen: no lines are asked for. A click on Claude's thumbnail looks for its original (`original_of`):
+  both are averaged over the same grid, and where two originals differ the thumbnail has to side with one.
+  When it does not, the thumbnail itself is opened.
+- Without the hooks, the same pictures are read from the transcript when asked for. `tools/fake-claude.ts`
+  plays Claude in the tests, both screens; the real one was not run against this.
+
 `sh blood/tools/pictures.sh AIMUX OUTER` checks it in a simulated terminal.

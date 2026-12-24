@@ -78,8 +78,11 @@ preserved untouched.
 1. Finds the daemon's address in the file `$AIMUX_HOOK_URL_FILE` names.
 2. Reads Claude's event from stdin and adds `aimuxPaneId`, from `$AIMUX_PANE_ID`.
 3. Sends it to `http://127.0.0.1:<port>/hook/claude`, for two seconds at most.
-4. Always exits 0: a failure here must never break Claude. Outside aimux it does
-   nothing.
+4. Keeps the pictures a tool answered, and in the classic screen has Claude leave
+   lines free for them. See [Pictures in the conversation](sharing-images.md#what-the-assistant-sees).
+   What tools answer is not sent to the daemon when there is a picture in it.
+5. Always exits 0: a failure here must never break Claude. Outside aimux it does
+   nothing and prints nothing.
 
 ## How It Finds the Daemon
 

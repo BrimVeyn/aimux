@@ -8,11 +8,12 @@ description: Take a picture of the screen, offer new screenshots and recordings,
 What you see on the screen goes to the assistant in front with a key or two. aimux puts the pictures in
 its prompt and stops there: you write what you want about them, and you press `Enter`.
 
-| Key        | Does                                                           |
-| ---------- | -------------------------------------------------------------- |
-| `Leader+s` | Draw an area of the screen, and attach it                      |
-| `Leader+a` | Attach the screenshot or recording that was just saved         |
-| `Leader+g` | Open the captures: yours and the ones aimux took, newest first |
+| Key        | Does                                                                |
+| ---------- | ------------------------------------------------------------------- |
+| `Leader+s` | Draw an area of the screen, and attach it                           |
+| `Leader+a` | Attach the screenshot or recording that was just saved              |
+| `Leader+g` | Open the captures: yours, aimux's and the assistants', newest first |
+| `Leader+v` | Look at the picture an assistant's tool answered, and comment on it |
 
 They work in `navigation` and in `terminal-input`, and you can [change them](keymaps.md#sharing-images).
 
@@ -51,6 +52,8 @@ list of names.
 | `h` `j` `k` `l` | Move; the arrow keys too                                         |
 | `Space`         | Choose it, or not any more                                       |
 | `Enter`         | Attach the chosen ones, in the order you chose them, or this one |
+| `v`             | Look at it large, and [comment on it](#comment-on-a-picture)     |
+| `Tab`           | Show all, only yours, or only those of assistants                |
 | `o`             | Open it in the application of the system                         |
 | `y`             | Copy its path                                                    |
 | `Esc`           | Close                                                            |
@@ -60,6 +63,49 @@ With the mouse, a click chooses and the **Attach** button attaches.
 aimux never moves, changes or deletes your files. The captures it took are its own: it keeps the last 100
 of them, for 7 days at most, in `~/.local/state/aimux-<profile>/captures`, which only you can read. The
 frames of recordings are kept there too.
+
+## What the assistant sees
+
+Claude Code takes pictures too: a screenshot of the browser through an MCP server, an image it reads. aimux
+shows them where they belong, in the conversation.
+
+- In Claude's **full screen**, Claude draws them small itself. Click one to see it as large as it was.
+- In its **classic screen** it draws none, so aimux does, between the lines. This needs the
+  [Claude Code hooks](claude-integration.md), which are off until you turn them on in **Settings ›
+  Integrations**. aimux says so once, and never turns them on itself.
+
+`Leader+v` opens the picture nearest the prompt, or the last one when none is in view. It works without the
+hooks, for the conversations aimux started. The gallery (`Leader+g`) has them as well.
+
+Pictures between the lines need a terminal that draws them (Ghostty, kitty, WezTerm). Turn them off with
+**Pictures in the conversation** in the [settings](settings.md); lines Claude already left free stay empty.
+
+aimux finds the original of a small picture by comparing it with those of the conversation. When two are too
+much alike to tell, it shows the small one and says so, rather than a wrong one.
+
+The originals come from Claude's own record of the conversation. aimux keeps copies in
+`~/.local/state/aimux-<profile>/agent-pictures`, which only you can read: 200 at most, for 7 days, and no more
+than 300 MB.
+
+## Comment on a picture
+
+Open any picture, the assistant's or yours: click it, press `Leader+v`, or `v` among the captures. Click where
+something is to be said, or move there and press `Space`, and type the remark. Each gets a number.
+
+| Key                     | Does                                                        |
+| ----------------------- | ----------------------------------------------------------- |
+| `h` `j` `k` `l`, arrows | Move; with `Shift` the letters go further                   |
+| `Space` or `i`          | Put a mark and type its remark, or change the one here      |
+| `Tab` `Shift+Tab`       | Go to the next mark, or the one before                      |
+| `x`                     | Remove the mark                                             |
+| `n` `p`                 | The next picture, or the one before                         |
+| `Enter`                 | Attach                                                      |
+| `o` `y`                 | Open the picture in the system's application, copy its path |
+| `Esc`                   | Close; the marks are there when you come back               |
+
+The assistant gets a copy with the numbers drawn on it, and the remarks by their numbers. If you marked
+several pictures they go together. The picture itself is never changed, and as always nothing is sent until
+you press `Enter` in the prompt. A picture goes back to the assistant it came from.
 
 ## Recordings
 

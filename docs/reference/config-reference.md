@@ -106,10 +106,11 @@ the arrangement in `aimux.json`.
 
 Screenshots and recordings to show to an assistant; see [Sharing images](../guide/sharing-images.md).
 
-| Key               | Type    | Default                     |                                                                                       |
-| ----------------- | ------- | --------------------------- | ------------------------------------------------------------------------------------- |
-| `captures.offer`  | boolean | `true`                      | Offer a screenshot or a recording when the system saves one.                          |
-| `captures.folder` | string  | where the system saves them | Where to look for them. All the pictures and recordings in a folder named here count. |
+| Key                     | Type    | Default                     |                                                                                                                 |
+| ----------------------- | ------- | --------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `captures.offer`        | boolean | `true`                      | Offer a screenshot or a recording when the system saves one.                                                    |
+| `captures.conversation` | boolean | `true`                      | Show the pictures of Claude's tools between the lines of its classic screen. Takes `integrations.claude_hooks`. |
+| `captures.folder`       | string  | where the system saves them | Where to look for them. All the pictures and recordings in a folder named here count.                           |
 
 ## `panes`
 
@@ -229,169 +230,180 @@ These are read and checked, and nothing uses them:
 An action is a name, followed by its arguments when it takes any. `?` marks an argument that may be
 left out.
 
-| Action                                   | Arguments                        | What the help calls it             |
-| ---------------------------------------- | -------------------------------- | ---------------------------------- |
-| `activate-settings-row`                  |                                  | Change, or type a value, Change    |
-| `adjust-settings-row`                    | `integer`                        | Increase, Decrease                 |
-| `attach-capture`                         |                                  | Attach new capture                 |
-| `back-to-project-picker`                 |                                  | Cancel                             |
-| `back-to-snippet-picker`                 |                                  | Cancel                             |
-| `cancel-edit-custom-command`             |                                  | Cancel                             |
-| `cancel-git-file-filter`                 |                                  | Cancel                             |
-| `cancel-new-tab-modal`                   |                                  | Cancel                             |
-| `close-captures`                         |                                  | Close, Cancel                      |
-| `close-modal`                            |                                  | Close, Cancel, Hide                |
-| `close-overlay-modal`                    |                                  | Close                              |
-| `close-pane`                             |                                  | Close pane                         |
-| `close-settings-modal`                   |                                  | Close, Cancel                      |
-| `close-tab`                              |                                  | Close tab, Close                   |
-| `collapse-git-selection`                 |                                  | Collapse folder                    |
-| `commit-git-file-filter`                 |                                  | Apply filter                       |
-| `confirm-create-project`                 |                                  | Confirm                            |
-| `confirm-create-workspace`               |                                  | Create                             |
-| `confirm-project-rename`                 |                                  | Confirm                            |
-| `confirm-rename-tab`                     |                                  | Confirm                            |
-| `confirm-rename-workspace`               |                                  | Confirm                            |
-| `confirm-restart-option`                 |                                  | Confirm                            |
-| `confirm-selected-project`               |                                  | Open                               |
-| `confirm-setting-text`                   |                                  | Confirm                            |
-| `confirm-settings-search`                |                                  | Go to setting                      |
-| `confirm-split`                          |                                  | Confirm                            |
-| `confirm-theme`                          |                                  | Confirm                            |
-| `confirm-update-selection`               |                                  | Confirm                            |
-| `confirm-workspace-delete-modal`         |                                  | Delete workspace                   |
-| `confirm-workspace-move`                 |                                  | Move                               |
-| `confirm-workspace-move-retry`           |                                  | Confirm                            |
-| `copy-capture-path`                      |                                  | Copy path                          |
-| `copy-git-hunk`                          |                                  | Copy change with its location      |
-| `create-project-escape`                  |                                  | Cancel                             |
-| `create-workspace-escape`                |                                  | Back/Cancel                        |
-| `create-workspace-modal`                 |                                  | Create workspace                   |
-| `create-workspace-newline`               |                                  | Newline                            |
-| `ctrl-z-sidebar`                         |                                  | Focus sidebar                      |
-| `delete-selected-project`                |                                  |                                    |
-| `delete-selected-snippet`                |                                  |                                    |
-| `edit-recording-note`                    |                                  | Add a text                         |
-| `edit-selected-assistant`                |                                  | Edit                               |
-| `edit-selected-snippet`                  |                                  |                                    |
-| `enter-git-log`                          |                                  | Git log                            |
-| `enter-git-mode`                         |                                  | Enter git mode                     |
-| `enter-insert`                           |                                  | Focus terminal                     |
-| `enter-settings`                         |                                  | Settings                           |
-| `enter-stats`                            |                                  |                                    |
-| `escape-git-mode`                        |                                  | Clear filter, then exit git        |
-| `exit-git-log`                           |                                  | Close                              |
-| `exit-git-mode`                          |                                  |                                    |
-| `exit-settings`                          |                                  | Close settings                     |
-| `exit-stats`                             |                                  | Close stats                        |
-| `expand-git-selection`                   |                                  | Expand folder                      |
-| `follow-link`                            |       | Follow link|
-| `focus-pane`                             | `left\|right\|up\|down`          | Focus left, Focus down, Focus up   |
-| `git-commit-auto-accept`                 |                                  | Stage all + commit                 |
-| `git-commit-cancel`                      |                                  | Cancel                             |
-| `git-commit-enter-confirm`               |                                  | Auto-commit (stage all)            |
-| `git-commit-leave-confirm`               |                                  | Cancel auto-commit                 |
-| `git-commit-leave-generating`            |                                  | Cancel generation                  |
-| `git-commit-open`                        |                                  | Commit                             |
-| `git-commit-return-key`                  |                                  | Newline / confirm                  |
-| `git-commit-submit`                      |                                  | Commit                             |
-| `git-destructive-selected`               |                                  | Unstage/delete                     |
-| `git-push`                               |                                  | Push                               |
-| `git-stage-all`                          |                                  | Stage all                          |
-| `git-stage-selected`                     |                                  | Stage                              |
-| `git-toggle-fold-all`                    |                                  | Expand/collapse all folds          |
-| `git-unstage-all`                        |                                  | Unstage all                        |
-| `help-modal`                             | `?mode`                          | Help                               |
-| `jump-git-hunk`                          | `integer`                        | Next change, Previous change       |
-| `jump-settings-section`                  | `integer`                        | Next section, Prev section         |
-| `launch-selected-assistant`              |                                  | Launch                             |
-| `leave-recording-note`                   |                                  | Back to the frames                 |
-| `leave-terminal-input`                   |                                  | Leave insert                       |
-| `move-capture`                           | `left\|right\|up\|down`          | Next, Prev                         |
-| `move-modal-selection`                   | `integer`                        | Next, Prev                         |
-| `move-modal-selection-or-line`           | `integer`                        |                                    |
-| `move-settings-selection`                | `integer`                        | Next, Prev                         |
-| `move-stats-page`                        | `integer`                        | Next page, Prev page               |
-| `move-tab`                               | `integer`                        |                                    |
-| `new-tab`                                |                                  | New tab                            |
-| `next-sidebar-item`                      |                                  | Next project/workspace             |
-| `next-tab`                               |                                  | Next tab                           |
-| `open-capture-file`                      |                                  | Open                               |
-| `open-captures`                          |                                  | Captures                           |
-| `open-create-project-modal`              |                                  |                                    |
-| `open-flash-jump`                        |                                  | Flash jump                         |
-| `open-git-file-filter`                   |                                  | Search files                       |
-| `open-git-log-commit`                    |                                  | Diff in git mode                   |
-| `open-rename-selected-project`           |                                  |                                    |
-| `open-selected-git-file-in-editor`       |                                  | Open in editor                     |
-| `open-selected-snippet-source-in-editor` |                                  | Open source file                   |
-| `open-settings-search`                   |                                  | Search settings                    |
-| `open-snippet-editor`                    |                                  |                                    |
-| `open-workspace-move`                    |                                  | Move workspace                     |
-| `paste-selected-snippet`                 |                                  |                                    |
-| `paste-snippet-to-group`                 |                                  |                                    |
-| `prev-sidebar-item`                      |                                  | Prev project/workspace             |
-| `prev-tab`                               |                                  | Prev tab                           |
-| `preview-theme`                          | `integer`                        | Next, Prev                         |
-| `project-picker`                         |                                  | Project picker                     |
-| `project-picker-escape`                  |                                  | Cancel                             |
-| `quit`                                   |                                  | Quit                               |
-| `reload-git-log`                         |                                  | Read again                         |
-| `rename-tab`                             |                                  | Rename tab                         |
-| `reorder-project`                        | `integer`                        | Move project down, Move project up |
-| `reorder-tab`                            | `integer`                        | Move tab right, Move tab left      |
-| `reset-settings-row`                     |                                  | Reset to default                   |
-| `resize-bar`                             | `left\|right` `integer`          |                                    |
-| `resize-git-diff-pane`                   | `number`                         | File bar narrower, File bar wider  |
-| `resize-git-pane`                        | `number`                         | Git pane smaller, Git pane larger  |
-| `resize-pane`                            | `integer` `horizontal\|vertical` | Shrink ←, Grow →, Shrink ↑         |
-| `resize-sidebar`                         | `integer`                        | Sidebar narrower, Sidebar wider    |
-| `resize-widget`                          | `text` `number`                  |                                    |
-| `restart-tab`                            |                                  | Restart tab, Restore               |
-| `restore-theme`                          |                                  | Cancel                             |
-| `save-custom-command`                    |                                  | Save                               |
-| `save-snippet-editor`                    |                                  | Save                               |
-| `scroll-git-diff`                        | `integer`                        | Page down, Page up, Scroll down    |
-| `scroll-git-log-files`                   | `integer`                        | Scroll files down, Scroll files up |
-| `scroll-stats`                           | `integer`                        | Scroll down, Scroll up, Page down  |
-| `select-directory`                       |                                  |                                    |
-| `select-git-file`                        | `integer`                        | Next entry, Prev entry             |
-| `select-git-file-only`                   | `integer`                        | Next file, Prev file               |
-| `select-git-log-commit`                  | `integer`                        | Next commit, Previous commit       |
-| `select-restart-option`                  | `restore\|close`                 |                                    |
-| `send-captures`                          |                                  | Attach                             |
-| `send-git-hunk-to-agent`                 |                                  | Add change to the agent's prompt   |
-| `shift-git-head-offset`                  | `integer`                        | Newer commit, Older commit         |
-| `snippet-editor-newline`                 |                                  | Newline                            |
-| `snippet-filter-paste`                   |                                  | Send                               |
-| `snippet-filter-paste-to-group`          |                                  | Send to group                      |
-| `snippet-picker`                         |                                  | Snippet picker                     |
-| `split-horizontal`                       |                                  | Split horizontal                   |
-| `split-vertical`                         |                                  | Split vertical                     |
-| `swap-pane`                              | `left\|right\|up\|down`          |                                    |
-| `switch-create-workspace-field`          |                                  | Next field                         |
-| `switch-field`                           |                                  | Next field                         |
-| `switch-project-by-index`                | `integer`                        |                                    |
-| `switch-tab-by-index`                    | `integer`                        | Tab 1, Tab 2, Tab 3                |
-| `take-capture`                           |                                  | Capture the screen                 |
-| `theme-picker`                           |                                  | Theme picker                       |
-| `toggle-bar`                             | `left\|right`                    | Toggle right bar                   |
-| `toggle-capture`                         |                                  | Choose, Keep/drop                  |
-| `toggle-git-diff-view`                   |                                  | Toggle split/stacked               |
-| `toggle-git-file-list-mode`              |                                  | Toggle flat/tree                   |
-| `toggle-git-hide-reviewed`               |                                  | Hide reviewed files                |
-| `toggle-git-markdown-view`               |                                  | Toggle rendered/source Markdown    |
-| `toggle-git-pane`                        |                                  | Toggle git pane                    |
-| `toggle-git-pane-tab`                    |                                  | Git pane diff/github               |
-| `toggle-git-review-base`                 |                                  | Review vs base                     |
-| `toggle-git-reviewed`                    |                                  | Mark file reviewed                 |
-| `toggle-mode`                            |                                  | Toggle light/dark                  |
-| `toggle-project-bar`                     |                                  | Toggle project bar                 |
-| `toggle-selected-git-folder`             |                                  | Toggle folder                      |
-| `toggle-sidebar`                         |                                  | Toggle sidebar                     |
-| `toggle-sidebar-from-input`              |                                  | Toggle sidebar                     |
-| `toggle-stats`                           |                                  | Stats                              |
-| `toggle-transparent`                     |                                  | Toggle transparent                 |
-| `toggle-tree-compaction`                 |                                  | Toggle tree compaction             |
-| `toggle-widget`                          | `text`                           |                                    |
-| `toggle-workspace-move-delete`           |                                  | Toggle delete source               |
+| Action                                   | Arguments                          | What the help calls it             |
+| ---------------------------------------- | ---------------------------------- | ---------------------------------- |
+| `activate-settings-row`                  |                                    | Change, or type a value, Change    |
+| `adjust-settings-row`                    | `integer`                          | Increase, Decrease                 |
+| `attach-capture`                         |                                    | Attach new capture                 |
+| `back-to-project-picker`                 |                                    | Cancel                             |
+| `back-to-snippet-picker`                 |                                    | Cancel                             |
+| `cancel-edit-custom-command`             |                                    | Cancel                             |
+| `cancel-git-file-filter`                 |                                    | Cancel                             |
+| `cancel-new-tab-modal`                   |                                    | Cancel                             |
+| `cancel-picture-note`                    |                                    | Cancel                             |
+| `close-captures`                         |                                    | Close, Cancel                      |
+| `close-modal`                            |                                    | Close, Cancel, Hide                |
+| `close-overlay-modal`                    |                                    | Close                              |
+| `close-pane`                             |                                    | Close pane                         |
+| `close-picture`                          |                                    | Close                              |
+| `close-settings-modal`                   |                                    | Close, Cancel                      |
+| `close-tab`                              |                                    | Close tab, Close                   |
+| `collapse-git-selection`                 |                                    | Collapse folder                    |
+| `comment-picture`                        |                                    | Look at picture, Look closer       |
+| `commit-git-file-filter`                 |                                    | Apply filter                       |
+| `confirm-create-project`                 |                                    | Confirm                            |
+| `confirm-create-workspace`               |                                    | Create                             |
+| `confirm-picture-note`                   |                                    | Done                               |
+| `confirm-project-rename`                 |                                    | Confirm                            |
+| `confirm-rename-tab`                     |                                    | Confirm                            |
+| `confirm-rename-workspace`               |                                    | Confirm                            |
+| `confirm-restart-option`                 |                                    | Confirm                            |
+| `confirm-selected-project`               |                                    | Open                               |
+| `confirm-setting-text`                   |                                    | Confirm                            |
+| `confirm-settings-search`                |                                    | Go to setting                      |
+| `confirm-split`                          |                                    | Confirm                            |
+| `confirm-theme`                          |                                    | Confirm                            |
+| `confirm-update-selection`               |                                    | Confirm                            |
+| `confirm-workspace-delete-modal`         |                                    | Delete workspace                   |
+| `confirm-workspace-move`                 |                                    | Move                               |
+| `confirm-workspace-move-retry`           |                                    | Confirm                            |
+| `copy-capture-path`                      |                                    | Copy path                          |
+| `copy-git-hunk`                          |                                    | Copy change with its location      |
+| `create-project-escape`                  |                                    | Cancel                             |
+| `create-workspace-escape`                |                                    | Back/Cancel                        |
+| `create-workspace-modal`                 |                                    | Create workspace                   |
+| `create-workspace-newline`               |                                    | Newline                            |
+| `ctrl-z-sidebar`                         |                                    | Focus sidebar                      |
+| `delete-picture-mark`                    |                                    | Remove mark                        |
+| `delete-selected-project`                |                                    |                                    |
+| `delete-selected-snippet`                |                                    |                                    |
+| `edit-recording-note`                    |                                    | Add a text                         |
+| `edit-selected-assistant`                |                                    | Edit                               |
+| `edit-selected-snippet`                  |                                    |                                    |
+| `enter-git-log`                          |                                    | Git log                            |
+| `enter-git-mode`                         |                                    | Enter git mode                     |
+| `enter-insert`                           |                                    | Focus terminal                     |
+| `enter-settings`                         |                                    | Settings                           |
+| `enter-stats`                            |                                    |                                    |
+| `escape-git-mode`                        |                                    | Clear filter, then exit git        |
+| `exit-git-log`                           |                                    | Close                              |
+| `exit-git-mode`                          |                                    |                                    |
+| `exit-settings`                          |                                    | Close settings                     |
+| `exit-stats`                             |                                    | Close stats                        |
+| `expand-git-selection`                   |                                    | Expand folder                      |
+| `filter-captures`                        |                                    | Whose                              |
+| `focus-pane`                             | `left\|right\|up\|down`            | Focus left, Focus down, Focus up   |
+| `follow-link`                            |                                    | Follow link                        |
+| `git-commit-auto-accept`                 |                                    | Stage all + commit                 |
+| `git-commit-cancel`                      |                                    | Cancel                             |
+| `git-commit-enter-confirm`               |                                    | Auto-commit (stage all)            |
+| `git-commit-leave-confirm`               |                                    | Cancel auto-commit                 |
+| `git-commit-leave-generating`            |                                    | Cancel generation                  |
+| `git-commit-open`                        |                                    | Commit                             |
+| `git-commit-return-key`                  |                                    | Newline / confirm                  |
+| `git-commit-submit`                      |                                    | Commit                             |
+| `git-destructive-selected`               |                                    | Unstage/delete                     |
+| `git-push`                               |                                    | Push                               |
+| `git-stage-all`                          |                                    | Stage all                          |
+| `git-stage-selected`                     |                                    | Stage                              |
+| `git-toggle-fold-all`                    |                                    | Expand/collapse all folds          |
+| `git-unstage-all`                        |                                    | Unstage all                        |
+| `help-modal`                             | `?mode`                            | Help                               |
+| `jump-git-hunk`                          | `integer`                          | Next change, Previous change       |
+| `jump-settings-section`                  | `integer`                          | Next section, Prev section         |
+| `launch-selected-assistant`              |                                    | Launch                             |
+| `leave-recording-note`                   |                                    | Back to the frames                 |
+| `leave-terminal-input`                   |                                    | Leave insert                       |
+| `mark-picture`                           |                                    | Remark here                        |
+| `move-capture`                           | `left\|right\|up\|down`            | Next, Prev                         |
+| `move-modal-selection`                   | `integer`                          | Next, Prev                         |
+| `move-modal-selection-or-line`           | `integer`                          |                                    |
+| `move-picture-cursor`                    | `left\|right\|up\|down` `?integer` | Move, Move further                 |
+| `move-settings-selection`                | `integer`                          | Next, Prev                         |
+| `move-stats-page`                        | `integer`                          | Next page, Prev page               |
+| `move-tab`                               | `integer`                          |                                    |
+| `new-tab`                                |                                    | New tab                            |
+| `next-picture-mark`                      | `integer`                          | Next mark                          |
+| `next-sidebar-item`                      |                                    | Next project/workspace             |
+| `next-tab`                               |                                    | Next tab                           |
+| `open-capture-file`                      |                                    | Open                               |
+| `open-captures`                          |                                    | Captures                           |
+| `open-create-project-modal`              |                                    |                                    |
+| `open-flash-jump`                        |                                    | Flash jump                         |
+| `open-git-file-filter`                   |                                    | Search files                       |
+| `open-git-log-commit`                    |                                    | Diff in git mode                   |
+| `open-rename-selected-project`           |                                    |                                    |
+| `open-selected-git-file-in-editor`       |                                    | Open in editor                     |
+| `open-selected-snippet-source-in-editor` |                                    | Open source file                   |
+| `open-settings-search`                   |                                    | Search settings                    |
+| `open-snippet-editor`                    |                                    |                                    |
+| `open-workspace-move`                    |                                    | Move workspace                     |
+| `paste-selected-snippet`                 |                                    |                                    |
+| `paste-snippet-to-group`                 |                                    |                                    |
+| `prev-sidebar-item`                      |                                    | Prev project/workspace             |
+| `prev-tab`                               |                                    | Prev tab                           |
+| `preview-theme`                          | `integer`                          | Next, Prev                         |
+| `project-picker`                         |                                    | Project picker                     |
+| `project-picker-escape`                  |                                    | Cancel                             |
+| `quit`                                   |                                    | Quit                               |
+| `reload-git-log`                         |                                    | Read again                         |
+| `rename-tab`                             |                                    | Rename tab                         |
+| `reorder-project`                        | `integer`                          | Move project down, Move project up |
+| `reorder-tab`                            | `integer`                          | Move tab right, Move tab left      |
+| `reset-settings-row`                     |                                    | Reset to default                   |
+| `resize-bar`                             | `left\|right` `integer`            |                                    |
+| `resize-git-diff-pane`                   | `number`                           | File bar narrower, File bar wider  |
+| `resize-git-pane`                        | `number`                           | Git pane smaller, Git pane larger  |
+| `resize-pane`                            | `integer` `horizontal\|vertical`   | Shrink ←, Grow →, Shrink ↑         |
+| `resize-sidebar`                         | `integer`                          | Sidebar narrower, Sidebar wider    |
+| `resize-widget`                          | `text` `number`                    |                                    |
+| `restart-tab`                            |                                    | Restart tab, Restore               |
+| `restore-theme`                          |                                    | Cancel                             |
+| `save-custom-command`                    |                                    | Save                               |
+| `save-snippet-editor`                    |                                    | Save                               |
+| `scroll-git-diff`                        | `integer`                          | Page down, Page up, Scroll down    |
+| `scroll-git-log-files`                   | `integer`                          | Scroll files down, Scroll files up |
+| `scroll-stats`                           | `integer`                          | Scroll down, Scroll up, Page down  |
+| `select-directory`                       |                                    |                                    |
+| `select-git-file`                        | `integer`                          | Next entry, Prev entry             |
+| `select-git-file-only`                   | `integer`                          | Next file, Prev file               |
+| `select-git-log-commit`                  | `integer`                          | Next commit, Previous commit       |
+| `select-restart-option`                  | `restore\|close`                   |                                    |
+| `send-captures`                          |                                    | Attach                             |
+| `send-git-hunk-to-agent`                 |                                    | Add change to the agent's prompt   |
+| `send-picture`                           |                                    | Attach                             |
+| `shift-git-head-offset`                  | `integer`                          | Newer commit, Older commit         |
+| `show-picture`                           | `integer`                          | Next picture, Prev picture         |
+| `snippet-editor-newline`                 |                                    | Newline                            |
+| `snippet-filter-paste`                   |                                    | Send                               |
+| `snippet-filter-paste-to-group`          |                                    | Send to group                      |
+| `snippet-picker`                         |                                    | Snippet picker                     |
+| `split-horizontal`                       |                                    | Split horizontal                   |
+| `split-vertical`                         |                                    | Split vertical                     |
+| `swap-pane`                              | `left\|right\|up\|down`            |                                    |
+| `switch-create-workspace-field`          |                                    | Next field                         |
+| `switch-field`                           |                                    | Next field                         |
+| `switch-project-by-index`                | `integer`                          |                                    |
+| `switch-tab-by-index`                    | `integer`                          | Tab 1, Tab 2, Tab 3                |
+| `take-capture`                           |                                    | Capture the screen                 |
+| `theme-picker`                           |                                    | Theme picker                       |
+| `toggle-bar`                             | `left\|right`                      | Toggle right bar                   |
+| `toggle-capture`                         |                                    | Choose, Keep/drop                  |
+| `toggle-git-diff-view`                   |                                    | Toggle split/stacked               |
+| `toggle-git-file-list-mode`              |                                    | Toggle flat/tree                   |
+| `toggle-git-hide-reviewed`               |                                    | Hide reviewed files                |
+| `toggle-git-markdown-view`               |                                    | Toggle rendered/source Markdown    |
+| `toggle-git-pane`                        |                                    | Toggle git pane                    |
+| `toggle-git-pane-tab`                    |                                    | Git pane diff/github               |
+| `toggle-git-review-base`                 |                                    | Review vs base                     |
+| `toggle-git-reviewed`                    |                                    | Mark file reviewed                 |
+| `toggle-mode`                            |                                    | Toggle light/dark                  |
+| `toggle-project-bar`                     |                                    | Toggle project bar                 |
+| `toggle-selected-git-folder`             |                                    | Toggle folder                      |
+| `toggle-sidebar`                         |                                    | Toggle sidebar                     |
+| `toggle-sidebar-from-input`              |                                    | Toggle sidebar                     |
+| `toggle-stats`                           |                                    | Stats                              |
+| `toggle-transparent`                     |                                    | Toggle transparent                 |
+| `toggle-tree-compaction`                 |                                    | Toggle tree compaction             |
+| `toggle-widget`                          | `text`                             |                                    |
+| `toggle-workspace-move-delete`           |                                    | Toggle delete source               |

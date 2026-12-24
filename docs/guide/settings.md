@@ -78,6 +78,8 @@ Two files, and which one gets written depends on the setting:
 
 **Offer new captures** (`captures.offer`) says when a screenshot or a recording was saved, and is on.
 **Captures folder** (`captures.folder`) is where to look for them; empty, it is where the system saves them.
+**Pictures in the conversation** (`captures.conversation`) shows what Claude's tools answered between the lines
+of its classic screen, and is on; it takes the Claude Code hooks.
 See [Sharing images](sharing-images.md).
 
 ## Setup scripts
