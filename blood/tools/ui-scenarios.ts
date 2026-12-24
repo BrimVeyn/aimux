@@ -1,5 +1,6 @@
 // What each comparison does, key by key, and the files it starts from.
 import { captures } from './ui-captures'
+import { pictures } from './ui-pictures'
 import { catalog, click, type Scenario, start, type Step } from './ui-steps'
 
 export const bars = {
@@ -31,6 +32,7 @@ const terminalTab: Step[] = [
 
 export const scenarios: Record<string, Scenario> = {
   ...captures,
+  ...pictures,
   activity: {
     steps: [
       start,

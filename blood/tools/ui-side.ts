@@ -1,6 +1,7 @@
 // One UI under comparison: a program in a terminal with a throwaway home, and what a test can do to it.
 import { Terminal } from '@xterm/headless'
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -312,6 +313,70 @@ done
       '-fps_mode',
       'vfr'
     )
+  }
+
+  /** A made-up Claude Code, in its classic or its full screen, and pictures for its tools to answer. */
+  assistant(mode: 'classic' | 'full'): void {
+    const path = Bun.which('ffmpeg')
+    if (path === null) throw new Error('ffmpeg is needed for this')
+    symlinkSync(path, join(this.root, 'bin', 'ffmpeg'))
+    this.program(
+      'claude',
+      `exec '${process.execPath}' '${join(import.meta.dir, 'fake-claude.ts')}' '${this.root}' ${mode} "$@"`
+    )
+    const at = (name: string): string => join(this.root, name)
+    this.shot(at('one.png'), 'red', '1512x982')
+    this.shot(at('two.png'), 'green', '390x844')
+    this.shot(at('odd.png'), 'blue', '246x160')
+    const change = (from: string, to: string, filter: string): void => {
+      const made = Bun.spawnSync([
+        path,
+        '-loglevel',
+        'error',
+        '-y',
+        '-i',
+        at(from),
+        '-vf',
+        filter,
+        at(to),
+      ])
+      if (made.exitCode !== 0) throw new Error(made.stderr.toString())
+    }
+    change('one.png', 'near.png', 'drawbox=x=700:y=300:w=30:h=16:c=white:t=fill')
+    change('two.png', 'two-small.png', 'scale=74:160:flags=lanczos')
+    for (const name of ['one', 'near'])
+      change(`${name}.png`, `${name}-small.png`, 'scale=246:160:flags=lanczos')
+  }
+
+  /** Has the made-up assistant do something; `@` is where the pictures are. */
+  tell(what: object): void {
+    appendFileSync(
+      join(this.root, 'do'),
+      `${JSON.stringify(what).replaceAll('@', `${this.root}/`)}\n`
+    )
+  }
+
+  /** The picture that is open has to be the same as that file. */
+  async viewing(name: string, kept = 'agent-pictures'): Promise<void> {
+    const dir = join(this.root, 'h', '.local', 'state', 'aimux-cmp', kept)
+    await Bun.sleep(900)
+    this.keys('y')
+    await Bun.sleep(400)
+    const copied = join(this.root, 'copied')
+    const path = existsSync(copied)
+      ? (readFileSync(copied, 'utf8').trim().split('\n').at(-1) ?? '')
+      : ''
+    if (!path.startsWith(dir) || !readFileSync(path).equals(readFileSync(join(this.root, name))))
+      this.problems.push(`shows ${path}, which is not ${name}`)
+  }
+
+  /** What the program was told since the last time has to begin with that. */
+  heard(wanted: string): void {
+    const all = readFileSync(join(this.root, 'pasted'))
+    const got = all.subarray(this.read_to).toString('utf8')
+    this.read_to = all.length
+    if (!got.startsWith(wanted))
+      this.problems.push(`heard ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`)
   }
 
   private read_to = 0
