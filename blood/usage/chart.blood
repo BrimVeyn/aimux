@@ -1,0 +1,98 @@
+/// A bar chart drawn as text, one string per row.
+namespace aimux.usage
+
+/// Columns of bar, and blank ones between two bars.
+@derive(Copy, Eq, Show)
+pub struct Shape {
+    pub width: u64 = 2,
+    pub gap: u64 = 1,
+}
+
+/// From one bar to the next.
+pub fn Shape.stride(s: Shape) -> u64 { s.width + s.gap }
+
+/// The widest shape whose `count` bars fit in `room` columns; the narrowest when none does.
+pub fn fit_shape(count: u64, room: u64) -> Shape {
+    for s in [Shape {}, Shape { width: 2, gap: 0 }, Shape { width: 1, gap: 1 }] {
+        if count == 0 || count * s.width + (count - 1) * s.gap <= room { return s }
+    }
+    Shape { width: 1, gap: 0 }
+}
+
+/// How many days a chart of the usual shape shows in `width` columns, from 4 to 45.
+pub fn chart_columns(width: u64) -> u64 { std.num.clamp(width / Shape {}.stride(), 4, 45) }
+
+/// The labels under a chart, one per bar, each starting under its own. One that would run into the
+/// last is dropped; one that would leave the chart is pulled back.
+pub fn ruler(labels: Vec<str>, shape: Shape) -> str {
+    let width = labels.len() * shape.stride()
+    let out = ""
+    let at: u64 = 0
+    let used: u64 = 0
+    for i in 0..labels.len() {
+        let label = labels[i]
+        if label.len() == 0 { continue }
+        let offset = std.num.min(i * shape.stride(), std.num.max(width, label.len()) - label.len())
+        if offset < used { continue }
+        out.push(std.text.repeat(" ", offset - at))
+        out.push(label)
+        at = offset + label.len()
+        used = at + 1
+    }
+    if width > at { out.push(std.text.repeat(" ", width - at)) }
+    out
+}
+
+/// The least of 1, 2 or 5 times a power of ten that covers `raw`, and at least 1: gridlines fall on
+/// numbers one can count in.
+priv fn nice_step(raw: f64) -> i64 {
+    let power: i64 = 1
+    loop {
+        for m in [1i64, 2, 5] { if (m * power).to_f64() >= raw { return m * power } }
+        power *= 10
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Chart {
+    /// The numbers on the left, a string per row from the top, all as wide; blank on every other row.
+    pub axis: Vec<str>,
+    /// The bars, a string per row from the top.
+    pub bars: Vec<str>,
+    /// What the top of the chart stands for.
+    pub max: i64,
+}
+
+/// `values` as bars `height` rows tall, in half rows. `format` writes the numbers of the axis.
+pub fn chart(values: Vec<f64>, height: u64, format: i64 -> str, shape: Shape) -> Chart {
+    let most = 0.0
+    for v in values { most = std.f64.max(most, v) }
+    let step = nice_step(most / height.to_f64())
+    let axis_width: u64 = 0
+    for row in 1..=height { axis_width = std.num.max(axis_width, std.text.char_count(format(step * row.to_i64()))) }
+    let top = (step * height.to_i64()).to_f64()
+    let axis: Vec<str> = []
+    let bars: Vec<str> = []
+    for i in 0..height {
+        let row = height - i
+        let labelled = row == height || row % 2 == 0
+        axis.push(pad_left(if labelled { format(step * row.to_i64()) } else { "" }, axis_width, " "))
+        let line = ""
+        for k in 0..values.len() {
+            if k > 0 { line.push(std.text.repeat(" ", shape.gap)) }
+            let fill = values[k] / top * height.to_f64() - (row - 1).to_f64()
+            // A day with anything in it always shows something.
+            let glyph = if fill >= 0.75 { "█" } else if fill >= 0.25 || (row == 1 && values[k] > 0.0) { "▄" } else { " " }
+            line.push(std.text.repeat(glyph, shape.width))
+        }
+        bars.push(line)
+    }
+    Chart { axis, bars, max: step * height.to_i64() }
+}
+
+/// How many of `segments` cells a bar fills: at least one for anything above zero.
+pub fn bar_fill(value: f64, max: f64, segments: u64) -> u64 {
+    if max <= 0.0 { return 0 }
+    let n = std.num.max(round(value / max * segments.to_f64()), if value > 0.0 { 1 } else { 0 })
+    std.num.min(std.num.max(n, 0).to_u64(), segments)
+}

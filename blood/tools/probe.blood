@@ -1,0 +1,51 @@
+/// Prints what the modules without a screen work out, as JSON, for the comparison scripts beside this
+/// file. It is a program of its own (`blood build aimux.probe.main`), and no part of `aimux`.
+namespace aimux.probe
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let part = args.get_cloned(0) ?? ""
+        let rest = args.slice(std.num.min(1, args.len()), args.len())
+        let out = if part == "usage" { usage(rest) } else { "" }
+        if out.len() == 0 {
+            std.sys.Stdio.eprintln("usage: probe usage NOW_MS WIDTH DAY…")
+            return 2
+        }
+        std.sys.Stdio.write_out("$out\n") ?? ()
+        0
+    }
+}
+
+@derive(std.Json)
+priv struct UsageReport {
+    pages: Vec<aimux.usage.Page>,
+    calendar: aimux.usage.Calendar,
+    palette: aimux.usage.Palette,
+    days: Vec<aimux.usage.DayDetails>,
+    lines: Vec<Vec<str>>,
+    quotas: Vec<aimux.usage.ToolQuota>,
+}
+
+/// `usage NOW_MS WIDTH DAY…`: the pages over the files of `HOME`, and the quotas in its cache.
+priv fn usage(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let now = std.num.parse_i64(args.get_cloned(0) ?? "") ?? 0
+    let width = std.num.parse_u64(args.get_cloned(1) ?? "") ?? 120
+    let data = aimux.usage.StatsData.load(now)
+    let days: Vec<aimux.usage.DayDetails> = []
+    let lines: Vec<Vec<str>> = []
+    for i in 2..args.len() {
+        let d = data.day_details(args[i])
+        lines.push(d.fact_lines(width - 2))
+        days.push(d)
+    }
+    let snapshots: Vec<aimux.usage.Snapshot> = []
+    for tool in ["claude", "codex"] {
+        if aimux.usage.load_cached(tool, std.i64.MAX, now) is .Some(c) { snapshots.push(c.snapshot.clone()) }
+    }
+    std.json.encode(UsageReport {
+        pages: [data.page(0, width), data.page(1, width), data.page(2, width)],
+        calendar: data.calendar(aimux.usage.split(width).usable), palette: data.palette(aimux.usage.split(width).usable), days, lines,
+        quotas: aimux.usage.quotas(snapshots, now, true, aimux.usage.Zone.load()),
+    })
+}

@@ -1,0 +1,255 @@
+/// What the recorded days add up to. All of it is arithmetic over the days of one tool, with nothing read.
+namespace aimux.usage
+
+/// One value for each of the `count` days ending `today`, oldest first; 0 for a day not recorded.
+pub fn last_days(days: Map<str, Day>, count: u64, today: std.time.Date, of: Day -> i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..count {
+        let key = day_key(std.time.add_days(today, i.to_i64() + 1 - count.to_i64()))
+        out.push(if days.get_view_str(key) is .Some(d) { of(d) } else { 0 })
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub struct Streaks {
+    pub current: i64 = 0,
+    pub longest: i64 = 0,
+    /// The longest run of days without a prompt between two that had some.
+    pub longest_gap: i64 = 0,
+}
+
+/// Runs of days in a row with a prompt. One that ends yesterday still counts as current: today is
+/// not over.
+pub fn streaks(days: Map<str, Day>, today: std.time.Date) -> Streaks {
+    let keys: Vec<str> = []
+    for i in 0..days.len() {
+        if days.values_view()[i].prompts > 0 { keys.push(days.keys_view()[i].clone()) }
+    }
+    if keys.len() == 0 { return Streaks {} }
+    keys.sort()
+    let out = Streaks { longest: 1 }
+    let run: i64 = 1
+    for i in 1..keys.len() {
+        let gap = days_between(key_day(keys[i - 1]), key_day(keys[i]))
+        if gap == 1 {
+            run += 1
+            out.longest = std.num.max(out.longest, run)
+        } else {
+            out.longest_gap = std.num.max(out.longest_gap, gap - 1)
+            run = 1
+        }
+    }
+    if days_between(key_day(keys[keys.len() - 1]), today) <= 1 { out.current = run }
+    out
+}
+
+/// Prompts by hour of the day, over every day.
+pub fn hour_totals(days: Map<str, Day>) -> Vec<i64> {
+    let out: Vec<i64> = std.Vec.filled(HOURS, 0)
+    for d in days.values_view() { for h in 0..HOURS { out[h] += d.hours.get_cloned(h) ?? 0 } }
+    out
+}
+
+/// Prompts by day of the week, Sunday first.
+pub fn weekday_totals(days: Map<str, Day>) -> Vec<i64> {
+    let out: Vec<i64> = std.Vec.filled(7, 0)
+    for i in 0..days.len() { out[weekday_index(key_day(days.keys_view()[i]))] += days.values_view()[i].prompts }
+    out
+}
+
+/// Minutes past midnight. `days` is how many days have a say: with none, there is nothing to show.
+@derive(Copy, Eq, Show)
+pub struct TypicalDay {
+    pub days: i64 = 0,
+    pub start: i64 = 0,
+    pub end: i64 = 0,
+}
+
+/// The average time of the first and of the last prompt of a day.
+pub fn typical_day(days: Map<str, Day>, zone: Zone) -> TypicalDay {
+    let start: i64 = 0
+    let end: i64 = 0
+    let counted: i64 = 0
+    for d in days.values_view() {
+        let .Some(edge) = edges(d) else { continue }
+        start += zone.minutes(edge.first)
+        end += zone.minutes(edge.last)
+        counted += 1
+    }
+    if counted == 0 { return TypicalDay {} }
+    TypicalDay { days: counted, start: rounded(start, counted) % 1440, end: rounded(end, counted) % 1440 }
+}
+
+/// The first and last prompt of a day, and the time spent inside sessions, as `prompts`.
+priv fn edges(d: Day) -> Option<Session> {
+    let out: Option<Session> = .None
+    for s in d.sessions.values_view() {
+        let so_far = out ?? Session { first: s.first, last: s.last, prompts: 0 }
+        out = .Some(Session {
+            first: std.num.min(so_far.first, s.first), last: std.num.max(so_far.last, s.last),
+            prompts: so_far.prompts + std.num.max(s.last - s.first, 0),
+        })
+    }
+    out
+}
+
+/// `a / b` to the nearest whole, halves up.
+priv fn rounded(a: i64, b: i64) -> i64 { round(a.to_f64() / b.to_f64()) }
+
+/// The nearest whole number, halves up.
+pub fn round(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
+
+pub struct Ranked {
+    /// The largest first.
+    pub entries: Vec<(str, i64)>,
+    /// Of every entry, those left out included.
+    pub total: i64,
+}
+
+/// The `limit` largest of `counts`; of two that are equal, the one recorded first.
+pub fn rank(counts: Map<str, i64>, limit: u64) -> Ranked {
+    let entries: Vec<(str, i64)> = []
+    let total: i64 = 0
+    for i in 0..counts.len() {
+        entries.push((counts.keys_view()[i].clone(), counts.values_view()[i]))
+        total += counts.values_view()[i]
+    }
+    entries.sort_by { (a: (str, i64), b: (str, i64)) -> std.Ordering => b.1.cmp(a.1) }
+    entries.truncate(std.num.min(limit, entries.len()))
+    Ranked { entries, total }
+}
+
+priv fn add_counts(mut into: Map<str, i64>, from: Map<str, i64>) {
+    for i in 0..from.len() { bump(mut into, from.keys_view()[i], from.values_view()[i]) }
+}
+
+/// Prompts by project directory.
+pub fn project_totals(days: Map<str, Day>, limit: u64) -> Ranked {
+    let totals: Map<str, i64> = Map.new()
+    for d in days.values_view() { add_counts(mut totals, d.projects) }
+    rank(totals, limit)
+}
+
+@derive(Eq, Show)
+pub struct SessionStats {
+    pub count: i64 = 0,
+    /// Days that had any.
+    pub days: i64 = 0,
+    pub longest_day: str = "",
+    pub longest_ms: i64 = 0,
+    pub median_ms: i64 = 0,
+    /// Those of a single prompt, which last no time at all.
+    pub single_prompt: i64 = 0,
+}
+
+pub fn session_stats(days: Map<str, Day>) -> SessionStats {
+    let out = SessionStats {}
+    let lengths: Vec<i64> = []
+    for i in 0..days.len() {
+        let d = days.values_view()[i]
+        if d.sessions.len() == 0 { continue }
+        out.days += 1
+        for s in d.sessions.values_view() {
+            out.count += 1
+            if s.prompts <= 1 { out.single_prompt += 1 }
+            let ms = std.num.max(s.last - s.first, 0)
+            lengths.push(ms)
+            if ms > out.longest_ms {
+                out.longest_ms = ms
+                out.longest_day = days.keys_view()[i].clone()
+            }
+        }
+    }
+    lengths.sort()
+    out.median_ms = lengths.get_cloned(lengths.len() / 2) ?? 0
+    out
+}
+
+pub const SESSION_BUCKETS: [str; 6] = [
+    "under 5 min", "5 to 15 min", "15 to 30 min", "30 to 60 min", "1 to 2 hours", "over 2 hours",
+]
+priv const SESSION_BOUNDS: [i64; 5] = [5, 15, 30, 60, 120]
+
+/// How many sessions fall in each of `SESSION_BUCKETS`.
+pub fn session_lengths(days: Map<str, Day>) -> Vec<i64> {
+    let out: Vec<i64> = std.Vec.filled(SESSION_BUCKETS.len(), 0)
+    for d in days.values_view() {
+        for s in d.sessions.values_view() {
+            let ms = std.num.max(s.last - s.first, 0)
+            let at: u64 = 0
+            for b in SESSION_BOUNDS { if ms >= b * MINUTE_MS { at += 1 } }
+            out[at] += 1
+        }
+    }
+    out
+}
+
+pub fn total_mean(days: Map<str, Day>, of: Day -> Mean) -> Mean {
+    let out = Mean {}
+    for d in days.values_view() {
+        let m = of(d)
+        out.count += m.count
+        out.sum += m.sum
+        out.max = std.num.max(out.max, m.max)
+    }
+    out
+}
+
+/// A record and the day it was set, empty when there is none.
+@derive(Eq, Show)
+pub struct Peak {
+    pub day: str = "",
+    pub value: f64 = 0.0,
+}
+
+pub fn peak_day(days: Map<str, Day>, of: Day -> f64) -> Peak {
+    let out = Peak {}
+    for i in 0..days.len() {
+        let value = of(days.values_view()[i])
+        if value > out.value { out = Peak { day: days.keys_view()[i].clone(), value } }
+    }
+    out
+}
+
+/// Prompts sent between two and five in the morning.
+pub fn late_night_prompts(days: Map<str, Day>) -> i64 {
+    let out: i64 = 0
+    for d in days.values_view() { for h in 2..5 { out += d.hours.get_cloned(h) ?? 0 } }
+    out
+}
+
+pub struct Summary {
+    pub branches: Ranked,
+    pub models: Ranked,
+    pub peak_prompts: i64,
+    /// Days with a prompt.
+    pub prompt_days: i64,
+    pub prompts: i64,
+    pub tokens: Tokens,
+}
+
+/// Everything summed, with the `limit` largest models and branches.
+pub fn summarize(days: Map<str, Day>, limit: u64) -> Summary {
+    let tokens = Tokens {}
+    let models: Map<str, i64> = Map.new()
+    let branches: Map<str, i64> = Map.new()
+    let peak_prompts: i64 = 0
+    let prompt_days: i64 = 0
+    let prompts: i64 = 0
+    for d in days.values_view() {
+        tokens.cache_read += d.tokens.cache_read
+        tokens.cache_write += d.tokens.cache_write
+        tokens.input += d.tokens.input
+        tokens.output += d.tokens.output
+        tokens.total += d.tokens.total
+        if d.prompts > 0 {
+            prompt_days += 1
+            prompts += d.prompts
+            peak_prompts = std.num.max(peak_prompts, d.prompts)
+        }
+        add_counts(mut models, d.models)
+        add_counts(mut branches, d.branches)
+    }
+    Summary { branches: rank(branches, limit), models: rank(models, limit), peak_prompts, prompt_days, prompts, tokens }
+}

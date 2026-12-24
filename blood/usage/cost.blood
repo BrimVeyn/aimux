@@ -1,0 +1,95 @@
+/// What the recorded tokens would have cost at API list price. Nothing here is a charge: the
+/// assistants run on subscriptions, so whatever shows these numbers calls them estimates.
+namespace aimux.usage
+
+/// Dollars per million tokens.
+@derive(Copy, Eq, Show)
+pub struct Rate {
+    pub input: f64,
+    pub output: f64,
+}
+
+/// By prefix, so that a dated snapshot has the price of its alias. A model without a published
+/// price is not here, and is left out of the total rather than guessed at.
+priv const RATES: [(str, f64, f64); 9] = [
+    ("claude-fable-5", 10.0, 50.0),
+    ("claude-mythos-5", 10.0, 50.0),
+    ("claude-opus-5", 5.0, 25.0),
+    ("claude-opus-4-8", 5.0, 25.0),
+    ("claude-opus-4-7", 5.0, 25.0),
+    ("claude-opus-4-6", 5.0, 25.0),
+    ("claude-sonnet-5", 3.0, 15.0),
+    ("claude-sonnet-4-6", 3.0, 15.0),
+    ("claude-haiku-4-5", 1.0, 5.0),
+]
+
+/// A cache read is billed a tenth of an input token, a write five quarters.
+priv const CACHE_READ: f64 = 0.1
+priv const CACHE_WRITE: f64 = 1.25
+priv const MILLION: f64 = 1000000.0
+
+pub fn rate_for(model: str) -> Option<Rate> {
+    let best: Option<Rate> = .None
+    let length: u64 = 0
+    for r in RATES {
+        if r.0.len() > length && model.starts_with(r.0) {
+            best = .Some(Rate { input: r.1, output: r.2 })
+            length = r.0.len()
+        }
+    }
+    best
+}
+
+@derive(Copy, Eq, Show)
+pub struct Cost {
+    /// What reading from the cache spared.
+    pub saved: f64 = 0.0,
+    pub total: f64 = 0.0,
+    /// Tokens `total` says nothing about: their model has no published price, or no model claims them.
+    pub unpriced: i64 = 0,
+}
+
+pub fn cost_of(t: Tokens, rate: Rate) -> f64 { share_cost(t, rate, 1.0) }
+
+pub fn saved_by_cache(t: Tokens, rate: Rate) -> f64 { share_saved(t, rate, 1.0) }
+
+priv fn share_cost(t: Tokens, rate: Rate, share: f64) -> f64 {
+    (t.input.to_f64() * share * rate.input + t.output.to_f64() * share * rate.output
+        + t.cache_read.to_f64() * share * rate.input * CACHE_READ
+        + t.cache_write.to_f64() * share * rate.input * CACHE_WRITE) / MILLION
+}
+
+priv fn share_saved(t: Tokens, rate: Rate, share: f64) -> f64 {
+    t.cache_read.to_f64() * share * rate.input * (1.0 - CACHE_READ) / MILLION
+}
+
+/// A day's cost, its tokens split over its models by their share. Exact for a day of one model.
+pub fn day_cost(d: Day) -> Cost {
+    let out = Cost {}
+    if d.tokens.total <= 0 { return out }
+    let claimed: i64 = 0
+    for i in 0..d.models.len() {
+        let tokens = d.models.values_view()[i]
+        claimed += tokens
+        if rate_for(d.models.keys_view()[i]) is .Some(rate) {
+            let share = tokens.to_f64() / d.tokens.total.to_f64()
+            out.total += share_cost(d.tokens, rate, share)
+            out.saved += share_saved(d.tokens, rate, share)
+        } else {
+            out.unpriced += tokens
+        }
+    }
+    out.unpriced += std.num.max(d.tokens.total - claimed, 0)
+    out
+}
+
+pub fn total_cost(days: Map<str, Day>) -> Cost {
+    let out = Cost {}
+    for d in days.values_view() {
+        let c = day_cost(d)
+        out.saved += c.saved
+        out.total += c.total
+        out.unpriced += c.unpriced
+    }
+    out
+}
