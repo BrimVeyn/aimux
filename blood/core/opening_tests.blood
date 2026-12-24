@@ -1,0 +1,35 @@
+namespace aimux.opening
+
+const TEXT: Facts = Facts { text: true }
+const BINARY: Facts = Facts {}
+
+test "documents open, texts are edited, folders are shown" {
+    for p in ["/a/r.pdf", "/a/R.PDF", "/a/x.y.docx", "/a/i.png", "/a/v.mp4", "/a/s.numbers"] { assert way(p, BINARY) is .Document }
+    assert way("/a/index.html", TEXT) is .Document && way("/a/t.csv", TEXT) is .Document
+    for p in ["/a/x.ts", "/a/x.py", "/a/Makefile", "/a/.gitignore", "/a/odd.name", "/a/server.key"] { assert way(p, TEXT) is .Text }
+    assert way("/a/src", Facts { kind: .Folder }) is .Folder && way("/a/deck.key", BINARY) is .Document
+}
+
+test "nothing that runs is opened" {
+    for ext in [
+        "app", "command", "sh", "SH", "zsh", "tool", "terminal", "pkg", "mpkg", "dmg", "workflow", "webloc", "inetloc", "fileloc", "url",
+        "scpt", "desktop", "shortcut", "mobileconfig", "jnlp", "bat", "ps1", "app ", "pdf.app", "pdf.command", "\u{202e}fdp.app",
+    ] {
+        assert way("/a/x.$ext", TEXT) is .Reveal | .Text
+        assert way("/a/x.$ext", BINARY) is .Reveal
+    }
+    for ext in ["app", "command", "sh", "SH", "terminal", "webloc", "inetloc", "workflow", "pdf.command", "\u{202e}fdp.command"] {
+        assert way("/a/x.$ext", TEXT) is .Reveal
+    }
+    // Whatever it is called.
+    assert way("/a/r.pdf", Facts { runs: true }) is .Reveal && way("/a/x.py", Facts { runs: true, text: true }) is .Reveal
+    assert way("/a/r.pdf", Facts { marked: true }) is .Reveal && way("/a/tool", BINARY) is .Reveal && way("/a/x.jar", BINARY) is .Reveal
+    assert way("/a/x.zip", BINARY) is .Reveal && way("/a/m.docm", BINARY) is .Reveal
+    assert way("/a/X.app", Facts { kind: .Folder }) is .Reveal && way("/a/r.pdf", Facts { kind: .Folder }) is .Reveal
+    assert way("/a/plain", Facts { kind: .Folder, package: true }) is .Reveal && way("/dev/disk0", Facts { kind: .Other }) is .Never
+}
+
+test "an alias is not a text" {
+    let alias: Vec<u8> = ['b', 'o', 'o', 'k', 0, 0, 0, 0, 'm']
+    assert !is_text(alias) && is_text(std.bytes.of_str("#!/bin/sh")) && is_text([])
+}
