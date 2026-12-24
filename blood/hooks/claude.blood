@@ -96,7 +96,8 @@ pub fn report_state() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         std.sys.Net.set_nonblocking(fd, true) ?? ()
         deliver(std.os.into_raw(move fd), move out)?
     } catch {
-        std.sys.IoError { .. } => {}
+        // Nobody listens.
+        std.sys.IoError { .. } => return 0,
     }
     0
 }
