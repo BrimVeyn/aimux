@@ -41,6 +41,7 @@ pub struct Manager {
     pub closed: Vec<i32>,
     /// How long output may accumulate before the screen is projected.
     priv data_delay: u64,
+    priv host: aimux.pictures.Host,
 }
 
 pub fn Manager.new(debounce_ms: u64) -> Manager {
@@ -51,6 +52,7 @@ pub fn Manager.new(debounce_ms: u64) -> Manager {
         events: [],
         closed: [],
         data_delay: debounce_ms * MS,
+        host: aimux.pictures.Host {},
     }
 }
 
@@ -123,12 +125,39 @@ priv fn Manager.render(mut m: Manager, pane: u64) {
 }
 
 /// Handles output, or the end of it, on a pane's descriptor.
-pub fn Manager.on_readable(mut m: Manager, pane: u64, now: u64) needs { pty.PtySys, std.os.Libc } {
-    match m.panes[pane].read() {
+pub fn Manager.on_readable(mut m: Manager, pane: u64, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Fs } {
+    let before = m.panes[pane].picture_bytes
+    let read = m.panes[pane].read()
+    if m.panes[pane].picture_bytes > before { m.trim_pictures() }
+    match read {
         .Nothing => {}
         .Some => m.schedule(pane, now + m.data_delay)
         .Ended => m.leave(pane, true, now + LINGER_NS)
     }
+}
+
+/// Keeps the pictures of all tabs together within bounds, at the cost of whichever tab has most.
+priv fn Manager.trim_pictures(mut m: Manager) {
+    loop {
+        let total: u64 = 0
+        let most: u64 = 0
+        for i in 0..m.panes.len_linear() {
+            total += m.panes[i].picture_bytes
+            if m.panes[i].picture_bytes > m.panes[most].picture_bytes { most = i }
+        }
+        if total <= aimux.pictures.OVERALL || !m.panes[most].drop_picture() { return }
+    }
+}
+
+pub fn Manager.set_pictures(mut m: Manager, host: aimux.pictures.Host) needs { pty.PtySys } {
+    if m.host == host { return }
+    m.host = host
+    for i in 0..m.panes.len_linear() { m.panes[i].set_host(host) }
+}
+
+pub fn Manager.picture(m: Manager, project: str, tab: str, name: u64, offset: u64) -> Option<str> {
+    let i = m.pane(project, tab)?
+    m.panes[i].picture(name, offset)
 }
 
 priv fn Manager.leave(mut m: Manager, pane: u64, announce: bool, deadline: u64) {
@@ -213,7 +242,7 @@ priv fn Manager.stop(mut m: Manager, project: str, tab: str, now: u64) needs { p
     }
 }
 
-pub fn Manager.create(mut m: Manager, project: str, tab: str, options: aimux.protocol.CreateTab, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs } {
+pub fn Manager.create(mut m: Manager, project: str, tab: str, options: aimux.protocol.CreateTab, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let p = m.project(project)
     let words = options.args.clone()
     words.insert(0, options.command.clone()) ?? ()
@@ -240,9 +269,9 @@ pub fn Manager.create(mut m: Manager, project: str, tab: str, options: aimux.pro
     m.projects[p].active = .Some(tab.clone())
     m.stop(project, tab, now)
 
-    let launch = aimux.launch.resolve(options)
+    let launch = aimux.launch.resolve(options, m.host)
     let failed: Option<str> = try {
-        let pane = aimux.pane.Pane.spawn(project, tab, launch)?
+        let pane = aimux.pane.Pane.spawn(project, tab, launch, m.host, aimux.pictures.temporary_dirs(), aimux.ids.now_ms().to_u64())?
         m.panes.push_linear(move pane)
         .None
     } catch {

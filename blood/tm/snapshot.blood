@@ -103,6 +103,12 @@ priv fn push_line(mut out: std.bytes.Bytes, t: vt.Terminal, row: u64, cursor: Op
     for col in 0..cols {
         let cell = t.cell(row, col)
         if cell.width() is .WideTail { continue }
+        // Where a picture goes there is nothing to read; the picture is listed apart.
+        if is_placeholder(t, cell, row, col) {
+            w.begin(Look { bg: t.style_at(row, col).bg(), ..Look.plain(cursor is .Some(c) && c == col) }, mut out)
+            w.text.push_byte(' ')
+            continue
+        }
         let style = vt.resolve_cell_style(cell, t.style_at(row, col))
         let fg = style.fg()
         let bg = style.bg()
@@ -139,6 +145,14 @@ priv fn push_line(mut out: std.bytes.Bytes, t: vt.Terminal, row: u64, cursor: Op
     out.push_byte('}')
 }
 
+priv fn is_placeholder(t: vt.Terminal, cell: vt.Cell, row: u64, col: u64) -> bool {
+    match cell.content() {
+        .Scalar(cp) => cp == vt.KITTY_PLACEHOLDER
+        .Grapheme(_) => t.grapheme_at(row, col).starts_with("\u{10eeee}")
+        _ => false
+    }
+}
+
 priv fn active_screen(t: vt.Terminal) -> view vt.Screen {
     match t.modes.screen {
         .Primary => t.primary,
@@ -165,8 +179,9 @@ priv fn push_rows(mut out: std.bytes.Bytes, t: vt.Terminal, from: u64, cursor_li
 }
 
 /// Appends the whole `TerminalSnapshot` object. `t` is `mut` only because the tail is read by
-/// scrolling to the live rows and back; its scroll position is unchanged on return.
-pub fn push_snapshot(mut out: std.bytes.Bytes, mut t: vt.Terminal, look: CursorLook) {
+/// scrolling to the live rows and back; its scroll position is unchanged on return. `pictures` is a
+/// JSON list, or nothing.
+pub fn push_snapshot(mut out: std.bytes.Bytes, mut t: vt.Terminal, look: CursorLook, pictures: [u8]) {
     let rows = t.rows()
     let base = t.scrollback_len()
     let offset = t.viewport_offset()
@@ -199,6 +214,10 @@ pub fn push_snapshot(mut out: std.bytes.Bytes, mut t: vt.Terminal, look: CursorL
     }
     t.scroll(.Bottom)
     t.scroll(.Delta(offset.to_i64()))
+    if pictures.len > 0 {
+        out.push_str(",\"pictures\":")
+        out.push_bytes(pictures)
+    }
     out.push_byte('}')
 }
 

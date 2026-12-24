@@ -14,8 +14,9 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { bars, catalog } from './ui-scenarios'
+import { bars } from './ui-scenarios'
 import { say, Side } from './ui-side'
+import { catalog } from './ui-steps'
 
 const binary = resolve(process.argv[2] ?? 'aimux')
 const base = mkdtempSync('/private/tmp/axl-')

@@ -21,6 +21,8 @@ struct Wire {
     attaching: Option<(str, str)> = .None,
     /// Tabs being created, by question.
     creating: Vec<(str, str)> = [],
+    /// The question for a part of a picture, if one is open.
+    fetching: str = "",
     /// The dialler is at it.
     dialling: bool = false,
     /// Said before there was anybody to say it to. Goes out behind the attach.
@@ -235,6 +237,8 @@ priv fn turn_until_done(
     let modes = terminal.Modes { kitty: 5, want: 1 }
     let _ = h.apply(mut modes)
     let ask = std.bytes.Bytes.new()
+    // First, as the colours tell when the terminal is done answering.
+    ask.push_str(picture_query())
     aimux.theme.push_query(mut ask)
     let _ = h.write(ask.view_of())
     u.fit(h.size())
@@ -293,6 +297,7 @@ priv fn turn_until_done(
                         shape = .Default
                         u.fit(h.size())
                         terminal.redraw(mut u.canvas.grid, mut encoder)
+                        u.pictures.lost()
                         if code != 0 { u.toast(.Error, "editor exited with code $code") }
                         dirty = true
                     }
@@ -305,11 +310,18 @@ priv fn turn_until_done(
                 dirty = false
                 hurry = false
                 drawn_at = u.now
+                u.pictures.begin()
                 u.draw()
+                let (before, after) = u.settle_pictures()
+                // The terminal would scroll the pictures placed on it along with the text.
+                encoder.hard_scroll = u.pictures.placed.len() == 0 && !u.media.pictures.any({ p => p.at is .Some(_) })
                 u.look_at_log()
                 u.report_sizes()
                 out.clear()
+                // Cells and pictures change together.
+                if before != "" || after != "" { out.push_str("\u{1b}[?2026h$before") }
                 let _ = terminal.diff(mut u.canvas.grid, mut encoder, mut out)
+                if before != "" || after != "" { out.push_str("$after\u{1b}[?2026l") }
                 if out.len() > 0 { let _ = h.write(out.view_of()) }
                 let pictures = u.media.changes(u.modal_focus() && !(u.app.modal.kind is .Captures | .Recording) || u.app.modal.kind is .Help)
                 if pictures != "" { let _ = h.write(std.bytes.of_str(pictures)) }
@@ -332,7 +344,7 @@ priv fn turn_until_done(
         if ready < 0 && ready != 0 - std.os.EINTR { ending = .Some(.Quit); break }
         if ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED) != 0 {
             u.fit(h.size())
-            if ready & terminal.WAIT_RESUMED != 0 { terminal.redraw(mut u.canvas.grid, mut encoder) }
+            if ready & terminal.WAIT_RESUMED != 0 { terminal.redraw(mut u.canvas.grid, mut encoder); u.pictures.lost() }
             dirty = true
             hurry = true
         }
@@ -366,6 +378,7 @@ priv fn turn_until_done(
     u.counters.flush(aimux.ids.now_ms())
     aimux.usage.Watch.stop(move watch)
     if wire.client.take() is .Some(c) { aimux.ipc.Client.close(move c) }
+    let _ = h.write(std.bytes.of_str(u.picture_leftovers()))
     let _ = terminal.Host.close(move h)
     ending ?? .Quit
 }
@@ -388,6 +401,7 @@ priv fn Ui.fit(mut u: Ui, s: terminal.Winsize) {
     if cols.to_i64() == u.canvas.cols() && rows.to_i64() == u.canvas.rows() { return }
     terminal.resize(mut u.canvas.grid, cols, rows)
     u.media.wiped()
+    u.pictures.moved = true
 }
 
 fn Ui.on_input(mut u: Ui, i: aimux.input.Input) needs { Local } {
@@ -401,6 +415,7 @@ fn Ui.on_input(mut u: Ui, i: aimux.input.Input) needs { Local } {
 
 /// Takes an answer about the terminal's colours. Whether it was the last one.
 priv fn Ui.hear_host(mut u: Ui, raw: str) -> bool {
+    u.pictures.hear(raw)
     if !raw.starts_with("\u{1b}]") { return false }
     let end = raw.len() - if raw.ends_with("\u{07}") { 1 } else { 2 }
     let text = raw[2..end].clone()
@@ -443,6 +458,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     if u.save_at is .Some(t) && now >= t { u.write_out(); changed = changed || u.toasts.len() > 0 }
     if now >= u.poll_at { u.poll_at = now + POLL_MS; if u.look_around() { changed = true }; u.counters.tick(now) }
     if now >= u.measure_at && !u.measuring { u.measure() }
+    u.tell_pictures()
     if u.attached && !u.app.focus.is_view() {
         if u.told_active != u.app.active {
             u.told_active = u.app.active.clone()
@@ -557,6 +573,12 @@ priv fn Ui.attach(mut u: Ui, mut wire: Wire) needs { Local, Wires } {
     let snapshot: Option<str> = if u.app.projects[p].snapshot is .Some(s) { .Some(std.json.encode(s)) } else { .None }
     let id = u.app.projects[p].id.clone()
     let .Some(c) = wire.client.take() else { return }
+    // Before the tabs, whose programs ask as they start.
+    u.pictures.served = c.has("pictures")
+    if u.pictures.served {
+        u.pictures.told = .Some(u.picture_host())
+        let _ = c.send(.SetPictures { host: u.picture_host() })
+    }
     let ask = c.send(.Attach {
         version: c.hello.selected.to_f64(), project: id.clone(), cols: size.0.to_u64(), rows: size.1.to_u64(), snapshot, thin: false,
     })
@@ -606,10 +628,12 @@ priv fn Ui.tell_daemon(mut u: Ui, mut wire: Wire, request: aimux.ipc.Request) ne
     if wire.client is .None {
         // An attach says all there is to say about sizes and the tab in front.
         if request is .CreateTab { .. } { wire.held.push(request.clone()) }
+        if request is .GetPicture { .. } { u.pictures.asking = .None }
         return
     }
     let .Some(c) = wire.client.take() else { return }
     let id = c.send(request)
+    if request is .GetPicture { .. } { wire.fetching = id.clone() }
     if request is .CreateTab { tab } { wire.creating.push((id, tab.tab.clone())) }
     wire.client = .Some(move c)
 }
@@ -639,6 +663,8 @@ priv fn Ui.hear_daemon(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires }
     aimux.ipc.Client.close(move c)
     wire.attaching = .None
     wire.creating = []
+    wire.fetching = ""
+    u.pictures.disconnected()
     u.attached = false
     u.told_active = .None
     u.sizes = []
@@ -657,6 +683,7 @@ priv fn Ui.hear_reply(mut u: Ui, mut wire: Wire, id: str, answer: aimux.ipc.Answ
         }
         return
     }
+    if wire.fetching == id { wire.fetching = ""; u.hear_part(answer); return }
     let at = wire.creating.find_index { x => x.0 == id }
     let .Some(i) = at else { return }
     let tab = wire.creating[i].1.clone()

@@ -572,9 +572,9 @@ async function scenario(command: string[]): Promise<Json> {
 const ids = new Map<string, string>()
 function normal(value: unknown, key = ''): unknown {
   // Meant to differ: the Blood daemon has no plugin channel and does not replace itself while running,
-  // and says what is left of that channel by name.
-  if ((key === 'capabilities' || key === 'events') && Array.isArray(value)) {
-    const own = ['hotReexec', 'pluginRpc', 'daemon:reexec', 'eventStream', 'uiControl']
+  // and says what is left of that channel by name. Pictures are new in it.
+  if (/^(capabilities|managerCapabilities|events)$/.test(key) && Array.isArray(value)) {
+    const own = ['hotReexec', 'pluginRpc', 'daemon:reexec', 'eventStream', 'uiControl', 'pictures']
     return value
       .filter((v) => !own.includes(v as string))
       .toSorted((a, b) => String(a).localeCompare(String(b)))

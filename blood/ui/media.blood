@@ -372,7 +372,7 @@ fn Media.changes(mut m: Media, hidden: bool) -> str {
         if m.pictures[i].id == 0 {
             m.pictures[i].id = next
             m.sent += 1
-            if m.pictures[i].drawing is .Some(d) && d is .Ready { data, .. } { upload(mut out, data, next, tmux) }
+            if m.pictures[i].drawing is .Some(d) && d is .Ready { data, .. } { upload(mut out, data, next, "f=100", tmux) }
         }
         out.push_str("\u{1b}7\u{1b}[${r.y + 1};${r.x + 1}H")
         out.push_str(wrapped(tmux, "\u{1b}_Ga=p,i=${m.pictures[i].id},p=1,c=${r.w},r=${r.h},C=1,q=2;\u{1b}\\"))
@@ -393,14 +393,14 @@ priv fn wrapped(tmux: bool, seq: str) -> str {
     "\u{1b}Ptmux;${seq.replace("\u{1b}", "\u{1b}\u{1b}")}\u{1b}\\"
 }
 
-/// Sends a PNG in pieces. The id is emptied first: pictures outlive the program that sent them.
-fn upload(mut out: std.text.Builder, data: str, id: u64, tmux: bool) {
+/// Sends a picture in pieces; `format` is `f=100` for a PNG. The id is emptied first: pictures outlive the program that sent them.
+fn upload(mut out: std.text.Builder, data: str, id: u64, format: str, tmux: bool) {
     out.push_str(wrapped(tmux, "\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\"))
     let at: u64 = 0
     while at < data.len() {
         let end = std.num.min(at + CHUNK, data.len())
         let more: u64 = if end < data.len() { 1 } else { 0 }
-        let head = if at == 0 { "q=2,a=t,t=d,f=100,i=$id,m=$more" } else { "m=$more,q=2" }
+        let head = if at == 0 { "q=2,a=t,t=d,$format,i=$id,m=$more" } else { "m=$more,q=2" }
         out.push_str(wrapped(tmux, "\u{1b}_G$head;${data[at..end]}\u{1b}\\"))
         at = end
     }

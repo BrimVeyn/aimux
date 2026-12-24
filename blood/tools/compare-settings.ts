@@ -228,6 +228,7 @@ for (let seed = 1; seed <= seeds; seed++) {
     'git.logCount',
     'git.logLines',
     'git.logMerges',
+    'panes.pictures',
     'statusBar.aiUsage.enabled',
   ])
   const extra: number[] = mine.found[0].flatMap((h: string, i: number) =>

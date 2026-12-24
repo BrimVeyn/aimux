@@ -111,6 +111,12 @@ Screenshots and recordings to show to an assistant; see [Sharing images](../guid
 | `captures.offer`  | boolean | `true`                      | Offer a screenshot or a recording when the system saves one.                          |
 | `captures.folder` | string  | where the system saves them | Where to look for them. All the pictures and recordings in a folder named here count. |
 
+## `panes`
+
+| Key              | Type    | Default |                                                                                                                                                                                |
+| ---------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `panes.pictures` | boolean | `true`  | Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, and not tmux. A Claude that is already running notices a change when it is restarted. |
+
 ## `status_bar`
 
 | Key                                      | Type                                                 | Default               |                                                                                           |
