@@ -1,0 +1,461 @@
+/// Tabs, panes and what is typed into them.
+namespace aimux.ui
+
+const MIN_COLS: i64 = 20
+const MIN_ROWS: i64 = 8
+
+/// The size a program gets in `r`, a pane with its padding.
+fn program_size(r: aimux.state.Rect) -> (i64, i64) {
+    let inner = r.inset(1, 1)
+    (std.num.max(MIN_COLS, inner.w), std.num.max(MIN_ROWS, inner.h))
+}
+
+/// The size of a pane that has the room to itself.
+pub fn Ui.pane_size(u: Ui) -> (i64, i64) { program_size(u.places().panes) }
+
+/// Tells the daemon every size that changed. Tabs behind the one shown are kept at the size they
+/// will have, so switching to them shows them whole at once.
+pub fn Ui.report_sizes(mut u: Ui) {
+    if !u.attached || u.app.focus.is_view() { return }
+    let room = u.places().panes
+    let one = program_size(room)
+    if u.client_size != one {
+        u.client_size = one
+        u.send(.ResizeClient { cols: one.0.to_u64(), rows: one.1.to_u64() })
+    }
+    let sizes: Vec<(str, (i64, i64))> = []
+    for t in u.app.tabs {
+        if t.hidden {
+            for d in u.panes {
+                if d.tab == t.id { sizes.push((t.id.clone(), (std.num.max(MIN_COLS, d.area.w), std.num.max(MIN_ROWS, d.area.h)))) }
+            }
+        } else if u.app.group_of(t.id) is .None {
+            sizes.push((t.id.clone(), one))
+        }
+    }
+    for g in u.app.groups { for (tab, r) in g.tree.rects(room) { sizes.push((tab.clone(), program_size(r))) } }
+    for i in 0..sizes.len() {
+        let (tab, size) = sizes[i].clone()
+        let known = false
+        for (id, was) in u.sizes { if id == tab { known = was == size } }
+        if known { continue }
+        aimux.state.put(mut u.sizes, tab, size)
+        u.send(.ResizeTab { tab, cols: size.0.to_u64(), rows: size.1.to_u64() })
+    }
+}
+
+// Starting and ending ---------------------------------------------------------------------------
+
+/// Whether `program` can be run.
+fn on_path(program: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if program.contains("/") { return aimux.files.exists(program) }
+    for dir in (aimux.env.get("PATH") ?? "").split(":") {
+        if dir != "" && aimux.files.exists("$dir/$program") { return true }
+    }
+    false
+}
+
+/// A tab for `assistant`, not started.
+fn Ui.new_tab(u: Ui, assistant: str, workspace: Option<str>) -> aimux.state.Tab needs { Local } {
+    let out = aimux.state.Tab {
+        id: aimux.ids.prefixed("tab"), assistant: assistant.clone(), title: assistant.clone(), command: assistant.clone(),
+        workspace: workspace.clone(),
+    }
+    for a in aimux.state.assistants(u.app.shell, u.app.custom_commands) {
+        if a.id != assistant { continue }
+        out.title = a.label.clone()
+        out.command = aimux.state.custom_command(u.app.custom_commands, a.id) ?? a.command
+    }
+    if aimux.state.has_sessions(assistant) { out.session = .Some(new_uuid()) }
+    out
+}
+
+fn new_uuid() -> str needs { std.sys.Random } {
+    let bytes: Vec<u8> = []
+    for _ in 0..16 { bytes.push(aimux.ids.random_below(256).to_u8()) }
+    bytes[6] = bytes[6] & 15 | 64
+    bytes[8] = bytes[8] & 63 | 128
+    let out = ""
+    let digits = "0123456789abcdef"
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        let hi = (bytes[i] >> 4).to_u64()
+        let lo = (bytes[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+
+struct Start {
+    pub size: (i64, i64),
+    pub cwd: str = "",
+    pub more: Vec<str> = [],
+    /// Its title may follow what it is asked to do.
+    pub rename: bool = true,
+}
+
+/// Starts the program of a tab already in the state.
+fn Ui.start_tab(mut u: Ui, id: str, s: Start) needs { Local } {
+    let .Some(i) = u.app.tab_index(id) else { return }
+    let words = aimux.assistants.shell_split(u.app.tabs[i].command)
+    let known = aimux.assistants.find(aimux.assistants.all(u.app.custom_commands), u.app.tabs[i].assistant)
+    if known is .Some(a) {
+        words = aimux.assistants.without_session(a, u.app.custom_commands, words)
+        for w in aimux.assistants.session_args(a, u.app.custom_commands, u.app.tabs[i].session ?? "") { words.push(w.clone()) }
+    }
+    for w in s.more { words.push(w.clone()) }
+    let program = words.get_cloned(0) ?? ""
+    if !on_path(program) {
+        u.app.fail_tab(id, "[command not found] $program is not available in PATH.")
+        return
+    }
+    let args: Vec<str> = []
+    for w in 1..words.len() { args.push(words[w].clone()) }
+    aimux.state.put(mut u.sizes, id, s.size)
+    u.send(.CreateTab { tab: aimux.ipc.NewTab {
+        tab: id.clone(), assistant: u.app.tabs[i].assistant.clone(), title: u.app.tabs[i].title.clone(), command: program, args,
+        cols: s.size.0.to_u64(), rows: s.size.1.to_u64(), cwd: if s.cwd == "" { .None } else { .Some(s.cwd.clone()) },
+        workspace_id: u.app.tabs[i].workspace.clone(), auto_rename: s.rename,
+        term_colors: .Some(u.host.for_panes(u.themes)),
+    } })
+}
+
+/// Where a tab's program runs: its workspace, or the open one.
+fn Ui.folder_of(u: Ui, tab: str) -> str {
+    let project = u.project()
+    if u.app.tab_index(tab) is .Some(i) && u.app.tabs[i].workspace is .Some(w) {
+        if u.app.find_workspace(w) is .Some((_, found)) { return found.path.clone() }
+    }
+    if project is .Some(p) { p.active_path() ?? "" } else { "" }
+}
+
+/// Opens a tab on `assistant` and starts it, on `prompt` when there is one.
+pub fn Ui.launch_tab(mut u: Ui, assistant: str, prompt: str, workspace: Option<str>) needs { Local } {
+    let place = if workspace is .Some(_) { workspace.clone() } else { (u.app.active_workspace().map { move it => it.id.clone() }) }
+    let tab = u.new_tab(assistant, place)
+    let id = tab.id.clone()
+    u.app.add_tab(move tab)
+    u.app.focus = .Insert
+    let args = aimux.state.prompt_args(assistant, u.app.custom_commands, prompt)
+    u.start_tab(id, Start { size: u.pane_size(), cwd: u.folder_of(id), more: if args is .Some(a) { a.clone() } else { [] } })
+    if prompt.trim() != "" && args is .None {
+        u.waits.push(Wait { tab: id, prompt: prompt.clone(), at: u.now + 100, until: u.now + 20000 })
+    }
+    u.save()
+}
+
+pub fn Ui.restart_tab(mut u: Ui, id: str) needs { Local } {
+    if u.app.tab_index(id) is .None { return }
+    let typing = u.app.focus is .Insert
+    let was_open = u.app.active == .Some(id.clone())
+    u.send(.CloseTab { tab: id.clone() })
+    u.app.forget_activity(id)
+    u.app.reset_tab(id)
+    // Waking the tab in front of the user must not take the keyboard from it.
+    if typing && was_open { u.app.focus = .Insert }
+    let size = u.pane_size()
+    if u.app.group_of(id) is .Some(g) {
+        for (tab, r) in u.app.groups[g].tree.rects(u.places().panes) { if tab == id { size = program_size(r) } }
+    }
+    u.start_tab(id, Start { size, cwd: u.folder_of(id), rename: false })
+    u.save()
+}
+
+pub fn Ui.close_tab(mut u: Ui, id: str) {
+    u.app.close_tab(id)
+    u.app.forget_activity(id)
+    u.forget_tab(id)
+    u.send(.CloseTab { tab: id.clone() })
+    u.save()
+}
+
+/// Closes a place in the tab bar: a tab, or all the panes of a split.
+pub fn Ui.close_entry(mut u: Ui, id: str) {
+    let gone: Vec<str> = []
+    for e in u.app.entries() {
+        if e.id == id || e.lead == id { for t in e.tabs { gone.push(u.app.tabs[t].id.clone()) } }
+    }
+    for tab in gone { u.close_tab(tab) }
+}
+
+/// Drops what the UI remembers about a tab that is gone.
+fn Ui.forget_tab(mut u: Ui, id: str) {
+    u.sizes.retain { s => s.0 != id }
+    u.waits.retain { w => w.tab != id }
+    if u.selection is .Some(s) && s.tab == id { u.selection = .None }
+}
+
+pub fn Ui.answer_restart(mut u: Ui, tab: str, choice: aimux.state.Restart) needs { Local } {
+    if choice is .Close { u.close_tab(tab) } else { u.restart_tab(tab) }
+}
+
+// The new-tab modal and splits ------------------------------------------------------------------
+
+pub fn Ui.open_new_tab(mut u: Ui) {
+    if u.app.project_at() is .None { u.toast(.Error, "Open a project first — <C-g>"); return }
+    u.app.open_modal(aimux.state.list_modal(.NewTab))
+}
+
+pub fn Ui.launch_selected(mut u: Ui) needs { Local } {
+    if u.app.modal.kind != .NewTab || u.app.modal.launching { return }
+    let options = u.app.new_tab_options()
+    let .Some(chosen) = options.get_cloned(u.app.modal.selected) else { return }
+    let .Some(pending) = u.app.modal.pending.clone() else {
+        let prompt = u.app.modal.prompt.clone()
+        u.app.close_modal()
+        u.launch_tab(chosen.id, prompt, .None)
+        return
+    }
+    u.app.modal.launching = true
+    u.launch = .Some(Launch { assistant: chosen.id.clone(), pending: move pending })
+    if u.creating is .None { u.finish_launch() }
+}
+
+pub fn Ui.edit_command(mut u: Ui, index: u64) {
+    let options = u.app.new_tab_options()
+    let .Some(chosen) = options.get_cloned(index) else { return }
+    u.app.modal.selected = index
+    u.app.modal.editing = .Some(chosen.id.clone())
+    u.app.modal.fields[0] = aimux.state.field(aimux.state.custom_command(u.app.custom_commands, chosen.id) ?? chosen.command)
+}
+
+/// Back to the list, with the assistant that was edited selected.
+pub fn Ui.leave_command(mut u: Ui) {
+    let edited = u.app.modal.editing.clone()
+    u.app.modal.editing = .None
+    u.app.modal.fields[0] = aimux.state.field("")
+    u.app.modal.selected = 0
+    let options = u.app.new_tab_options()
+    for i in 0..options.len() { if edited == .Some(options[i].id.clone()) { u.app.modal.selected = i } }
+}
+
+pub fn Ui.save_command(mut u: Ui) {
+    let .Some(id) = u.app.modal.editing.clone() else { return }
+    u.prefs.set_custom_command(id, u.app.modal.text().trim())
+    u.app.custom_commands = u.prefs.custom_commands()
+    u.leave_command()
+    u.save()
+}
+
+pub fn Ui.open_split_picker(mut u: Ui, axis: aimux.state.Axis) {
+    if u.app.active is .None { return }
+    let m = aimux.state.list_modal(.SplitPicker)
+    m.axis = axis
+    u.app.open_modal(move m)
+}
+
+pub fn Ui.confirm_split(mut u: Ui) needs { Local } {
+    let axis = u.app.modal.axis
+    let options = u.app.new_tab_options()
+    let .Some(chosen) = options.get_cloned(u.app.modal.selected) else { return }
+    u.app.close_modal()
+    u.split_with(chosen.id, axis, (u.app.active_workspace().map { move it => it.id.clone() }))
+}
+
+/// Splits a pane with a second one like it.
+pub fn Ui.split_as(mut u: Ui, tab: str, axis: aimux.state.Axis) needs { Local } {
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    let assistant = u.app.tabs[i].assistant.clone()
+    let workspace = u.app.tabs[i].workspace.clone()
+    u.app.open_tab(tab)
+    u.split_with(assistant, axis, workspace)
+}
+
+priv fn Ui.split_with(mut u: Ui, assistant: str, axis: aimux.state.Axis, workspace: Option<str>) needs { Local } {
+    if u.app.active is .None { return }
+    let tab = u.new_tab(assistant, workspace)
+    let id = tab.id.clone()
+    u.app.split_pane(axis, move tab, aimux.ids.prefixed("group"))
+    let size = u.pane_size()
+    if u.app.group_of(id) is .Some(g) {
+        for (t, r) in u.app.groups[g].tree.rects(u.places().panes) { if t == id { size = program_size(r) } }
+    }
+    u.start_tab(id, Start { size, cwd: u.folder_of(id) })
+    u.app.focus = .Insert
+    u.save()
+}
+
+pub fn Ui.confirm_tab_name(mut u: Ui) {
+    let name = u.app.modal.text().trim().clone()
+    let about = u.app.modal.about.clone() ?? ""
+    u.app.close_modal()
+    if name == "" { return }
+    let .Some(i) = u.app.tab_index(about) else { return }
+    u.app.tabs[i].title = name.clone()
+    u.app.tabs[i].auto_rename = .Some("attempted")
+    u.send(.RenameTab { tab: about, title: name })
+    u.save()
+}
+
+// Typing ----------------------------------------------------------------------------------------
+
+/// Sends keys to a program, bringing its view back to the bottom first.
+pub fn Ui.type_into(mut u: Ui, tab: str, data: str) {
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    if u.app.tabs[i].screen is .Some(s) && s.viewport_y < s.base_y { u.send(.ScrollToBottom { tab: tab.clone() }) }
+    u.send(.Write { tab: tab.clone(), data: data.clone() })
+}
+
+pub fn Ui.paste_into(mut u: Ui, tab: str, text: str) {
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    u.type_into(tab, aimux.input.paste_for_program(text, u.app.tabs[i].modes.bracketed_paste))
+}
+
+/// Looks at a key on its way to a program: a snippet's trigger, or the backspace that takes one back.
+/// Answers whether it was used up here.
+fn Ui.typed_snippet(mut u: Ui, k: aimux.input.Key) -> bool needs { Local } {
+    let .Some(i) = u.app.active_at() else { return false }
+    let tab = u.app.tabs[i].id.clone()
+    let last = u.undo.take()
+    if last is .Some(done) && done.tab == tab && k.chord == "backspace" {
+        u.type_into(tab, "${repeat("\x1b[C", done.after)}${repeat("\x7f", done.size)}")
+        return true
+    }
+    if u.app.tabs[i].modes.alternate_buffer { u.trigger.reset(); return false }
+    let ch = if k.text.len() > 0 { k.text.clone() } else { k.raw.clone() }
+    let hit = u.trigger.press(ch, u.config.trigger_char(), u.app.snippets, u.now)
+    let .Some((at, typed)) = hit else { return false }
+    let s = u.app.snippets[at].clone()
+    let values: Vec<(str, str)> = [("branch", (u.app.active_workspace().and_then { move it => it.branch.clone() }) ?? ""), ("cwd", aimux.env.get("PWD") ?? "")]
+    if s.vars.len() == 0 && !aimux.input.asks_for(s.content, "clipboard") && !aimux.input.asks_for(s.content, "date") {
+        let (text, caret) = aimux.input.expand(s.content, values, [])
+        u.put_snippet(tab, typed, text, caret)
+        return true
+    }
+    u.type_into(tab, repeat("\x7f", typed))
+    u.start(.Expand { tab, content: s.content.clone(), vars: s.vars.clone(), values, clipboard: aimux.input.asks_for(s.content, "clipboard") })
+    true
+}
+
+fn repeat(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+/// Puts an expanded snippet in a pane in place of the last `erase` characters, and leaves the cursor
+/// at the byte `caret` of it.
+fn Ui.put_snippet(mut u: Ui, tab: str, erase: u64, text: str, caret: u64) {
+    let after = std.text.char_count(text[caret..text.len()])
+    let size = std.text.char_count(text)
+    let one_line = !text.contains("\n")
+    if size <= 200 && one_line {
+        u.type_into(tab, "${repeat("\x7f", erase)}$text${repeat("\x1b[D", after)}")
+    } else {
+        if erase > 0 { u.type_into(tab, repeat("\x7f", erase)) }
+        u.paste_into(tab, text)
+        if after > 0 { u.type_into(tab, repeat("\x1b[D", after)) }
+    }
+    if one_line { u.undo = .Some(Undo { tab: tab.clone(), size, after }) }
+}
+
+// Prompts typed for the user --------------------------------------------------------------------
+
+priv const TRIES: u64 = 12
+
+/// Types a waiting prompt once its program is ready to take a paste, then again until it shows up on
+/// screen: programs drop what arrives while they are still starting.
+pub fn Ui.look_at_waits(mut u: Ui) {
+    let i: u64 = 0
+    while i < u.waits.len() {
+        if u.now < u.waits[i].at { i += 1; continue }
+        let tab = u.waits[i].tab.clone()
+        let prompt = u.waits[i].prompt.clone()
+        let tries = u.waits[i].tries
+        let .Some(t) = u.app.tab_index(tab) else { u.waits.try_remove(i); continue }
+        if u.app.tabs[t].status is .Error | .Disconnected { u.waits.try_remove(i); continue }
+        if tries == 0 && !u.app.tabs[t].modes.bracketed_paste && u.now < u.waits[i].until {
+            u.waits[i].at = u.now + 100
+            i += 1
+            continue
+        }
+        let probe = prompt_probe(prompt)
+        let landed = tries > 0 && (probe == "" || u.shows(t, probe))
+        if landed || tries >= TRIES {
+            u.type_into(tab, "\r")
+            u.waits.try_remove(i)
+            continue
+        }
+        if tries > 0 { u.type_into(tab, "\x15") }
+        u.paste_into(tab, prompt)
+        u.waits[i].tries = tries + 1
+        u.waits[i].at = u.now + 500
+        i += 1
+    }
+}
+
+/// The start of a prompt to look for on screen; empty when it would not be found as typed.
+priv fn prompt_probe(prompt: str) -> str {
+    if prompt.contains("\n") { return "" }
+    let text = prompt.trim()
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < text.len() && n < 16 { at = grapheme_end(text, at); n += 1 }
+    if n < 4 { "" } else { text[0..at].clone() }
+}
+
+priv fn Ui.shows(u: Ui, tab: u64, probe: str) -> bool {
+    let .Some(s) = u.app.tabs[tab].screen else { return false }
+    for l in s.lines {
+        let text = ""
+        for x in l.spans { text.push(x.text) }
+        if text.contains(probe) { return true }
+    }
+    false
+}
+
+// Snippets --------------------------------------------------------------------------------------
+
+pub fn Ui.selected_snippet(u: Ui) -> Option<u64> { u.app.matching_snippets(u.app.modal.text()).get_cloned(u.app.modal.selected) }
+
+/// Pastes the selected snippet into the open tab, or into every pane beside it.
+pub fn Ui.paste_snippet(mut u: Ui, everywhere: bool) {
+    let at = u.selected_snippet()
+    u.app.close_modal()
+    let .Some(i) = at else { return }
+    let .Some(open) = u.app.active.clone() else { return }
+    let text = u.app.snippets[i].content.clone()
+    let tabs: Vec<str> = [open.clone()]
+    if everywhere && u.app.group_of(open) is .Some(g) { tabs = u.app.groups[g].tree.tabs() }
+    for t in tabs { u.paste_into(t, text) }
+}
+
+priv fn Ui.keep_snippets(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
+    let own: Vec<aimux.catalog.SnippetRecord> = []
+    for s in u.app.snippets { if !s.is_pinned() { own.push(s.clone()) } }
+    try { aimux.catalog.save_snippets(own)? } catch {
+        std.sys.IoError { kind, .. } => u.toast(.Error, "Could not save the snippets: ${aimux.files.why(kind)}")
+    }
+}
+
+pub fn Ui.delete_snippet(mut u: Ui, at: u64) needs { std.sys.Env, std.sys.Fs } {
+    if at >= u.app.snippets.len() || u.app.snippets[at].is_pinned() { return }
+    u.app.snippets.try_remove(at)
+    let n = u.app.option_count()
+    if n > 0 && u.app.modal.selected >= n { u.app.modal.selected = n - 1 }
+    u.keep_snippets()
+}
+
+pub fn Ui.save_snippet(mut u: Ui) needs { Local } {
+    let m = u.app.modal
+    if m.kind != .SnippetEditor { return }
+    let name = m.fields[0].text.trim().clone()
+    let trigger = m.fields[1].text.trim().clone()
+    let content = m.fields[2].text.trim().clone()
+    let about = m.about.clone()
+    u.app.close_modal()
+    if name == "" || content == "" { return }
+    let named: Option<str> = if trigger == "" { .None } else { .Some(trigger) }
+    if about is .Some(id) {
+        for s in mut u.app.snippets {
+            if s.id != id || s.is_pinned() { continue }
+            s.name = name.clone()
+            s.content = content.clone()
+            s.trigger = named.clone()
+        }
+    } else {
+        u.app.snippets.push(aimux.catalog.SnippetRecord { id: aimux.ids.prefixed("snip"), name, content, trigger: named })
+    }
+    u.keep_snippets()
+}

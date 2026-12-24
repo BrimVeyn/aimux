@@ -1,0 +1,129 @@
+/// The tab bar: one entry per tab or per split group.
+namespace aimux.ui
+
+/// The entries in the order shown, which a drag changes before it is dropped.
+pub fn Ui.shown_entries(u: Ui) -> Vec<aimux.state.Entry> {
+    let all = u.app.entries()
+    let order: Vec<str> = if u.drag is .Entry { order, .. } { order.clone() } else { [] }
+    if order.len() == 0 { return all }
+    let out: Vec<aimux.state.Entry> = []
+    for id in order {
+        for e in all { if e.id == id { out.push(e.clone()) } }
+    }
+    out
+}
+
+pub fn Ui.draw_tabs(mut u: Ui, r: aimux.state.Rect) {
+    if r.h <= 0 || r.w <= 0 { return }
+    let p = u.palette()
+    let clear = u.themes.transparent
+    if !clear { u.canvas.fill(r, p.panel) }
+    let full = u.app.focus.is_view()
+    let entries = u.shown_entries()
+    let lines: Vec<Line> = []
+    let widths: Vec<i64> = []
+    let total: i64 = 0
+    let active_at: i64 = 0
+    let active_width: i64 = 0
+    let active = ""
+    for i in 0..entries.len() {
+        let here = (entries[i].tabs.any { t => u.app.active == .Some(u.app.tabs[t].id.clone()) })
+        let l = u.entry_line(entries[i], i, here)
+        let w = width_of(l.bits)
+        if here {
+            active = entries[i].id.clone()
+            active_at = total
+            active_width = w
+        }
+        let held = if u.drag is .Entry { id, .. } { id == entries[i].id } else { false }
+        if here || held { l.fill = .Some(p.element) } else if clear { l.fill = .Some(p.panel) }
+        total += w
+        widths.push(w)
+        lines.push(move l)
+    }
+    let plus: i64 = if full { 0 } else { 3 }
+    u.entry_scroll.follow(active, active_at, active_width, r.w, total + plus)
+    terminal.push_clip(mut u.canvas.grid, u.canvas.within(r))
+    let x = r.x - u.entry_scroll.top
+    for i in 0..lines.len() {
+        u.draw_entry(x, r, widths[i], lines[i])
+        x += widths[i]
+    }
+    if !full && x < r.x + r.w {
+        if clear { u.canvas.fill(area(x, r.y, 3, 1), p.panel) }
+        let _ = u.canvas.text(x + 1, r.y, 1, "+", p.muted, PLAIN)
+        u.canvas.spot(area(x, r.y, 3, 1), .NewTab)
+    }
+    terminal.pop_clip(mut u.canvas.grid)
+}
+
+/// An entry can start left of the bar when it is scrolled; the cells before it are dropped.
+priv fn Ui.draw_entry(mut u: Ui, x: i64, r: aimux.state.Rect, w: i64, l: Line) {
+    if x + w <= r.x || x >= r.x + r.w { return }
+    if l.fill is .Some(ink) { u.canvas.fill(area(std.num.max(x, r.x), r.y, std.num.min(x + w, r.x + r.w) - std.num.max(x, r.x), 1), ink) }
+    let at = x
+    for b in l.bits {
+        let wide = std.text.str_width(b.text).to_i64()
+        let from: u64 = 0
+        let cell = at
+        while cell < r.x && from < b.text.len() {
+            let next = grapheme_end(b.text, from)
+            cell += std.text.grapheme_width(b.text[from..next]).to_i64()
+            from = next
+        }
+        if cell >= r.x && from < b.text.len() { let _ = u.canvas.text(cell, r.y, r.x + r.w - cell, b.text[from..b.text.len()], b.ink, b.attr) }
+        at += wide
+    }
+    if l.spot is .Some(s) { u.canvas.spot(area(x, r.y, w, 1), s.clone()) }
+    for (from, width, s) in l.parts { u.canvas.spot(area(x + from, r.y, width, 1), s.clone()) }
+}
+
+priv fn Ui.entry_line(mut u: Ui, e: aimux.state.Entry, index: u64, here: bool) -> Line {
+    let p = u.palette()
+    let focused = u.app.focus is .Insert | .Navigation && (!u.app.modal.is_open() || u.app.modal.kind is .FlashJump)
+    let mark = if here { if focused { "›" } else { "•" } } else if e.split { "·" } else { " " }
+    let out = Line { spot: .Some(.Entry { id: e.id.clone() }) }
+    out.bits.push(bit(" $mark ", if !here { p.muted } else if focused { p.primary } else { p.text }))
+    if index < 9 { out.bits.push(bit("[${index + 1}] ", p.muted)) }
+    for i in 0..e.tabs.len() {
+        let id = u.app.tabs[e.tabs[i]].id.clone()
+        let title = u.app.tabs[e.tabs[i]].title.clone()
+        if i > 0 { out.bits.push(bit(" | ", p.muted)) }
+        for b in u.label_bits(.Tab { tab: id.clone() }) { out.bits.push(b.clone()) }
+        let lit = if e.split { id == e.lead } else { here }
+        out.bits.push(bit(title, if lit { p.text } else { p.muted }))
+        if !e.split { out.bits.push(u.activity(e.tabs[i])) }
+    }
+    let w = width_of(out.bits)
+    out.bits.push(bit(" × ", p.muted))
+    out.parts.push((w, 2, .CloseEntry { id: e.id.clone() }))
+    out
+}
+
+/// What a tab is doing, in two cells.
+priv fn Ui.activity(mut u: Ui, at: u64) -> Bit {
+    let p = u.palette()
+    if u.app.tabs[at].status is .Error { return bit(" ✗", p.error) }
+    if u.app.tabs[at].status is .Disconnected { return bit(" ⏸", p.warning) }
+    match u.app.tabs[at].activity {
+        .Some(.Working) => return bit(" ${u.spinner()}", p.primary)
+        .Some(.WaitingInput) => return bit(" ?", p.warning)
+        _ => {}
+    }
+    if u.app.tabs[at].unseen { return bit(" ●", p.success) }
+    if u.app.tabs[at].activity is .Some(_) { return bit("  ", p.muted) }
+    bit(" ·", if u.app.tabs[at].status is .Running { p.success } else { p.muted })
+}
+
+/// The jump label of a tab, as pieces.
+priv fn Ui.label_bits(u: Ui, target: aimux.state.Target) -> Vec<Bit> {
+    let p = u.palette()
+    if !(u.app.modal.kind is .FlashJump) { return [] }
+    let typed = u.app.modal.prompt.clone()
+    for l in u.app.modal.labels {
+        if l.target != target { continue }
+        if !l.text.starts_with(typed) { return [bit("${l.text} ", p.muted)] }
+        return [bit(typed, p.muted), bit("${l.text[typed.len()..l.text.len()]} ", p.accent)]
+    }
+    []
+}

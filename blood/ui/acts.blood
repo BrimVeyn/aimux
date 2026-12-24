@@ -1,0 +1,117 @@
+/// Context menus: what they offer, and what picking a line does.
+namespace aimux.ui
+
+@derive(Eq, Show)
+pub enum Act {
+    RenameTab { tab: str },
+    CloseTab { tab: str },
+    MoveTab { tab: str, by: i64 },
+    CloseGroup { tab: str },
+    Split { tab: str, axis: aimux.state.Axis },
+    RenameProject { project: str },
+    DeleteProject { project: str },
+    RenameWorkspace { project: str, workspace: str },
+    DeleteWorkspace { project: str, workspace: str },
+    MoveWidget { id: str, side: aimux.state.Side, index: u64 },
+    ToggleWidget { id: str },
+    AddWidget { side: aimux.state.Side, id: str },
+    HideBar { side: aimux.state.Side },
+}
+
+pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
+    match a {
+        .RenameTab { tab } => { u.app.open_tab(tab); u.app.open_rename_tab() }
+        .CloseTab { tab } => u.close_tab(tab),
+        .MoveTab { tab, by } => { u.app.open_tab(tab); u.app.reorder_tab(by); u.save() }
+        .CloseGroup { tab } => u.close_entry(tab),
+        .Split { tab, axis } => u.split_as(tab, axis),
+        .RenameProject { project } => u.app.open_project_name(project, false),
+        .DeleteProject { project } => u.delete_project(project, false),
+        .RenameWorkspace { project, workspace } => u.app.open_rename_workspace(project, workspace),
+        .DeleteWorkspace { project, workspace } => u.ask_delete(project, workspace, "", true, true),
+        .MoveWidget { id, side, index } => { u.app.bars.move_widget(id, side, index); u.keep_bars() }
+        .ToggleWidget { id } => { u.app.bars.toggle_widget(id); u.keep_bars() }
+        .AddWidget { side, id } => {
+            u.app.bars.with_side(side) { (mut b) -> () => {
+                b.widgets.push(aimux.state.Widget { id: id.clone() })
+                b.visible = true
+            } }
+            u.keep_bars()
+        }
+        .HideBar { side } => u.toggle_bar(side),
+    }
+}
+
+pub fn Ui.open_menu(mut u: Ui, x: i64, y: i64, move items: Vec<(str, Act)>) {
+    if items.len() > 0 { u.menu = .Some(Menu { x, y, items: move items }) }
+}
+
+pub fn Ui.entry_menu(u: Ui, id: str) -> Vec<(str, Act)> {
+    for e in u.app.entries() {
+        if e.id != id { continue }
+        if e.split { return [("Close group", .CloseGroup { tab: e.id.clone() })] }
+        let tab = e.lead.clone()
+        return [
+            ("Rename", .RenameTab { tab: tab.clone() }), ("Close", .CloseTab { tab: tab.clone() }),
+            ("Move left", .MoveTab { tab: tab.clone(), by: -1 }), ("Move right", .MoveTab { tab, by: 1 }),
+        ]
+    }
+    []
+}
+
+pub fn pane_menu(tab: str) -> Vec<(str, Act)> {
+    [
+        ("Split vertically", .Split { tab: tab.clone(), axis: .Vertical }),
+        ("Split horizontally", .Split { tab: tab.clone(), axis: .Horizontal }),
+        ("Close pane", .CloseTab { tab: tab.clone() }),
+    ]
+}
+
+pub fn project_menu(id: str) -> Vec<(str, Act)> {
+    [("Rename project", .RenameProject { project: id.clone() }), ("Delete project", .DeleteProject { project: id.clone() })]
+}
+
+pub fn Ui.workspace_menu(u: Ui, project: str, id: str) -> Vec<(str, Act)> {
+    let out: Vec<(str, Act)> = [("Rename", .RenameWorkspace { project: project.clone(), workspace: id.clone() })]
+    if u.app.find_workspace(id) is .Some((_, w)) && !(w.source is .Primary) {
+        out.push(("Remove workspace", .DeleteWorkspace { project: project.clone(), workspace: id.clone() }))
+    }
+    out
+}
+
+priv fn Ui.bar(u: Ui, side: aimux.state.Side) -> aimux.state.Bar { if side is .Left { u.app.bars.left.clone() } else { u.app.bars.right.clone() } }
+
+priv fn place_of(widgets: Vec<aimux.state.Widget>, id: str) -> u64 { widgets.find_index { w => w.id == id } ?? 0 }
+
+pub fn Ui.widget_menu(u: Ui, side: aimux.state.Side, id: str) -> Vec<(str, Act)> {
+    let other: aimux.state.Side = if side is .Left { .Right } else { .Left }
+    let widgets = u.bar(side).widgets
+    let shown = u.bar(side).shown()
+    let out: Vec<(str, Act)> = [("Move to ${other.name()} bar", .MoveWidget { id: id.clone(), side: other, index: u.bar(other).widgets.len() })]
+    let at: u64 = 0
+    for i in 0..shown.len() { if shown[i].id == id { at = i } }
+    // Hidden widgets are stepped over, so the move is one the user can see.
+    if at > 0 { out.push(("Move up", .MoveWidget { id: id.clone(), side, index: place_of(widgets, shown[at - 1].id) })) }
+    if at + 1 < shown.len() { out.push(("Move down", .MoveWidget { id: id.clone(), side, index: place_of(widgets, shown[at + 1].id) })) }
+    if shown.len() > 1 { out.push(("Hide", .ToggleWidget { id: id.clone() })) }
+    for x in u.missing(side) { out.push(x.clone()) }
+    out
+}
+
+pub fn Ui.bar_menu(u: Ui, side: aimux.state.Side) -> Vec<(str, Act)> {
+    let out: Vec<(str, Act)> = [("Hide ${side.name()} bar", .HideBar { side })]
+    for x in u.missing(side) { out.push(x.clone()) }
+    out
+}
+
+/// The widgets this bar could show and does not.
+priv fn Ui.missing(u: Ui, side: aimux.state.Side) -> Vec<(str, Act)> {
+    let out: Vec<(str, Act)> = []
+    for w in u.bar(side).widgets {
+        if !w.visible && aimux.state.is_drawable(w.id) { out.push(("Show ${widget_label(w.id)}", .ToggleWidget { id: w.id.clone() })) }
+    }
+    for id in WIDGETS {
+        if u.app.bars.side_of(id) is .None { out.push(("Add ${widget_label(id)}", .AddWidget { side, id: id.clone() })) }
+    }
+    out
+}

@@ -1,0 +1,307 @@
+/// Splits what the terminal sends into key presses, mouse events, pastes and reports. A key keeps its
+/// own bytes, because in a pane they go on to the program.
+namespace aimux.input
+
+@derive(Eq, Show)
+pub struct Key {
+    /// Canonical, as `aimux.chords` writes it: `C-n`, `J`, `S-tab`, `escape`. Empty for a sequence that
+    /// is no key anybody can bind.
+    pub chord: str = "",
+    /// What it types into a text field.
+    pub text: str = "",
+    pub raw: str = "",
+}
+
+@derive(Copy, Eq, Show)
+pub enum MouseKind { Down, Up, Drag, Move, WheelUp, WheelDown, WheelLeft, WheelRight }
+
+@derive(Copy, Eq, Show)
+pub struct Mouse {
+    pub kind: MouseKind,
+    /// 0 left, 1 middle, 2 right.
+    pub button: u64 = 0,
+    pub x: i64 = 0,
+    pub y: i64 = 0,
+    pub shift: bool = false,
+    pub alt: bool = false,
+    pub ctrl: bool = false,
+}
+
+@derive(Eq, Show)
+pub enum Input {
+    Key { key: Key },
+    Mouse { mouse: Mouse },
+    Paste { text: str },
+    Focus { on: bool },
+    Resize { cols: u64, rows: u64 },
+    /// An answer to a question the UI asked the terminal; whole, with its introducer.
+    Report { raw: str },
+}
+
+const PASTE_START: str = "\x1b[200~"
+const PASTE_END: str = "\x1b[201~"
+
+pub struct Reader {
+    priv held: std.bytes.Bytes,
+}
+
+pub fn Reader.new() -> Reader { Reader { held: std.bytes.Bytes.new() } }
+
+/// Something is held back that may be the start of more, such as a lone Esc.
+pub fn Reader.is_waiting(r: Reader) -> bool { r.held.len() > 0 }
+
+pub fn Reader.feed(mut r: Reader, bytes: [u8]) -> Vec<Input> {
+    r.held.push_bytes(bytes)
+    r.take(false)
+}
+
+/// Nothing more came: what is held is all there is.
+pub fn Reader.settle(mut r: Reader) -> Vec<Input> { r.take(true) }
+
+priv fn Reader.take(mut r: Reader, last: bool) -> Vec<Input> {
+    let out: Vec<Input> = []
+    let whole = if last { r.held.len() } else { whole_chars(r.held.view_of()) }
+    let text = std.text.from_utf8_lossy(r.held.view_range(0, whole))
+    let at: u64 = 0
+    while at < text.len() {
+        if text[at..text.len()].starts_with(PASTE_START) {
+            let from = at + PASTE_START.len()
+            let .Some(end) = (try std.text.find_from(text, PASTE_END, from)).ok() else { break }
+            out.push(.Paste { text: text[from..end].clone() })
+            at = end + PASTE_END.len()
+            continue
+        }
+        let n = token_len(text, at)
+        if n == 0 {
+            if !last { break }
+            n = if text.len() - at > 1 && text.byte(at) == 0x1b { text.len() - at } else { 1 }
+        }
+        push_token(mut out, text[at..at + n].clone())
+        at += n
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_str(text[at..text.len()])
+    rest.push_bytes(r.held.view_range(whole, r.held.len()))
+    r.held = move rest
+    out
+}
+
+/// How many bytes there are before a character that has not fully arrived.
+priv fn whole_chars(b: [u8]) -> u64 {
+    let i = b.len()
+    while i > 0 && b.len() - i < 4 {
+        i -= 1
+        if b[i] < 0x80 { return b.len() }
+        if b[i] >= 0xc0 { return if i + std.text.scalar_len(b[i]) > b.len() { i } else { b.len() } }
+    }
+    b.len()
+}
+
+/// How long the token at `at` is, or 0 when its end has not come yet.
+priv fn token_len(s: str, at: u64) -> u64 {
+    let left = s.len() - at
+    if s.byte(at) != 0x1b { return std.num.min(left, std.text.scalar_len(s.byte(at))) }
+    if left == 1 { return 0 }
+    let b = s.byte(at + 1)
+    if b == '[' {
+        // The old mouse encoding and a stray `ESC [ M` do not occur: SGR is asked for.
+        for i in at + 2..s.len() { if s.byte(i) >= 0x40 && s.byte(i) <= 0x7e { return i + 1 - at } }
+        return 0
+    }
+    if b == 'O' { return if left < 3 { 0 } else { 3 } }
+    if b == ']' || b == 'P' || b == '_' || b == '^' {
+        for i in at + 2..s.len() {
+            if s.byte(i) == 7 { return i + 1 - at }
+            if s.byte(i) == 0x1b && i + 1 < s.len() && s.byte(i + 1) == '\\' { return i + 2 - at }
+        }
+        return 0
+    }
+    if b == 0x1b { return 1 }
+    1 + std.num.min(left - 1, std.text.scalar_len(b))
+}
+
+priv fn push_token(mut out: Vec<Input>, move raw: str) {
+    if raw.starts_with("\x1b[") {
+        let body = raw[2..raw.len() - 1].clone()
+        let end = raw.byte(raw.len() - 1)
+        if body.starts_with("<") && (end == 'M' || end == 'm') {
+            if read_mouse(body[1..body.len()], end == 'm') is .Some(mouse) { out.push(.Mouse { mouse }) }
+            return
+        }
+        if body.starts_with("=") && end == 't' {
+            let n = numbers(body[1..body.len()].clone())
+            if n.len() >= 3 && n[0] == 48 { out.push(.Resize { cols: n[2], rows: n[1] }) }
+            return
+        }
+        if body.starts_with("?") || body.starts_with(">") || end == 'R' || end == 't' || end == 'y' { out.push(.Report { raw }); return }
+        if body.len() == 0 && (end == 'I' || end == 'O') { out.push(.Focus { on: end == 'I' }); return }
+    }
+    if raw.starts_with("\x1b]") || raw.starts_with("\x1bP") || raw.starts_with("\x1b_") || raw.starts_with("\x1b^") {
+        out.push(.Report { raw })
+        return
+    }
+    out.push(.Key { key: read_key(raw) })
+}
+
+priv fn numbers(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in s.split(";") { out.push((try std.num.parse_u64(part)).ok() ?? 0) }
+    out
+}
+
+priv fn read_mouse(body: str, up: bool) -> Option<Mouse> {
+    let n = numbers(body)
+    if n.len() != 3 || n[1] == 0 || n[2] == 0 { return .None }
+    let code = n[0]
+    let button = code & 3
+    let kind: MouseKind = if code & 64 != 0 {
+        match button { 0 => .WheelUp, 1 => .WheelDown, 2 => .WheelLeft, _ => .WheelRight }
+    } else if up { .Up } else if code & 32 != 0 { if button == 3 { .Move } else { .Drag } } else { .Down }
+    .Some(Mouse {
+        kind, button: if button == 3 { 0 } else { button }, x: n[1].to_i64() - 1, y: n[2].to_i64() - 1,
+        shift: code & 4 != 0, alt: code & 8 != 0, ctrl: code & 16 != 0,
+    })
+}
+
+/// The name of a key that has one instead of a character.
+priv fn named(code: u64) -> str {
+    match code {
+        8 | 127 => "backspace",
+        9 | 57346 => "tab",
+        13 | 57345 | 57414 => "return",
+        27 => "escape",
+        32 => "space",
+        57417 => "left",
+        57418 => "right",
+        57419 => "up",
+        57420 => "down",
+        57421 => "pageup",
+        57422 => "pagedown",
+        57423 => "home",
+        57424 => "end",
+        57425 => "insert",
+        57426 => "delete",
+        _ => "",
+    }
+}
+
+const SHIFT: u64 = 1
+const ALT: u64 = 2
+const CTRL: u64 = 4
+/// Super, hyper and meta belong to the desktop.
+pub const HOST_MODS: u64 = 8 | 16 | 32
+
+priv fn chord(name: str, mods: u64) -> str {
+    let out = ""
+    if mods & CTRL != 0 { out = "C-" }
+    if mods & ALT != 0 { out = "${out}M-" }
+    if mods & SHIFT != 0 && name.len() > 1 { out = "${out}S-" }
+    if mods & SHIFT != 0 && name.len() == 1 { return "$out${std.text.ascii_upper_str(name)}" }
+    "$out$name"
+}
+
+fn read_key(raw: str) -> Key {
+    let b = raw.byte(0)
+    if b != 0x1b { return plain(raw) }
+    if raw.len() == 1 { return Key { chord: "escape", raw: raw.clone() } }
+    if raw.byte(1) != '[' && raw.byte(1) != 'O' {
+        let k = plain(raw[1..raw.len()].clone())
+        return Key { chord: if k.chord.starts_with("C-") { "C-M-${k.chord[2..k.chord.len()]}" } else { "M-${k.chord}" }, raw: raw.clone() }
+    }
+    let end = raw.byte(raw.len() - 1)
+    let body = raw[2..raw.len() - 1].clone()
+    let parts = body.split(";")
+    // Alternate codes follow a colon; the first is the key itself.
+    let code = numbers(parts[0].split(":")[0].clone())[0]
+    let mods: u64 = 0
+    if parts.len() > 1 {
+        let m = numbers(parts[1].split(":")[0].clone())[0]
+        if m > 0 { mods = m - 1 }
+    }
+    // Caps lock and num lock are not modifiers anybody binds.
+    mods = mods & 63
+    let name = match end {
+        'A' => "up", 'B' => "down", 'C' => "right", 'D' => "left", 'H' => "home", 'F' => "end",
+        'P' => "f1", 'Q' => "f2", 'R' => "f3", 'S' => "f4",
+        'Z' => { mods = mods | SHIFT; "tab" }
+        '~' => match code {
+            1 | 7 => "home", 2 => "insert", 3 => "delete", 4 | 8 => "end", 5 => "pageup", 6 => "pagedown",
+            11 => "f1", 12 => "f2", 13 => "f3", 14 => "f4", 15 => "f5", 17 => "f6", 18 => "f7", 19 => "f8",
+            20 => "f9", 21 => "f10", 23 => "f11", 24 => "f12", _ => "",
+        },
+        'u' => {
+            let n = named(code)
+            if n.len() > 0 { n } else if code > 32 && code < 57344 { std.text.from_scalar(code.to_u32()) } else { "" }
+        }
+        _ => "",
+    }
+    if name.len() == 0 || mods & HOST_MODS != 0 { return Key { raw: raw.clone() } }
+    let text = if mods & (CTRL | ALT) != 0 { "" } else if name == "space" { " " } else if std.text.char_count(name) == 1 { chord(name, mods) } else { "" }
+    Key { chord: chord(name, mods), text, raw: raw.clone() }
+}
+
+/// A character or a control byte.
+priv fn plain(s: str) -> Key {
+    let b = s.byte(0)
+    if s.len() > 1 || b > 32 && b < 127 { return Key { chord: s.clone(), text: s.clone(), raw: s.clone() } }
+    if named(b.to_u64()).len() > 0 {
+        return Key { chord: named(b.to_u64()), text: if b == 32 { " " } else { "" }, raw: s.clone() }
+    }
+    let chord = if b == 0 { "C-space" } else if b <= 26 { "C-${std.text.from_scalar(b.to_u32() + 96)}" } else { "C-${std.text.from_scalar(b.to_u32() + 64)}" }
+    Key { chord, raw: s.clone() }
+}
+
+/// What the program in a pane gets for a key. The UI asks its terminal for unambiguous keys, which
+/// programs that did not ask for them cannot read, so Ctrl and Alt go out the old way. `None` swallows
+/// a key held with Cmd or the like: it was meant for the desktop.
+pub fn for_program(k: Key) -> Option<str> {
+    if !k.raw.starts_with("\x1b[") || !k.raw.ends_with("u") { return .Some(k.raw.clone()) }
+    let parts = k.raw[2..k.raw.len() - 1].clone().split(";")
+    let code = numbers(parts[0].split(":")[0].clone())[0]
+    let mods: u64 = 0
+    if parts.len() > 1 { mods = (std.num.max(numbers(parts[1].split(":")[0].clone())[0], 1) - 1) & 63 }
+    if mods & HOST_MODS != 0 { return .None }
+    let lead = if mods & ALT != 0 { "\x1b" } else { "" }
+    let rest = mods & (SHIFT | CTRL)
+    if rest == 0 && code < 128 { return .Some("$lead${std.text.from_scalar(code.to_u32())}") }
+    if rest & CTRL != 0 && ctrl_byte(code) is .Some(b) { return .Some("$lead${std.text.from_scalar(b.to_u32())}") }
+    if rest == SHIFT && code > 32 && code < 127 { return .Some("$lead${chord(std.text.from_scalar(code.to_u32()), SHIFT)}") }
+    // Shift+Enter and the like have no old form; programs that know them read this one.
+    .Some(k.raw.clone())
+}
+
+priv fn ctrl_byte(code: u64) -> Option<u8> {
+    if code >= 65 && code <= 90 || code >= 97 && code <= 122 { return .Some((code & 31).to_u8()) }
+    match code {
+        32 | 50 | 64 => .Some(0),
+        51 | 91 => .Some(27),
+        52 | 92 => .Some(28),
+        53 | 93 => .Some(29),
+        54 | 94 => .Some(30),
+        47 | 55 | 95 => .Some(31),
+        56 | 63 => .Some(127),
+        _ => .None,
+    }
+}
+
+/// Text pasted into a pane, marked as a paste when the program asked for that.
+pub fn paste_for_program(text: str, marked: bool) -> str { if marked { "$PASTE_START$text$PASTE_END" } else { text.clone() } }
+
+/// A mouse event for a program that reads them, relative to its screen. `None` when it is outside.
+pub fn mouse_for_program(m: Mouse, screen: aimux.state.Rect) -> Option<str> {
+    if !screen.has(m.x, m.y) || m.kind is .Move { return .None }
+    let code: u64 = match m.kind {
+        .Down => m.button,
+        .Up => 3,
+        .Drag => m.button | 32,
+        .Move => 35,
+        .WheelUp => 64,
+        .WheelDown => 65,
+        .WheelLeft => 66,
+        .WheelRight => 67,
+    }
+    if m.shift { code = code | 4 }
+    if m.alt { code = code | 8 }
+    if m.ctrl { code = code | 16 }
+    .Some("\x1b[<$code;${m.x - screen.x + 1};${m.y - screen.y + 1}${if m.kind is .Up { "m" } else { "M" }}")
+}
