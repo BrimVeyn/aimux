@@ -15,6 +15,12 @@ pub fn main() -> u8 {
         if aimux.cli.is_group(command) { return aimux.cli.run_cli(args) }
         if command == "git-task" { return aimux.git.serve_task() }
         if command == "detach" { return aimux.ipc.detach(args.get_cloned(1) ?? "") }
+        if command == "" {
+            return provide {
+                aimux.paths.Posix, std.tasks.PoolTasks, terminal.TermWakeCtlSys, terminal.TermWakeSys, terminal.HostSys, std.os.Libc,
+                std.os.ExitCleanup
+            } { aimux.ui.run(VERSION) }
+        }
         if command == "version" || command == "--version" || command == "-v" {
             std.sys.Stdio.write_out("aimux $VERSION (blood)\n") ?? ()
             return 0

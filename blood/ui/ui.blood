@@ -1,6 +1,9 @@
 /// The running interface: what is on screen, what the pointer is doing, and what is left to do.
 namespace aimux.ui
 
+/// What acting on the user's word takes. Anything that may be slow goes to a worker as a `Job`.
+pub bundle Local = { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, aimux.paths.Posix }
+
 /// Work the drawing and input code asks for. The loop carries it out, so nothing here blocks.
 pub enum Todo {
     /// To the daemon.
@@ -9,7 +12,38 @@ pub enum Todo {
     Start { job: Job },
     /// Bytes for the host terminal.
     Host { bytes: str },
+    /// Gives the whole terminal to a program until it ends.
+    Borrow { argv: Vec<str>, cwd: str },
+    /// Leaves, then installs that version.
+    Update { version: str },
+    ReplaceDaemon,
     Quit,
+}
+
+/// A snippet just expanded in a pane, which a backspace takes out whole. In characters.
+pub struct Undo {
+    pub tab: str,
+    pub size: u64,
+    /// How many of them are right of the cursor.
+    pub after: u64,
+}
+
+/// A prompt to type into a program that has to come up first.
+pub struct Wait {
+    pub tab: str,
+    pub prompt: str,
+    /// Look again then.
+    pub at: i64,
+    /// Type it then, ready or not.
+    pub until: i64,
+    /// How often it was typed.
+    pub tries: u64 = 0,
+}
+
+/// A tab to open once the workspace it goes in exists.
+pub struct Launch {
+    pub assistant: str,
+    pub pending: aimux.state.Pending,
 }
 
 pub struct Drawn {
@@ -36,6 +70,8 @@ pub struct Selection {
     pub tab: str,
     pub span: aimux.input.Span,
     pub rows: aimux.input.Rows,
+    /// Nothing is chosen until the pointer leaves the cell it was pressed on.
+    pub shown: bool = false,
 }
 
 pub struct Menu {
@@ -71,6 +107,9 @@ pub fn Scroll.follow(mut s: Scroll, key: str, at: i64, size: i64, room: i64, tot
     s.top = std.num.clamp(s.top, 0, std.num.max(0, total - room))
 }
 
+const NO_SIZE: (i64, i64) = (0, 0)
+const OFF_SCREEN: (i64, i64) = (-1, -1)
+
 pub struct Ui {
     pub app: aimux.state.App,
     pub themes: aimux.theme.Themes,
@@ -87,14 +126,14 @@ pub struct Ui {
     pub panes: Vec<Drawn> = [],
     /// The size each program was last told.
     pub sizes: Vec<(str, (i64, i64))> = [],
-    pub client_size: (i64, i64) = (0, 0),
+    pub client_size: (i64, i64) = NO_SIZE,
 
-    pub resolver: aimux.input.Resolver = aimux.input.Resolver {},
-    pub trigger: aimux.input.Trigger = aimux.input.Trigger {},
+    pub resolver: aimux.input.Resolver = aimux.input.Resolver.new(),
+    pub trigger: aimux.input.Trigger = aimux.input.Trigger.new(),
     pub undo: Option<Undo> = .None,
-    pub clicks: aimux.input.Clicks = aimux.input.Clicks {},
+    pub clicks: aimux.input.Clicks = aimux.input.Clicks.new(),
     pub drag: Drag = .None,
-    pub pointer: (i64, i64) = (-1, -1),
+    pub pointer: (i64, i64) = OFF_SCREEN,
     pub selection: Option<Selection> = .None,
     /// Where a link was pressed; it opens if the button comes up on the same cell.
     pub link: Option<(str, i64, i64)> = .None,
@@ -110,10 +149,15 @@ pub struct Ui {
     pub drift: Vec<(str, Drift)> = [],
     /// Workspaces being removed.
     pub deleting: Vec<str> = [],
+    /// The workspace being created, and the tab waiting for it.
+    pub creating: Option<str> = .None,
+    pub launch: Option<Launch> = .None,
     /// The steps of the workspace being created, and how many are done.
     pub steps: Vec<str> = [],
     pub steps_done: u64 = 0,
     pub setup_scripts: Vec<(str, bool)> = [],
+    /// The projects and workspaces met so far. A workspace new in a known project gets its setup.
+    pub seen: Vec<str> = [],
     pub pulses: Vec<(str, str, i64)> = [],
     /// The theme to go back to if the picker is cancelled.
     pub theme_before: str = "",
@@ -122,12 +166,35 @@ pub struct Ui {
     pub save_at: Option<i64> = .None,
     pub waits: Vec<Wait> = [],
     pub search_at: Option<i64> = .None,
-    /// Milliseconds until something drawn moves on its own; 0 when nothing does.
-    pub again_in: i64 = 0,
+    /// The checkouts to offer for a new project, and when they were looked for.
+    pub repos: Vec<aimux.state.Directory> = [],
+    pub repos_at: i64 = 0,
+    /// The daemon knows which project is open, and which tab.
+    pub attached: bool = false,
+    pub told_active: Option<str> = .None,
+    pub poll_at: i64 = 0,
+    pub measure_at: i64 = 0,
+    /// For each workspace, when it is measured next and how long it waited.
+    pub gauges: Vec<(str, (i64, i64))> = [],
+    pub measuring: bool = false,
+    /// A link opens then, unless a second click comes first.
+    pub open_at: Option<(i64, str)> = .None,
+    /// Scrolls a selection past the pane's edge: the way, the next step, and whether one is under way.
+    pub edge_scroll: i64 = 0,
+    pub edge_at: i64 = 0,
+    pub edge_busy: bool = false,
+    pub sounded_at: i64 = 0,
+    /// The daemon could not be reached, and the user was told.
+    pub unreachable: bool = false,
+    /// When something drawn moves on its own; 0 when nothing does.
+    pub again_at: i64 = 0,
 }
 
 /// Asks for another frame in `ms`.
-pub fn Ui.again(mut u: Ui, ms: i64) { if u.again_in == 0 || ms < u.again_in { u.again_in = std.num.max(1, ms) } }
+pub fn Ui.again(mut u: Ui, ms: i64) {
+    let at = u.now + std.num.max(1, ms)
+    if u.again_at == 0 || at < u.again_at { u.again_at = at }
+}
 
 pub fn Ui.send(mut u: Ui, move request: aimux.ipc.Request) { u.todo.push(.Send { request: move request }) }
 pub fn Ui.start(mut u: Ui, move job: Job) { u.todo.push(.Start { job: move job }) }

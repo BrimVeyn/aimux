@@ -27,6 +27,8 @@ pub struct Resolver {
     pub passthrough: bool = false,
 }
 
+pub fn Resolver.new() -> Resolver { Resolver {} }
+
 /// Goes to a mode. A sequence begun in another one is forgotten.
 pub fn Resolver.enter(mut r: Resolver, keymaps: aimux.keymaps.Keymaps, mode: str) {
     if r.mode == mode { return }

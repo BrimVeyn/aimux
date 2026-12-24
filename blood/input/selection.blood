@@ -24,6 +24,8 @@ pub struct Rows {
     priv lines: Vec<Option<aimux.ipc.Line>> = [],
 }
 
+pub fn Rows.new() -> Rows { Rows {} }
+
 pub fn Rows.get(r: Rows, row: i64) -> Option<aimux.ipc.Line> {
     if row < r.from || row >= r.from + r.lines.len().to_i64() { return .None }
     r.lines[(row - r.from).to_u64()].clone()
@@ -197,6 +199,8 @@ pub struct Clicks {
 }
 
 pub const CLICK_MS: i64 = 400
+
+pub fn Clicks.new() -> Clicks { Clicks {} }
 
 pub fn Clicks.press(mut c: Clicks, x: i64, y: i64, now: i64) -> u64 {
     // A hand drifts sideways during quick clicks; a row further is another line.

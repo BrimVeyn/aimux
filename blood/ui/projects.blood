@@ -18,7 +18,7 @@ pub fn Ui.draw_projects(mut u: Ui, r: aimux.state.Rect) {
     let _ = u.canvas.text(r.x + r.w - 2, r.y, 1, "+", p.muted, PLAIN)
     u.canvas.spot(area(r.x + r.w - 2, r.y, 1, 1), .AddProject)
 
-    let active = (u.app.active_workspace()?.id) ?? ""
+    let active = (u.app.active_workspace().map { move it => it.id.clone() }) ?? ""
     let rows: Vec<Row> = []
     let total: i64 = 0
     let active_at: i64 = 0
@@ -29,14 +29,15 @@ pub fn Ui.draw_projects(mut u: Ui, r: aimux.state.Rect) {
         rows.push(Row { height: 1, what: .Project { at: order[i] } })
         total += 2
         let id = u.app.projects[order[i]].id.clone()
-        for w in u.app.listed_workspaces(order[i]) {
+        let listed = u.app.listed_workspaces(order[i])
+        for w in listed {
             let named = (w.branch.clone() ?? "").len() > 0
             let height: i64 = if named || u.deleting.contains(w.id) { 2 } else { 1 }
             if w.id == active && u.app.current == .Some(id.clone()) {
                 active_at = total
                 active_height = height
             }
-            rows.push(Row { height, what: .Workspace { at: order[i], record: w } })
+            rows.push(Row { height, what: .Workspace { at: order[i], record: w.clone() } })
             total += height
         }
     }
@@ -92,7 +93,7 @@ priv fn signed(sign: str, n: i64) -> str { if n > 0 { "$sign${aimux.state.short_
 priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, r: aimux.state.Rect) {
     let p = u.palette()
     let project = u.app.projects[at].id.clone()
-    let here = u.app.current == .Some(project.clone()) && w.id == ((u.app.active_workspace()?.id) ?? "")
+    let here = u.app.current == .Some(project.clone()) && w.id == ((u.app.active_workspace().map { move it => it.id.clone() }) ?? "")
     let does = aimux.state.flags(u.app.workspace_flags, w.id)
     let leaving = u.deleting.contains(w.id)
     if here { u.canvas.fill(r, p.element) }

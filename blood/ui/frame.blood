@@ -32,7 +32,7 @@ pub fn Ui.places(u: Ui) -> Places {
 pub fn Ui.draw(mut u: Ui) {
     let p = u.palette()
     let at = u.places()
-    u.again_in = 0
+    u.again_at = 0
     u.canvas.hits = []
     u.canvas.page = p.on_primary.rgb()
     u.panes = []

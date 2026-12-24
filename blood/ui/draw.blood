@@ -58,7 +58,7 @@ pub fn Canvas.rows(c: Canvas) -> i64 { c.grid.rows.to_i64() }
 pub fn area(x: i64, y: i64, w: i64, h: i64) -> aimux.state.Rect { aimux.state.Rect { x, y, w, h } }
 
 /// The part of `r` on screen.
-priv fn Canvas.within(c: Canvas, r: aimux.state.Rect) -> ui.tokens.Area {
+fn Canvas.within(c: Canvas, r: aimux.state.Rect) -> ui.tokens.Area {
     let x = std.num.clamp(r.x, 0, c.cols())
     let y = std.num.clamp(r.y, 0, c.rows())
     let w = std.num.clamp(r.x + r.w, x, c.cols()) - x
@@ -101,10 +101,10 @@ pub fn Canvas.tint(mut c: Canvas, r: aimux.state.Rect, mix: (i64) -> u32) {
     let at = c.within(r)
     for y in at.y..at.y + at.h {
         for x in at.x..at.x + at.w {
-            let cell = terminal.cell(c.grid, x, y)
+            let cell = terminal.cell(c.grid, x.to_u64(), y.to_u64())
             let style = terminal.unpack_style(cell.a, cell.b)
             style.bg = terminal.hex_color(mix(x.to_i64() - r.x))
-            let _ = terminal.put_lanes(mut c.grid, y, x, [cell.a], [terminal.pack_cell_b(style.fg, style.bg)])
+            let _ = terminal.put_lanes(mut c.grid, y.to_u64(), x.to_u64(), [cell.a], [terminal.pack_cell_b(style.fg, style.bg)])
         }
     }
 }

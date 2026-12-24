@@ -60,8 +60,8 @@ pub fn Ui.draw_status(mut u: Ui, r: aimux.state.Rect) {
     let version = " v${u.version} "
     let tail = std.text.str_width(version).to_i64() + std.text.str_width(left).to_i64()
     let used = width_of(bits)
-    let project = (u.project()?.name) ?? "no project"
-    let path = (u.project()?.active_path()) ?? ""
+    let project = (u.project().map { move it => it.name.clone() }) ?? "no project"
+    let path = (u.project().and_then { move it => it.active_path() }) ?? ""
     let about: Vec<Bit> = [Bit { text: " $project", ink: p.text, back: .Some(tile) }]
     if path != "" {
         let shown = u.colors_of(path) ?? u.short_path(path)

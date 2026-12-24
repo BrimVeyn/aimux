@@ -21,6 +21,8 @@ pub enum ModalKind {
     DeleteConfirm,
     FlashJump,
     UpdateAvailable,
+    /// The running terminal manager is too old and has to restart.
+    BreakingUpdate,
 }
 
 /// Where a flash-jump label leads.
@@ -118,7 +120,7 @@ pub fn Modal.takes_text(m: Modal) -> bool { m.fields.len() > 0 || m.kind is .Fla
 pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump }
 
 /// The status bar calls the ones without a text field `MODAL`.
-pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable }
+pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate }
 
 pub fn App.open_modal(mut a: App, move m: Modal) {
     if !m.kind.is_overlay() { m.back = if a.focus is .Settings { .Settings } else { .Navigation } }
@@ -232,7 +234,8 @@ pub fn App.option_count(a: App) -> u64 {
         .ThemePicker | .Help => m.count,
         .WorkspaceMove => a.move_targets().len(),
         .UpdateAvailable => 2,
-        .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump => 0,
+        .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
+            | .BreakingUpdate => 0,
     }
 }
 
@@ -281,7 +284,7 @@ priv fn App.after_edit(mut a: App) {
             }
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
-            | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable => {}
+            | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate => {}
     }
 }
 

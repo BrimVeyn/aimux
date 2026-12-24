@@ -89,7 +89,7 @@ priv fn Ui.entry_line(mut u: Ui, e: aimux.state.Entry, index: u64, here: bool) -
         let id = u.app.tabs[e.tabs[i]].id.clone()
         let title = u.app.tabs[e.tabs[i]].title.clone()
         if i > 0 { out.bits.push(bit(" | ", p.muted)) }
-        for b in u.label_bits(.Tab { tab: id.clone() }) { out.bits.push(b) }
+        for b in u.label_bits(.Tab { tab: id.clone() }) { out.bits.push(b.clone()) }
         let lit = if e.split { id == e.lead } else { here }
         out.bits.push(bit(title, if lit { p.text } else { p.muted }))
         if !e.split { out.bits.push(u.activity(e.tabs[i])) }

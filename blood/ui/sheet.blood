@@ -37,7 +37,7 @@ pub fn paragraph(text: str, ink: aimux.theme.Ink, width: i64) -> Vec<Line> {
     out
 }
 
-priv fn Canvas.bits(mut c: Canvas, x: i64, y: i64, max: i64, bits: Vec<Bit>) -> i64 {
+fn Canvas.bits(mut c: Canvas, x: i64, y: i64, max: i64, bits: Vec<Bit>) -> i64 {
     let used: i64 = 0
     for b in bits {
         if used >= max { break }
@@ -122,9 +122,9 @@ pub fn entry(p: aimux.theme.Palette, f: aimux.state.Field, hint: str) -> Line {
     }
     let next = grapheme_end(f.text, at)
     Line { bits: [
-        bit(f.text[0..at], p.text),
+        bit(f.text[0..at].clone(), p.text),
         Bit { text: f.text[at..next].clone(), ink: p.on_primary, back: .Some(p.text) },
-        bit(f.text[next..f.text.len()], p.text),
+        bit(f.text[next..f.text.len()].clone(), p.text),
     ] }
 }
 
@@ -145,11 +145,11 @@ pub fn text_box(p: aimux.theme.Palette, f: aimux.state.Field, active: bool, hint
             let bits: Vec<Bit> = [bit(" ", p.text)]
             if at >= from && at < to {
                 let next = grapheme_end(shown, at)
-                bits.push(bit(shown[from..at], p.text))
+                bits.push(bit(shown[from..at].clone(), p.text))
                 bits.push(Bit { text: shown[at..next].clone(), ink: p.on_primary, back: .Some(p.text) })
-                bits.push(bit(shown[next..to], p.text))
+                bits.push(bit(shown[next..to].clone(), p.text))
             } else {
-                bits.push(bit(shown[from..to], p.text))
+                bits.push(bit(shown[from..to].clone(), p.text))
             }
             out.push(Line { bits: move bits, fill })
         }

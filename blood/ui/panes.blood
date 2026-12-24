@@ -21,19 +21,18 @@ priv fn seam(b: aimux.state.Boundary) -> aimux.state.Rect {
 
 priv fn Ui.draw_empty(mut u: Ui, r: aimux.state.Rect) {
     let p = u.palette()
-    let project = (u.project()?.name) ?? ""
-    let workspace = (u.app.active_workspace()?.name) ?? ""
+    let project = (u.project().map { move it => it.name.clone() }) ?? ""
+    let workspace = (u.app.active_workspace().map { move it => it.name.clone() }) ?? ""
     let bits: Vec<Bit> = [bit(project, p.text)]
     if workspace != "" && workspace != project {
         bits.push(bit(" / ", p.muted))
         bits.push(bit(workspace, p.text))
     }
     let y = r.y + (r.h - 4) / 2
-    let centre = |w: i64| -> i64 { r.x + std.num.max(0, (r.w - w) / 2) }
     let w = width_of(bits)
-    u.canvas.line(centre(w), y, w, Line { bits: move bits })
-    let _ = u.canvas.text(centre(7), y + 1, 7, "No tabs", p.muted, PLAIN)
-    let button = area(centre(17), y + 3, 17, 1)
+    u.canvas.line(middle(r, w), y, w, Line { bits: move bits })
+    let _ = u.canvas.text(middle(r, 7), y + 1, 7, "No tabs", p.muted, PLAIN)
+    let button = area(middle(r, 17), y + 3, 17, 1)
     u.canvas.fill(button, p.primary)
     let _ = u.canvas.text(button.x + 2, button.y, 13, "New assistant", p.on_primary, PLAIN)
     u.canvas.spot(button, .NewTab)
@@ -66,7 +65,7 @@ priv fn Ui.draw_pane(mut u: Ui, tab: str, r: aimux.state.Rect) {
         let title = u.app.tabs[i].title.clone()
         let lines: Vec<Line> = [line(title, p.text)]
         let width = std.num.min(48, inner.w)
-        for l in paragraph(if problem != "" { problem } else { "Session ended" }, p.muted, width - 4) { lines.push(l) }
+        for l in paragraph(if problem != "" { problem } else { "Session ended" }, p.muted, width - 4) { lines.push(l.clone()) }
         lines.push(blank())
         let restore: Spot = .Restart { tab: tab.clone(), choice: .Restore }
         let close: Spot = .Restart { tab: tab.clone(), choice: .Close }
@@ -83,7 +82,7 @@ priv fn Ui.draw_pane(mut u: Ui, tab: str, r: aimux.state.Rect) {
             "Restored snapshot. Press Ctrl+r to restart this tab."
         }, p.warning))
     }
-    if problem != "" { for l in paragraph(problem, p.error, r.w) { lines.push(l) } }
+    if problem != "" { for l in paragraph(problem, p.error, r.w) { lines.push(l.clone()) } }
     for n in 0..lines.len() {
         let y = r.y + r.h - lines.len().to_i64() + n.to_i64()
         let w = std.num.min(r.w, width_of(lines[n].bits))
@@ -114,7 +113,7 @@ pub fn Ui.draw_screen(mut u: Ui, i: u64, r: aimux.state.Rect, typing: bool) {
     if hard { terminal.set_cursor(mut u.canvas.grid, (r.x + col).to_u64(), (r.y + row).to_u64(), true) }
 
     let chosen: Option<aimux.input.Span> = .None
-    if u.selection is .Some(s) && s.tab == u.app.tabs[i].id { chosen = .Some(s.span) }
+    if u.selection is .Some(s) && s.shown && s.tab == u.app.tabs[i].id { chosen = .Some(s.span) }
     for n in 0..screen.lines.len() {
         let y = r.y + n.to_i64()
         if y >= r.y + r.h { break }
@@ -147,10 +146,13 @@ priv fn Canvas.restyle(mut c: Canvas, r: aimux.state.Rect, style: terminal.Style
     let at = c.within(r)
     for y in at.y..at.y + at.h {
         for x in at.x..at.x + at.w {
-            let cell = terminal.cell(c.grid, x, y)
+            let cell = terminal.cell(c.grid, x.to_u64(), y.to_u64())
             let glyph = terminal.unpack_glyph(cell.a)
             let a = terminal.pack_cell_a(glyph, style.attr, terminal.unpack_width(cell.a))
-            let _ = terminal.put_lanes(mut c.grid, y, x, [a], [terminal.pack_cell_b(style.fg, style.bg)])
+            let _ = terminal.put_lanes(mut c.grid, y.to_u64(), x.to_u64(), [a], [terminal.pack_cell_b(style.fg, style.bg)])
         }
     }
 }
+
+/// Where something `w` wide starts to be centred.
+priv fn middle(r: aimux.state.Rect, w: i64) -> i64 { r.x + std.num.max(0, (r.w - w) / 2) }

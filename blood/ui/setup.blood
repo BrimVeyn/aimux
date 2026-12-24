@@ -41,11 +41,11 @@ pub fn Ui.draw_setup(mut u: Ui, r: aimux.state.Rect) {
         let _ = u.canvas.text(r.x, r.y, r.w, "No workspace", p.muted, PLAIN)
         return
     }
-    let script = u.has_script(project?.id ?? "")
+    let script = u.has_script((project.map { move it => it.id.clone() }) ?? "")
     let tab = u.setup_tab()
-    let finished = (workspace?.setup_ran_at ?? "") != ""
+    let finished = ((workspace.clone().and_then { move it => it.setup_ran_at.clone() }) ?? "") != ""
     let running = tab is .Some(_) && !finished
-    let code = (workspace?.setup_exit_code ?? -1.0).to_i64()
+    let code = ((workspace.and_then { move it => it.setup_exit_code }) ?? -1.0).to_i64()
 
     let state = "not run"
     let ink = p.muted

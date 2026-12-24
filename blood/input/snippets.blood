@@ -11,6 +11,8 @@ pub struct Trigger {
     priv at: i64 = 0,
 }
 
+pub fn Trigger.new() -> Trigger { Trigger {} }
+
 pub fn Trigger.reset(mut t: Trigger) {
     t.open = false
     t.name = ""

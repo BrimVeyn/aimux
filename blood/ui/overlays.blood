@@ -102,7 +102,7 @@ priv fn Ui.draw_toast(mut u: Ui, i: u64, y: i64, away: f64, p: aimux.theme.Palet
     let title = u.toasts[i].title.clone()
     let text = u.toasts[i].text.clone()
     let lines: Vec<Line> = []
-    if title != "" { for l in wrap_text(title, w - 5) { lines.push(Line { bits: [Bit { text: l, ink: p.text, attr: BOLD }] }) } }
+    if title != "" { for l in wrap_text(title, w - 5) { lines.push(Line { bits: [Bit { text: l.clone(), ink: p.text, attr: BOLD }] }) } }
     if text != "" { for l in wrap_text(text, w - 5) { lines.push(line(l, if title == "" { p.text } else { p.muted })) } }
     let h = lines.len().to_i64() + 2
     let base = p.element.over(u.canvas.page)
