@@ -16,7 +16,7 @@ pub fn capabilities() -> Vec<str> {
     [
         "listTabs", "thinAttach", "createTabSizeFallback", "tabLifecycleEvents", "createTabWorkspaceId",
         "projectLifecycle", "workspaceLifecycleEvents", "tabTail", "turnLifecycle", "questionEvents",
-        "listTabsLastLine", "tabMetadata", "workerMetadata", "eventStream", "uiControl",
+        "listTabsLastLine", "tabMetadata", "workerMetadata", "eventStream", "uiControl", "pictures",
     ]
 }
 
@@ -110,6 +110,11 @@ pub enum Request {
     /// `action:list`, with a JSON payload. Answered by `Result`, whose `attached` is false when no UI
     /// is there.
     AskUi { verb: str, payload: str },
+    /// Said by a UI: whether its terminal draws pictures, and the pixels of a cell. Programs are told the same.
+    SetPictures { host: aimux.pictures.Host },
+    /// A part of a picture on a tab's screen (`Screen.pictures`), from the byte `offset` on. Answered by `Result`; see
+    /// `PicturePart`.
+    GetPicture { tab: str, name: u64, offset: u64 },
     /// A UI's answer to `Event.UiAsked`: JSON, or what went wrong.
     UiReply { call: str, outcome: Result<str, str> },
 }
@@ -180,7 +185,7 @@ pub enum Answer {
     Hello { hello: Hello },
     Attached { attached: Attached },
     Tabs { tabs: Vec<TabSummary>, active: Option<str> },
-    /// JSON, for `FollowEvents` and `AskUi`.
+    /// JSON, for `FollowEvents`, `AskUi` and `GetPicture`.
     Result { json: str },
 }
 

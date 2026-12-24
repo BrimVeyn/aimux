@@ -24,6 +24,7 @@ pub fn Tracker.new() -> Tracker { Tracker {} }
 
 /// Longer than any sequence tracked here; past it the sequence is somebody else's.
 priv const MAX_PARAMS: u64 = 128
+priv const MAX_KEYS: u64 = 512
 
 /// Scans `data[from..]` and returns where to stop: just past a question, or the end of `data`.
 pub fn Tracker.scan(mut t: Tracker, data: [u8], from: u64) -> (u64, Asked) {
@@ -44,7 +45,7 @@ pub fn Tracker.scan(mut t: Tracker, data: [u8], from: u64) -> (u64, Asked) {
                 if b == ';' {
                     t.state = .Ground
                     if is_bomb(t.params.to_str() ?? "") { return (i + 1, .Bomb) }
-                } else if t.params.len() < MAX_PARAMS {
+                } else if t.params.len() < MAX_KEYS {
                     t.params.push_byte(b)
                 }
             }
@@ -76,7 +77,7 @@ priv fn is_bomb(keys: str) -> bool {
         if k.starts_with("s=") { sides[0] = std.num.min(std.num.parse_u64(k[2..k.len()]) ?? 0, 4294967295) }
         if k.starts_with("v=") { sides[1] = std.num.min(std.num.parse_u64(k[2..k.len()]) ?? 0, 4294967295) }
     }
-    (asks && sides[0] * sides[1] > aimux.pictures.PER_TAB / 4) || keys.len() >= MAX_PARAMS
+    (asks && sides[0] * sides[1] > aimux.pictures.PER_TAB / 4) || keys.len() >= MAX_KEYS
 }
 
 /// Where the command being swallowed ends in `data[from..]`; the terminal takes over from there.

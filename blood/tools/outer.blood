@@ -27,6 +27,8 @@ struct Traffic {
 }
 
 struct Outer {
+    /// Not taken by the program yet.
+    answers: std.bytes.Bytes = std.bytes.Bytes.new(),
     term: vt.Terminal,
     program: pty.Pty,
     deaf: bool,
@@ -65,6 +67,8 @@ pub fn main() -> u8 {
         }
         let term = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(rows, cols), scrollback: .Disabled, color_scheme: .Dark })
         term.pixel_size = .Some(vt.PixelSize.new(cols.to_u32() * CELL_W, rows.to_u32() * CELL_H))
+        // As a terminal does: it never waits for a program that is itself waiting to be read.
+        if program.wait_handle() is .PosixFd(fd) { dont_wait(fd) }
         let o = Outer { term: move term, program: move program, deaf, name }
         let script = std.sys.Stdio.read_all_bytes(1048576) ?? std.bytes.Bytes.new()
         let code: u8 = 0
@@ -76,6 +80,13 @@ pub fn main() -> u8 {
         let _ = p.kill_and_close()
         code
     }
+}
+
+fn dont_wait(fd: i32) needs { std.os.Libc } {
+    try {
+        let flags = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)?
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK)?
+    } catch { std.os.Errno { .. } => {} }
 }
 
 fn window(cols: u64, rows: u64) -> pty.WinSize {
@@ -96,7 +107,7 @@ fn Outer.take(mut o: Outer, step: str) -> bool needs { std.sys.Host, pty.PtySys,
                 return false
             }
         }
-        "type" => { o.program.write_all(typed(rest).view_of()) ?? () }
+        "type" => o.answers.push_bytes(typed(rest).view_of())
         "size" => {
             let words = rest.split_whitespace()
             let cols = std.num.parse_u64(words[0]) ?? 80
@@ -104,6 +115,7 @@ fn Outer.take(mut o: Outer, step: str) -> bool needs { std.sys.Host, pty.PtySys,
             o.program.resize(window(cols, rows)) ?? ()
             o.term.resize_with_pixels(vt.GridSize.new(rows, cols), .Some(vt.PixelSize.new(cols.to_u32() * CELL_W, rows.to_u32() * CELL_H)))
         }
+        "say" => say("$rest\n")
         "text" => say(o.rows_text())
         "look" => say(o.looks())
         "pictures" => say(o.listed())
@@ -125,8 +137,16 @@ fn Outer.run(mut o: Outer, ms: u64, text: str) -> bool needs { std.sys.Host, pty
     loop {
         if text != "" && o.rows_text().contains(text) { return true }
         if o.gone || std.sys.Clock.now() >= end { return text == "" }
+        // Little by little, as the program may be writing too and not reading.
+        if o.answers.len() > 0 {
+            let some = std.num.min(o.answers.len(), 256)
+            let n = o.program.write_some(o.answers.view_of()[0..some]) ?? 0
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(o.answers.view_of()[n..o.answers.len()])
+            o.answers = move rest
+        }
         let chunk = std.bytes.Bytes.new()
-        let _ = o.program.read_within(mut chunk, std.time.millis(20)) ?? 0
+        let _ = o.program.read_within(mut chunk, std.time.millis(if o.answers.len() > 0 { 1 } else { 20 })) ?? 0
         if o.program.is_eof() { o.gone = true }
         if chunk.len() > 0 { o.hear(chunk.view_of()) }
     }
@@ -146,7 +166,7 @@ fn Outer.hear(mut o: Outer, data: [u8]) needs { pty.PtySys, std.os.Libc } {
         if parts.contains("a=p") || parts.contains("a=T") { o.traffic.placed += 1 }
         if parts.contains("a=d") { o.traffic.deleted += 1 }
     }
-    if std.text.from_utf8_lossy(data).contains("\u{1b}[16t") { o.program.write_all(b"\x1b[6;20;10t") ?? () }
+    if std.text.from_utf8_lossy(data).contains("\u{1b}[16t") { o.answers.push_bytes(b"\x1b[6;20;10t") }
     o.term.feed(data)
     let events: Vec<vt.Event> = []
     o.term.drain_events(mut events)
@@ -155,9 +175,9 @@ fn Outer.hear(mut o: Outer, data: [u8]) needs { pty.PtySys, std.os.Libc } {
             let text = bytes.to_str() ?? ""
             if o.deaf && text.starts_with("\u{1b}_G") { continue }
             if text.starts_with("\u{1b}P>|") {
-                o.program.write_all(std.bytes.of_str("\u{1b}P>|${o.name}\u{1b}\\").view_of()) ?? ()
+                o.answers.push_bytes(std.bytes.of_str("\u{1b}P>|${o.name}\u{1b}\\").view_of())
             } else {
-                o.program.write_all(bytes.view_of()) ?? ()
+                o.answers.push_bytes(bytes.view_of())
             }
         }
     }

@@ -79,7 +79,7 @@ struct Told {
     restart: bool = false,
 }
 
-const TOLD: [Told; 32] = [
+const TOLD: [Told; 33] = [
     Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
     Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
     Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
@@ -90,6 +90,7 @@ const TOLD: [Told; 32] = [
     Told { id: "autoRename.branchInstructions", label: "Branch naming rules", description: "Your own rules for generated workspace branch names, e.g. \"prefix with the ticket id: ABC-123/short-subject\".", placeholder: "type/kebab-subject, in English" },
     Told { id: "notifications.sound", label: "Sound" },
     Told { id: "notifications.volume", label: "Volume", description: "Percent of the file's own level. Ignored by `aplay` and by Windows, which play at the system volume.", step: 5 },
+    Told { id: "panes.pictures", label: "Pictures in panes", description: "Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, not tmux. Claude notices when it starts." },
     Told { id: "git.diffCount", label: "Diff counts", description: "Added and removed line counts next to each file." },
     Told { id: "git.icons", label: "File icons", description: "A Nerd Font glyph by file type. Turn off when the font has none." },
     Told { id: "git.prefetchRadius", label: "Diff prefetch", description: "Load this many diffs either side of the cursor ahead of time. 0 disables it." },
@@ -234,6 +235,7 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
             Row { id: "appearance.theme", label: "Theme", description: "Filters as you type, and previews as you move.", kind: .Action, value: "${live.theme} ›" },
             Row { id: "appearance.mode", label: "Mode", kind: .Select, options: ["dark", "light"], value: if live.is_dark { "dark" } else { "light" } },
             toggle("appearance.transparent", "Transparent background", "Let the host terminal's own background show through.", live.is_transparent),
+            stored(c, "panes.pictures"),
         ] },
         Section { id: "layout", label: "Layout", glyph: "▦", rows: [
             toggle("layout.projectBar", "Tab bar", "The tab strip above the terminal.", live.tab_bar),

@@ -196,6 +196,7 @@ pub struct Ui {
     pub git: Git = Git {},
     pub log: Log = Log {},
     pub media: Media = Media {},
+    pub pictures: Pictures = Pictures {},
     pub suggestion: Option<Suggestion> = .None,
     /// A message for the commit is asked for then.
     pub suggest_at: Option<i64> = .None,

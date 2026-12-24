@@ -102,6 +102,12 @@ text = "I'm on the {{branch}} branch."
 Where the git pane sits is not configured here: move it with the right-click menu, and aimux keeps
 the arrangement in `aimux.json`.
 
+## `panes`
+
+| Key              | Type    | Default |                                                                                                                                                                                 |
+| ---------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `panes.pictures` | boolean | `true`  | Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, and not tmux. A Claude that is already running notices a change when it is restarted. |
+
 ## `status_bar`
 
 | Key                                      | Type                                                 | Default               |                                                                                           |
