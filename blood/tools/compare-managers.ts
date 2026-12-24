@@ -3,13 +3,13 @@
 //   bun blood/tools/compare-managers.ts BINARY
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import type { TerminalSnapshot } from '../../src/state/types'
 
 import { TerminalManagerClient } from '../../src/terminal-manager/manager-client'
 
-const binary = process.argv[2]
+const binary = process.argv[2] === undefined ? undefined : resolve(process.argv[2])
 if (binary === undefined) throw new Error('usage: compare-managers.ts BINARY')
 
 const log = (line: string): boolean => process.stdout.write(`${line}\n`)

@@ -20,6 +20,11 @@ test "every wrong field is named at once" {
         == "id: must be lowercase, dot-separated, at least \"<vendor>.<name>\" (e.g. \"acme.telegram-notify\"); apiVersion: is 2; this aimux implements 1; commands[0].command: must be a non-empty array of strings (argv, not a shell string); readouts[0].place: must be \"status\" or \"panel\""
 }
 
+test "two readouts cannot share a name" {
+    let one = "{\"id\":\"r\",\"command\":[\"d\"]}"
+    assert complaint("{\"id\":\"a.b\",\"version\":\"1\",\"apiVersion\":1,\"readouts\":[$one,$one]}") == "readouts[1].id: is that of another readout"
+}
+
 test "versions compare by number" {
     assert compare_versions("1.10.0", "1.9.9") == 1
     assert compare_versions("v1.2", "1.2.0-beta") == 0

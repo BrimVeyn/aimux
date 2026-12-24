@@ -28,6 +28,16 @@ blood test && blood lint
 bun tools/diff-xterm.ts ./aimux 1000    # the emulator against xterm.js, with random streams
 bun tools/compare-managers.ts ./aimux   # one scenario against both terminal managers
 bun tools/compare-daemons.ts ./aimux    # one scenario against both daemons
+bun tools/check-plugins.ts ./aimux      # good and bad plugins on a daemon
+```
+
+The parts the screens are drawn from are asked through a program of their own:
+
+```sh
+blood build aimux.probe.main -o /tmp/probe
+bun tools/compare-usage.tsx ./aimux /tmp/probe  # usage figures, heatmap and quotas
+bun tools/compare-diff.ts /tmp/probe        # patches, layouts, Markdown and git mode
+bun tools/compare-settings.ts /tmp/probe    # the settings screen
 ```
 
 The CLI and the git layer have theirs. Each builds a throwaway home and starts its own daemon:
@@ -41,13 +51,9 @@ bun tools/compare-cli.ts ./aimux blood workers    # one part of them, on this da
 ## Plugins
 
 A plugin is a directory of programs in any language, with an `aimux-plugin.json`. `commands`, `panes`,
-`config`, `build` and `contributes.keymaps` are what they were. New here, both giving a
-`command`; the CLI checks them, and the daemon and the UI have yet to run them:
-
-- `hooks`: `{ "event": "tab:turnComplete", "command": ["./notify"] }` runs on a daemon event, or on a
-  prefix of them (`tab:*`), with the event as JSON on stdin.
-- `readouts`: `{ "id": "load", "command": ["./load"], "every": 30 }` puts what it prints in the status
-  bar, or in a panel with `"place": "panel"`.
+`config`, `build` and `contributes.keymaps` are what they were; `hooks` run on the daemon's events and
+`readouts` print text for the status bar or a panel. [plugins/README.md](plugins/README.md) has the
+format, and `examples/plugins/turns` is one in shell.
 
 `entries` and `services` are read and not run: `aimux plugin list` says so for each plugin. `plugin new`,
 `search`, `doctor`, `reload`, `services` and `restart-service` are gone with the JavaScript kernel, and so
@@ -55,9 +61,9 @@ are the answers' `daemon`, `halves`, `state` and `error` members.
 
 ## Where the daemon differs on purpose
 
-- It runs no plugins and does not replace itself while running: `pluginRpc` and `hotReexec` are gone from
+- It runs no JavaScript and does not replace itself while running: `pluginRpc` and `hotReexec` are gone from
   its capabilities. `eventStream` and `uiControl` say that `events follow`, `ui state`, `keymap resolve`
-  and `action run` still work, on the same messages.
+  and `action run` still work, on the same messages; `pluginPrograms`, that it runs hooks and readouts.
 - A change that is refused is not announced to followers first.
 - A request it cannot read is answered under its own id when it has one.
 - When the terminal manager dies, its tabs are reported as failed and the next attach starts another.
