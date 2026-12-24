@@ -1,0 +1,193 @@
+/// Writing prompts and waiting for what comes of them.
+namespace aimux.cli
+
+priv const MS: u64 = 1000000
+/// How long a turn may take: 15 minutes, enough for a heavy build.
+pub const TURN_MS: u64 = 900000
+/// Between a pasted block and its Enter: one arriving in the same burst is taken as part of the paste.
+priv const PASTE_SETTLE_MS: i64 = 50
+/// A single line longer than this is pasted too: a terminal hands long bursts over in pieces, which
+/// some assistants take for pastes of their own.
+priv const PASTE_MIN_BYTES: u64 = 512
+const QUESTION_LINES: u64 = 25
+
+/// Milliseconds since some moment, for telling durations.
+pub fn clock_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / MS }
+
+pub fn after_ms(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms * MS }
+
+pub fn connect() -> aimux.ipc.Client needs { System } fails { aimux.ipc.Trouble } { aimux.ipc.connect_or_start(true)? }
+
+/// Fails with `message` unless the daemon offers all of `capabilities`.
+pub fn need(d: aimux.ipc.Client, capabilities: Vec<str>, message: str) fails { Fail } {
+    for c in capabilities { if !d.has(c) { fail broken(message) } }
+}
+
+pub fn attach(mut d: aimux.ipc.Client, project: aimux.catalog.ProjectRecord) -> aimux.ipc.Attached needs { System } fails { Fail, aimux.ipc.Trouble } {
+    need(d, ["thinAttach"], "daemon predates thinAttach capability — restart aimux to pick up the new daemon")?
+    d.attach(project.id, 0, 0, .None, true)?
+}
+
+pub fn tab_in(a: aimux.ipc.Attached, tab: str) -> aimux.ipc.Tab fails { Fail } {
+    for t in a.tabs { if t.id == tab { return t.clone() } }
+    fail broken("tab not found: $tab")
+}
+
+/// Forgets the events that have arrived, for a wait on what happens from now on.
+priv fn drain(mut d: aimux.ipc.Client) needs { System } fails { aimux.ipc.Trouble } {
+    while d.next_event(.Some(0))? is .Some(_) {}
+}
+
+/// The prompt, from exactly one of a file, stdin and the command line.
+pub fn prompt_text(a: Args, word: u64) -> str needs { System } fails { Fail } {
+    let file = a.text("prompt-file")
+    let n: u64 = 0
+    if file is .Some(_) { n += 1 }
+    if a.on("stdin") { n += 1 }
+    if word < a.words.len() { n += 1 }
+    if n != 1 { fail wrong("provide exactly one prompt source: --prompt-file <f>, --stdin, or a [text] positional") }
+    if file is .Some(path) { return read_prompt(path)? }
+    if a.on("stdin") { return read_stdin() }
+    a.word(word)
+}
+
+pub fn read_stdin() -> str needs { std.sys.Stdio } {
+    let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? std.bytes.Bytes.new()
+    bytes.into_str_lossy()
+}
+
+pub fn read_prompt(path: str) -> str needs { std.sys.Fs } fails { Fail } {
+    try {
+        std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { kind, .. } => fail broken("${aimux.files.why(kind)}, open '$path'")
+    }
+}
+
+/// What to write to a tab.
+pub struct Payload {
+    pub data: str,
+    pub pasted: bool = false,
+}
+
+/// A text as it is typed, or pasted when it has several lines or is long.
+pub fn typed(text: str) -> Payload {
+    if !text.contains("\n") && text.len() <= PASTE_MIN_BYTES { return Payload { data: text.clone() } }
+    Payload { data: "\x1b[200~$text\x1b[201~", pasted: true }
+}
+
+/// Key notation as the bytes of its keys.
+pub fn keyed(notation: str) -> Payload fails { Fail } {
+    try {
+        Payload { data: aimux.chords.to_bytes(notation)?.to_str() ?? "" }
+    } catch { aimux.chords.Unsupported { chord } => fail broken("unsupported chord: $chord") }
+}
+
+/// Writes a payload, then Enter in a write of its own when asked. Answers how many bytes went.
+pub fn write(mut d: aimux.ipc.Client, tab: str, p: Payload, enter: bool) -> u64 needs { System } fails { aimux.ipc.Trouble } {
+    if p.data.len() > 0 { d.expect_ok(.Write { tab: tab.clone(), data: p.data.clone() })? }
+    if !enter { return p.data.len() }
+    if p.pasted { std.sys.Clock.sleep(std.time.millis(PASTE_SETTLE_MS)) }
+    d.expect_ok(.Write { tab: tab.clone(), data: "\r" })?
+    p.data.len() + 1
+}
+
+/// How a turn ended.
+@derive(Eq, Show)
+pub enum Turn {
+    Completed,
+    Question { kind: str, text: str, options: Option<Vec<str>> },
+    Error { message: str },
+    Timeout,
+}
+
+/// Waits for a tab's turn to end or its assistant to ask. An end counts only once work was seen to
+/// start, so that the idleness from before a prompt is not taken for its answer; `working` says it
+/// has. With a payload, submits it first, and the time told is counted from there.
+pub fn await_turn(mut d: aimux.ipc.Client, tab: str, working: bool, submit: Option<Payload>, timeout_ms: u64) -> (Turn, u64) needs { System } fails { aimux.ipc.Trouble } {
+    let start = clock_ms()
+    let deadline = after_ms(timeout_ms)
+    let seen = working
+    if submit is .Some(p) {
+        drain(mut d)?
+        try {
+            let _ = write(mut d, tab, p, true)?
+        } catch {
+            aimux.ipc.Trouble.Refused { message } => return (.Error { message }, clock_ms() - start)
+            e => fail e
+        }
+        start = clock_ms()
+    }
+    loop {
+        let .Some(event) = d.next_event(.Some(deadline))? else { return (.Timeout, clock_ms() - start) }
+        match event {
+            .TabStatus { tab: t, status, .. } => if t == tab && status is .Working { seen = true }
+            .TabTurnComplete { tab: t, .. } => if t == tab && seen { return (.Completed, clock_ms() - start) }
+            .TabQuestion { tab: t, kind, prompt, options, .. } => {
+                // May come before any work: the assistant asks first.
+                if t == tab {
+                    return (.Question { kind: kind.clone(), text: prompt.clone(), options: options.clone() }, clock_ms() - start)
+                }
+            }
+            .TabExit { tab: t, exit_code } => if t == tab { return (.Error { message: "exit $exit_code" }, clock_ms() - start) }
+            .TabError { tab: t, message } => if t == tab { return (.Error { message: message.clone() }, clock_ms() - start) }
+            _ => {}
+        }
+    }
+}
+
+/// The question on the screen of a tab that already waits on the user: its event has come and gone.
+pub fn question_of(t: aimux.ipc.Tab) -> Turn {
+    let lines = tail(screen_lines(t.viewport, true), QUESTION_LINES)
+    .Question { kind: "question", text: std.text.join(lines, "\n"), options: .None }
+}
+
+pub fn Turn.code(t: Turn) -> u8 {
+    match t {
+        .Completed => OK
+        .Question { .. } => QUESTION
+        .Error { .. } => RUNTIME
+        .Timeout => TIMEOUT
+    }
+}
+
+/// `{"durationMs":…,"outcome":…}`; workers call the second one `status`.
+pub fn Turn.to_json(t: Turn, ms: u64, label: str) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.number("durationMs", ms.to_i64())
+    match t {
+        .Completed => o.text(label, "completed")
+        .Timeout => o.text(label, "timeout")
+        .Error { message } => {
+            o.text("error", message)
+            o.text(label, "error")
+        }
+        .Question { kind, text, options } => {
+            o.text("kind", kind)
+            if options is .Some(list) { o.texts("options", list) }
+            o.text("question", text)
+            o.text(label, "question")
+        }
+    }
+    o.finish()
+}
+
+/// The text of a screen, row by row; `None` for no screen.
+pub fn screen_lines(viewport: Option<str>, trim: bool) -> Vec<str> {
+    let .Some(json) = viewport else { return [] }
+    lines_of(aimux.ipc.parse_screen(std.bytes.of_str(json).view_of()) ?? aimux.ipc.Screen {}, trim)
+}
+
+pub fn lines_of(s: aimux.ipc.Screen, trim: bool) -> Vec<str> {
+    [if trim { l.text().trim_end() } else { l.text() } for l in s.lines]
+}
+
+/// The last `n` rows, blank ones at the end left out; all of them when `n` is 0.
+pub fn tail(lines: Vec<str>, n: u64) -> Vec<str> {
+    let end = lines.len()
+    while end > 0 && lines[end - 1].trim().len() == 0 { end -= 1 }
+    let from = if n == 0 || end <= n { 0 } else { end - n }
+    let out: Vec<str> = []
+    for i in from..end { out.push(lines[i].clone()) }
+    out
+}

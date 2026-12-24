@@ -1,0 +1,119 @@
+/// `--help`, at every level.
+namespace aimux.cli
+
+const CODES: str = """
+Exit codes:
+  0    success
+  2    usage error (bad flags, unknown command, missing argument)
+  3    runtime error (server replied with error, command failed)
+  4    daemon unreachable (socket missing and autostart failed)
+  10   question (tab run / tab await: worker is blocked on a question/permission)
+  11   pending submit (worker holds an unsubmitted prompt — see `worker submit`)
+  124  timeout (tab run, tab await, tab wait, tab tail --timeout, project switch --wait)
+"""
+
+const CONTRACT: str = """
+Output contract:
+  stdout  one JSON object per command (NDJSON for `tab tail`, `tab wait`)
+  stderr  human-readable error lines, prefixed with `aimux:`
+"""
+
+const TOP: str = """
+aimux — terminal multiplexer and agent-friendly control plane.
+
+Usage:
+  aimux                                      Start the interactive TUI
+  aimux <group> <verb> [flags] [args]
+  aimux <group> --help                        List verbs in a group
+  aimux <group> <verb> --help                 Show flags/args for a verb
+
+Groups:
+
+"""
+
+const BOTTOM: str = """
+
+Env:
+  AIMUX_PROFILE                  Runtime profile (state dir, socket paths); --profile overrides.
+  AIMUX_PROJECT                Pin the target project (id or name); --project overrides.
+
+Agent recipe:
+  # create an isolated named worker, dispatch, and await one structured outcome
+  # --project pins the target repo so a UI project switch cannot redirect it
+  aimux worker run --project myrepo --name fixup --assistant claude "explain this repo"
+
+Plugins:
+  aimux plugin link ./my-plugin      Register a local plugin
+
+Maintenance:
+  aimux doctor | update | restart-daemon | restart-terminal-manager | version
+
+Shell completion:
+  Installed automatically on first launch (AIMUX_NO_COMPLETION_INSTALL=1 opts out).
+  aimux completion install | aimux completion <bash|zsh|fish>
+"""
+
+/// Padded to `width` characters.
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    for _ in std.text.char_count(s)..width { out.push(" ") }
+    out
+}
+
+priv fn signature(group: str, verb: str) -> str {
+    let out: str = "aimux $group $verb"
+    for a in args_of("$group $verb") { out.push(if a.2 { " <${a.1}>" } else { " [${a.1}]" }) }
+    out
+}
+
+priv fn flag_line(f: (str, str, str, str, str)) -> str {
+    let hint = match f.2 {
+        "boolean" => ""
+        "number" => " <n>"
+        "optional-string" => "[=<${f.1}>]"
+        _ => " <${f.1}>"
+    }
+    "${pad("  --${f.1}$hint", 32)}${f.4}\n"
+}
+
+/// The groups, in the order of the first command of each.
+pub fn groups() -> Vec<str> {
+    let out: Vec<str> = []
+    for c in COMMANDS { if !out.contains(c.0) { out.push(c.0.clone()) } }
+    out
+}
+
+pub fn help() -> str {
+    let out: str = TOP.clone()
+    for g in groups() {
+        out.push("  $g\n")
+        for c in COMMANDS { if c.0 == g { out.push("    ${pad(signature(g, c.1), 46)} ${c.2}\n") } }
+        out.push("\n")
+    }
+    out.push("Shared flags (accepted by every command):\n")
+    for f in SHARED { out.push(flag_line(f)) }
+    out.push("\n$CONTRACT\n$CODES$BOTTOM")
+    out
+}
+
+pub fn group_help(group: str) -> str {
+    let n: u64 = 0
+    for c in COMMANDS { if c.0 == group { n += 1 } }
+    let out: str = "aimux $group — $n verb${if n == 1 { "" } else { "s" }}\n\nUsage:\n  aimux $group <verb> [flags] [args]\n  aimux $group <verb> --help    Show flags/args for a verb\n\nVerbs:\n"
+    for c in COMMANDS { if c.0 == group { out.push("  ${pad(signature(group, c.1), 46)} ${c.2}\n") } }
+    out.push("\n")
+    out
+}
+
+pub fn command_help(group: str, verb: str) -> str {
+    let summary: str = ""
+    for c in COMMANDS { if c.0 == group && c.1 == verb { summary = c.2.clone() } }
+    let out: str = "${signature(group, verb)}\n\n  $summary\n\nFlags:\n"
+    let own: str = ""
+    for f in FLAGS { if f.0 == "$group $verb" && f.1 != "project" { own.push(flag_line(f)) } }
+    out.push(if own.len() == 0 { "  (this command takes only the shared flags)\n" } else { own })
+    out.push("\nShared flags:\n")
+    for f in SHARED { out.push(flag_line(f)) }
+    out.push("\n$CONTRACT\n$CODES")
+    out
+}
