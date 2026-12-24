@@ -106,3 +106,30 @@ test "only a branch is looked for on origin" {
         assert resolve("$dir/c", "origin/$head") is .None
     }
 }
+
+test "cleaning up branches keeps the one whose work is nowhere else" {
+    provide { std.sys.Host } {
+        let dir = pair("prune")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "git branch aimux/merged; git checkout -qb aimux/own; echo x > x; git add x; git commit -qm x; git checkout -q main")
+        assert prune_orphans("$dir/t") == 1
+        assert sh("$dir/t", "git branch --list 'aimux/*'") == "aimux/own"
+    }
+}
+
+test "removing by force spares a locked worktree, and the directory of them all" {
+    provide { std.sys.Host } {
+        let dir = pair("force")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        provide { aimux.env.With([("HOME", dir.clone())]) } {
+            let top = aimux.worktrees.root()
+            let one = "$top/p/red"
+            let _ = sh("$dir/t", "mkdir -p '$top/p'; git worktree add -q -b r '$one'; echo mine > '$one/work'; git worktree lock '$one'")
+            for path in [one.clone(), "$top/p", top.clone()] { assert (try remove_worktree("$dir/t", path, true)).is_err() }
+            assert sh(one, "cat work") == "mine"
+            let _ = sh("$dir/t", "git worktree unlock '$one'; rm '$one/.git'")
+            remove_worktree("$dir/t", one, true)?
+            assert !aimux.files.exists(one)
+        }
+    }
+}
