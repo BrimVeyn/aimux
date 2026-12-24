@@ -95,7 +95,7 @@ priv const SOUNDS: [str; 7] = ["wav", "m4a", "mp3", "aiff", "aif", "ogg", "flac"
 pub fn sound_path(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if id == "" || id == "off" { return .None }
     if id == "plane" || id == "bell" || id == "ding" {
-        let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+        let here = std.path.parent(aimux.proc.own_path()) ?? "."
         for dir in ["$here/../share/aimux", "$here/assets"] {
             if aimux.files.exists("$dir/sounds/$id.wav") { return .Some("$dir/sounds/$id.wav") }
         }

@@ -108,7 +108,7 @@ priv fn Ui.open_plugin_pane(mut u: Ui, p: aimux.plugins.Plugin, x: aimux.plugins
     let tab = u.new_tab("terminal", u.app.active_workspace().map { move it => it.id.clone() })
     let id = tab.id.clone()
     tab.title = x.title.clone() ?? x.id.clone()
-    let words: Vec<str> = [std.sys.Process.self_path() ?? "aimux", "plugin-pane", p.id.clone(), x.id.clone()]
+    let words: Vec<str> = [aimux.proc.own_path(), "plugin-pane", p.id.clone(), x.id.clone()]
     if dir != "" { words.push(dir) }
     tab.command = std.text.join([quoted(w) for w in words], " ")
     u.app.add_tab(move tab)

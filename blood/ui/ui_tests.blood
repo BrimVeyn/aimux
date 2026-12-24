@@ -13,9 +13,10 @@ test "folders and names match by their letters in order" {
     assert is_like("README", "readme") && is_like("README", "READ") && !is_like("readme", "Read")
 }
 
-test "only a later release is newer" {
-    assert is_newer("1.10.0", "1.9.9") && is_newer("2.0.0", "1.99.99") && is_newer("1.2.4-beta.1", "1.2.3")
-    assert !is_newer("1.2.3", "1.2.3") && !is_newer("1.2.2", "1.2.3") && !is_newer("1.2", "1.1.0") && !is_newer("", "1.0.0")
+test "the clipboard program follows the system and the display" {
+    assert copiers("darwin", false, true).len() == 1 && copiers("darwin", false, true)[0][0] == "pbcopy"
+    assert copiers("linux", false, true)[0][0] == "wl-copy" && copiers("linux", false, false)[0][0] == "xclip"
+    assert copiers("linux", true, true)[0][0] == "clip.exe" && pasters("linux", true, false)[0][0] == "powershell.exe"
 }
 
 test "text wraps between words and never past the width" {

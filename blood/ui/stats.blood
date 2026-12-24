@@ -45,6 +45,8 @@ fn Ui.show_stats_page(mut u: Ui, index: i64) {
     let to = std.num.clamp(index, 0, aimux.usage.page_names().len().to_i64() - 1).to_u64()
     if to == u.stats.page { return }
     u.stats.page = to
+    u.stats.day = ""
+    u.stats.color = ""
     u.stats.scroll = Scroll {}
 }
 
@@ -178,10 +180,14 @@ priv fn Paint.tiles(i: Paint, tiles: Vec<aimux.usage.Tile>, usable: i64) -> Line
     let out = Line {}
     let each = usable / std.num.max(1, tiles.len().to_i64())
     for t in tiles {
-        let used = std.text.str_width("${t.glyph} ${t.label} ").to_i64()
+        // Where it is tight the name gives way: the number is what one came for.
+        let value = std.text.str_width(t.value).to_i64()
+        let room = each - 1 - value
+        let label = if std.text.str_width(t.label).to_i64() + 3 <= room { t.label.clone() } else { cut(t.label, room - 3) }
+        let name = if label == "" || label == "…" { "" } else { "$label " }
         out.bits.push(bit("${t.glyph} ", i.p.primary))
-        out.bits.push(bit("${t.label} ", i.p.muted))
-        out.bits.push(bit(pad_to(cut(t.value, each - used), each - used), i.p.text))
+        out.bits.push(bit(name, i.p.muted))
+        out.bits.push(bit(pad_to(t.value, each - 2 - std.text.str_width(name).to_i64()), i.p.text))
     }
     out
 }

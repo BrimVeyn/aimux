@@ -1,6 +1,7 @@
 // One UI under comparison: a program in a terminal with a throwaway home, and what a test can do to it.
 import { Terminal } from '@xterm/headless'
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -197,6 +198,9 @@ done
     }
   }
 
+  /** On top of the environment both sides get. */
+  extra: Record<string, string> = {}
+
   env(): Record<string, string> {
     return {
       AIMUX_DISABLE_UPDATE_CHECK: '1',
@@ -213,6 +217,7 @@ done
       TERM: 'xterm-256color',
       TERM_PROGRAM: 'ghostty',
       XDG_RUNTIME_DIR: join(this.root, 'r'),
+      ...this.extra,
     }
   }
 
@@ -337,6 +342,78 @@ done
     this.write('../../../.cache/aimux/ai-usage.json', {
       claude: quota('claude', 64),
       codex: quota('codex', 12),
+    })
+  }
+
+  /** Two linked plugins: the example with readouts, and one with a pane, a command and keys. */
+  plugins(): void {
+    cpSync(join(import.meta.dir, '../examples/plugins/turns'), join(this.root, 'turns'), {
+      recursive: true,
+    })
+    const kit = join(this.root, 'kit')
+    mkdirSync(kit)
+    const manifest = {
+      apiVersion: 1,
+      commands: [
+        { command: ['./kit.sh', 'note'], id: 'note', title: 'Take a note' },
+        { command: ['./kit.sh', 'fail'], id: 'fail', title: 'Go wrong' },
+      ],
+      config: {
+        loud: { default: false, label: 'Loud', type: 'boolean' },
+        token: { label: 'Token', secret: true, type: 'string' },
+      },
+      contributes: {
+        keymaps: [
+          {
+            action: 'note',
+            description: 'Take a note',
+            id: 'note',
+            key: '<leader>y',
+            mode: 'navigation',
+          },
+          {
+            action: 'fail',
+            description: 'Go wrong',
+            id: 'fail',
+            key: '<leader>Y',
+            mode: 'navigation',
+          },
+          {
+            action: 'log',
+            description: 'Show the log',
+            id: 'show',
+            key: '<leader>o',
+            mode: 'navigation',
+          },
+          { action: 'log', description: 'Never bound', id: 'never', key: '?', mode: 'navigation' },
+        ],
+      },
+      id: 'test.kit',
+      name: 'Kit',
+      panes: [{ command: ['./kit.sh', 'log'], cwd: 'workspace', id: 'log', title: 'Kit log' }],
+      version: '0.1.0',
+    }
+    writeFileSync(join(kit, 'aimux-plugin.json'), JSON.stringify(manifest))
+    writeFileSync(
+      join(kit, 'kit.sh'),
+      `#!/bin/sh
+case "$1" in
+note) echo "$AIMUX_CONTEXT_JSON" | sed 's/.*"projectId":"\\([^"]*\\)".*/noted in \\1/' >> "$AIMUX_PLUGIN_STATE_DIR/log" ;;
+fail) echo "it went wrong" >&2; exit 3 ;;
+log) echo "log of $AIMUX_PLUGIN_ID in $(basename "$PWD"), $AIMUX_PLUGIN_CONFIG"; cat "$AIMUX_PLUGIN_STATE_DIR/log"; read a ;;
+esac
+`,
+      { mode: 0o755 }
+    )
+    const entry = (id: string, dir: string): object => ({
+      enabled: true,
+      id,
+      path: join(this.root, dir),
+      source: 'link',
+    })
+    this.write('aimux-plugins.json', {
+      plugins: [entry('aimux-examples.turns', 'turns'), entry('test.kit', 'kit')],
+      version: 1,
     })
   }
 

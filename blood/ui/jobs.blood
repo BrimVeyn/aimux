@@ -53,7 +53,7 @@ pub enum Job {
     /// Fills in a snippet: its shell variables and the clipboard.
     Expand { tab: str, content: str, vars: Vec<aimux.catalog.SnippetVar>, values: Vec<(str, str)>, clipboard: bool },
     PruneBranches { repos: Vec<str> },
-    CheckUpdate { current: str },
+    CheckUpdate,
     /// Copies to the system's clipboard.
     Copy { text: str },
     Run { argv: Vec<str>, cwd: str, about: str },
@@ -191,7 +191,7 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
                 let text = if said.ok() { said.stdout.clone() } else { "" }
                 all.push((v.name.clone(), if v.trim ?? true { text.trim().clone() } else { text }))
             }
-            if clipboard { all.push(("clipboard", aimux.proc.run(["pbpaste"], "").stdout)) }
+            if clipboard { all.push(("clipboard", paste_from_system())) }
             // The local time, which only the system knows.
             let now = aimux.proc.run(["date", "+%Y %m %d %H %M %S"], "").stdout.trim().split(" ")
             let (text, caret) = aimux.input.expand(content, all, now)
@@ -202,22 +202,9 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
             for r in repos { count += aimux.git.prune_orphans(r) }
             .Pruned { count }
         }
-        .CheckUpdate { current } => {
-            let said = aimux.proc.run_spec(aimux.proc.Spec {
-                argv: ["curl", "-fsS", "--max-time", "5", "https://registry.npmjs.org/@brimveyn/aimux/latest"], timeout_ms: 6000,
-            })
-            if !said.ok() { return .Nothing }
-            let v = std.json.Value.parse(said.stdout) ?? { return .Nothing }
-            let latest = aimux.json.get_text(v, "version") ?? ""
-            if is_newer(latest, current) { .Update { latest } } else { .Nothing }
-        }
+        .CheckUpdate => if aimux.cli.newer_release() is .Some(latest) { .Update { latest } } else { .Nothing }
         .Copy { text } => {
-            for argv in copiers(std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_)) {
-                if std.sys.which(argv[0], .BinaryOnly) is .None { continue }
-                let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: argv.clone(), stdin: text.clone(), timeout_ms: 5000 })
-                return .Nothing
-            }
-            .Failed { message: "Copy failed: install xclip, wl-clipboard, or xsel" }
+            if copy_to_system(text) is .Some(message) { .Failed { message } } else { .Nothing }
         }
         .RunCommand { spec, about } => {
             let said = aimux.proc.run_spec(spec)
@@ -248,17 +235,6 @@ pub fn dial(replace: bool) -> Answer
     }
 }
 
-/// What puts text on the clipboard, best first. On WSL that is the Windows one.
-pub fn copiers(wayland: bool) -> Vec<Vec<str>> {
-    let wl: Vec<str> = ["wl-copy"]
-    let x: Vec<Vec<str>> = [["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
-    let out: Vec<Vec<str>> = [["pbcopy"], ["clip.exe"]]
-    if wayland { out.push(wl.clone()) }
-    for c in x { out.push(c.clone()) }
-    if !wayland { out.push(wl.clone()) }
-    out
-}
-
 /// `afplay` is the Mac's; elsewhere the first of the others that is installed.
 const PLAYERS: [str; 5] = ["afplay", "paplay", "aplay", "ffplay", "mpv"]
 
@@ -273,19 +249,6 @@ pub fn player_args(bin: str, path: str, volume: f64) -> Vec<str> {
         "mpv" => [bin.clone(), "--no-video", "--really-quiet", "--volume=${percent.to_i64()}", file],
         _ => [bin.clone(), file],
     }
-}
-
-/// Whether version `a` comes after `b`; a pre-release counts as its release.
-pub fn is_newer(a: str, b: str) -> bool {
-    let left = a.split(".")
-    let right = b.split(".")
-    if left.len() < 3 { return false }
-    for i in 0..3 {
-        let x = std.num.parse_u64((left[i].split("-")).get_cloned(0) ?? "") ?? 0
-        let y = std.num.parse_u64((right.get_cloned(i) ?? "0").split("-").get_cloned(0) ?? "") ?? 0
-        if x != y { return x > y }
-    }
-    false
 }
 
 priv fn measure(m: Measure) -> Option<Drift> needs { std.sys.Process, std.sys.Env } {

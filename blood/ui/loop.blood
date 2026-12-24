@@ -100,7 +100,7 @@ priv fn load(version: str) -> Ui needs { Local } {
         u.open_picker()
     }
     if (aimux.env.get("AIMUX_DISABLE_UPDATE_CHECK") ?? "") != "1" && aimux.paths.profile() != "dev" {
-        u.start(.CheckUpdate { current: version.clone() })
+        u.start(.CheckUpdate)
     }
     if !u.prefs.pruned_branches() {
         let repos: Vec<str> = []
@@ -198,15 +198,11 @@ priv fn serve_dials(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answe
 
 /// After the terminal is the shell's again.
 priv fn finish(end: Ending) -> u8 needs { std.sys.Process, std.sys.Stdio } {
-    let .Update { version } = end else { return 0 }
-    std.sys.Stdio.write_out("\nUpdating aimux to $version...\n") ?? ()
-    let code = run_here(["bun", "install", "-g", "@brimveyn/aimux@$version", "@brimveyn/aimux-config@latest"], "")
-    if code != 0 {
-        std.sys.Stdio.eprintln("Update failed (exit code $code).")
-        return 1
-    }
-    std.sys.Stdio.write_out("Updated. Run `aimux` to start the new version.\n") ?? ()
-    0
+    if end is .Quit { return 0 }
+    std.sys.Stdio.write_out("\n") ?? ()
+    let code = run_here([aimux.proc.own_path(), "update"], "")
+    if code == 0 { std.sys.Stdio.write_out("Run `aimux` to start the new version.\n") ?? () }
+    std.num.clamp(code, 0, 255).to_u8()
 }
 
 /// Runs a program in this terminal and waits for it.

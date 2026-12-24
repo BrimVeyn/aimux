@@ -1,0 +1,71 @@
+/// The system's clipboard, through whichever program reaches it. The terminal is told as well, which is what works
+/// over ssh.
+namespace aimux.ui
+
+/// What puts text on the clipboard, best first. On WSL that is the Windows one: it is where the user pastes.
+pub fn copiers(system: str, is_wsl: bool, has_wayland: bool) -> Vec<Vec<str>> {
+    if system == "darwin" { return [["pbcopy"]] }
+    let out: Vec<Vec<str>> = []
+    if is_wsl { out.push(["clip.exe"]); out.push(["/mnt/c/Windows/System32/clip.exe"]) }
+    if has_wayland { out.push(["wl-copy"]) }
+    out.push(["xclip", "-selection", "clipboard"])
+    out.push(["xsel", "--clipboard", "--input"])
+    if !has_wayland { out.push(["wl-copy"]) }
+    out
+}
+
+/// What reads it, best first.
+pub fn pasters(system: str, is_wsl: bool, has_wayland: bool) -> Vec<Vec<str>> {
+    if system == "darwin" { return [["pbpaste"]] }
+    let out: Vec<Vec<str>> = []
+    if is_wsl { out.push([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard"]) }
+    if has_wayland { out.push(["wl-paste", "--no-newline"]) }
+    out.push(["xclip", "-selection", "clipboard", "-o"])
+    out.push(["xsel", "--clipboard", "--output"])
+    if !has_wayland { out.push(["wl-paste", "--no-newline"]) }
+    out
+}
+
+const POWERSHELL: str = "powershell.exe"
+
+priv fn system() -> str { if std.os.target() is .MacOs { "darwin" } else { "linux" } }
+
+priv fn has(name: str) -> bool needs { std.sys.Env } { (std.sys.Env.var(name) ?? "") != "" }
+
+priv fn is_wsl() -> bool needs { std.sys.Env, std.sys.Fs } {
+    if system() == "darwin" { return false }
+    if has("WSL_DISTRO_NAME") || has("WSL_INTEROP") { return true }
+    std.text.ascii_lower_str(aimux.files.read("/proc/version") ?? "").contains("microsoft")
+}
+
+priv fn installed(all: Vec<Vec<str>>) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs } {
+    for argv in all {
+        let there = if argv[0].contains("/") { aimux.files.exists(argv[0]) } else { std.sys.which(argv[0], .BinaryOnly) is .Some(_) }
+        if there { return .Some(argv.clone()) }
+    }
+    .None
+}
+
+/// Why it could not, if it could not.
+pub fn copy_to_system(text: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let mac = system() == "darwin"
+    let .Some(argv) = installed(copiers(system(), is_wsl(), has("WAYLAND_DISPLAY"))) else {
+        return .Some(if mac { "Copy failed: pbcopy not found" } else { "Copy failed: install xclip, wl-clipboard, or xsel" })
+    }
+    // Some leave a process behind that serves the clipboard. It must not hold our pipes open, or this would wait for it.
+    let words: Vec<str> = ["/bin/sh", "-c", "exec \"$$@\" >/dev/null 2>&1", "sh"]
+    for w in argv { words.push(w.clone()) }
+    let said = aimux.proc.run_spec(aimux.proc.Spec { argv: words, stdin: text.clone(), timeout_ms: 5000 })
+    if said.ok() { .None } else { .Some("Copy failed") }
+}
+
+pub fn paste_from_system() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(argv) = installed(pasters(system(), is_wsl(), has("WAYLAND_DISPLAY"))) else { return "" }
+    let windows = argv[0] == POWERSHELL
+    let said = aimux.proc.run_spec(aimux.proc.Spec { argv, timeout_ms: 5000 })
+    if !said.ok() { return "" }
+    if !windows { return said.stdout.clone() }
+    // It ends every line the Windows way, and adds one of its own.
+    let text = said.stdout.replace("\r\n", "\n")
+    if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text }
+}

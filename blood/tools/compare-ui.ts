@@ -94,7 +94,11 @@ try {
     const sides = [
       new Side('ts', [process.execPath, entry], dir, cols, rows),
       new Side('bl', [installed], dir, cols, rows),
-    ].filter((x) => only === undefined || (only === 'ts') === (x.name === 'ts'))
+    ].filter((x) =>
+      s.alone === true
+        ? x.name === 'bl' && only !== 'ts'
+        : only === undefined || (only === 'ts') === (x.name === 'ts')
+    )
     try {
       for (const x of sides) {
         const left = {
@@ -132,7 +136,7 @@ try {
             }
           })
         )
-        if (show || sides.length === 1) {
+        if (show || only !== undefined) {
           for (const x of sides) say(`--- ${name}/${step} (${x.name})\n${x.text().join('\n')}`)
         }
         if (sides.length === 2)

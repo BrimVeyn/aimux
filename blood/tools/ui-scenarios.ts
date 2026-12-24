@@ -70,7 +70,13 @@ const terminalTab: Step[] = [
 ]
 export const scenarios: Record<
   string,
-  { files?: Record<string, unknown>; bars?: string[]; prepare?: (s: Side) => void; steps: Step[] }
+  {
+    alone?: boolean
+    files?: Record<string, unknown>
+    bars?: string[]
+    prepare?: (s: Side) => void
+    steps: Step[]
+  }
 > = {
   activity: {
     steps: [
@@ -457,6 +463,42 @@ export const scenarios: Record<
       ['left', ESC],
     ],
   },
+  plugins: {
+    alone: true,
+    prepare: (s) => {
+      s.write('aimux-projects.json', catalog)
+      s.plugins()
+    },
+    steps: [
+      start,
+      ['readouts', async () => Bun.sleep(800), 'turns today'],
+      ['note', '\x17y'],
+      ['gone wrong', '\x17Y', 'it went wrong'],
+      ['pane', '\x17o', 'log of test.kit'],
+      ['pane ended', 'x\r'],
+      ['settings', '\x1a\x17,', 'Search settings'],
+      ['search', '/loud'],
+      ['drawer', '\r'],
+      ['loud', ' '],
+      ['token', 'j\r'],
+      ['secret typed', 'hunter2'],
+      ['secret kept', '\r'],
+      ['key', 'j\r', 'Press a key'],
+      ['taken', '\x0e', 'Already bound'],
+      ['free', '\x7f\x17z'],
+      ['bound', '\r'],
+      ['closed', ESC],
+      ['new key', '\x17z'],
+      ['pane again', '\x17o', 'loud'],
+      [
+        'edited by hand',
+        async (s) => {
+          s.write('aimux.toml', '[[plugins]]\nid = "aimux-examples.turns"\nenabled = false\n')
+          await Bun.sleep(5500)
+        },
+      ],
+    ],
+  },
   programs: {
     steps: [
       start,
@@ -729,6 +771,34 @@ export const scenarios: Record<
       ...Array.from({ length: 33 }, (_, i): Step => [`dark ${i + 1}`, '\x1b[B']),
       ['light', '\x0c'],
       ...Array.from({ length: 33 }, (_, i): Step => [`light ${i + 1}`, '\x1b[B']),
+    ],
+  },
+  update: {
+    alone: true,
+    prepare: (s) => {
+      const [system, arch] = [process.platform, process.arch]
+      const name = `aimux-${system}-${arch}.tar.gz`
+      s.write('release.json', {
+        assets: [{ browser_download_url: 'file:///nowhere', digest: '', name }],
+        tag_name: 'v99.1.0',
+      })
+      s.write('aimux-projects.json', catalog)
+      s.extra = {
+        AIMUX_DISABLE_UPDATE_CHECK: '0',
+        AIMUX_RELEASE_API: `file://${s.config}/release.json`,
+      }
+    },
+    steps: [
+      start,
+      ['offered', async () => Bun.sleep(500), '99.1.0'],
+      [
+        'run',
+        (s) => {
+          s.leaving = true
+          s.keys('\r')
+        },
+        'Update failed',
+      ],
     ],
   },
   workspaces: {
