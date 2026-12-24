@@ -5,7 +5,7 @@ namespace aimux.daemon
 /// Why a change was not made.
 pub struct Denied { pub message: str }
 
-priv fn deny(message: str) fails { Denied } { fail Denied { message: message.clone() } }
+fn deny(message: str) fails { Denied } { fail Denied { message: message.clone() } }
 
 priv fn save(projects: Vec<aimux.catalog.ProjectRecord>) needs { std.sys.Env, std.sys.Fs } fails { Denied } {
     try {

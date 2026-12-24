@@ -570,6 +570,22 @@ would, and exits 2 for one that does not exist.
 
 Each bar comes with its `widgets`: `{ id, label, visible, grow, renderable }`.
 
+### `aimux server`
+
+```
+aimux server list [--workspace ID] [--all-projects]
+-> { servers: [{ address, port, hosts, speaks: "http" | "https" | "other" | "unknown", program, pid,
+     tabId, tabTitle, workspaceId, projectId, project, branch, path }] }
+```
+
+What the programs started in the tabs listen on: every port, not only the web servers the
+[interface](../guide/servers.md) shows. `path` is the folder of the workspace. `hosts` holds `*` for a
+server that answers on every address of the machine. Look a port up here rather than guess it: with
+several agents at work, `5173` may be another branch's.
+
+Without `--all-projects`, only the target project's servers. With it, those of every project the
+daemon has open.
+
 ### `aimux profile`
 
 ```

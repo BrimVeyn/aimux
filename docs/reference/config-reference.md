@@ -302,6 +302,7 @@ left out.
 | `open-rename-selected-project`           |                                  |                                    |
 | `open-selected-git-file-in-editor`       |                                  | Open in editor                     |
 | `open-selected-snippet-source-in-editor` |                                  | Open source file                   |
+| `open-server`                            |                                  | Open the workspace's server        |
 | `open-settings-search`                   |                                  | Search settings                    |
 | `open-snippet-editor`                    |                                  |                                    |
 | `open-workspace-move`                    |                                  | Move workspace                     |

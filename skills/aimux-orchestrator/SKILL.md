@@ -118,6 +118,8 @@ default when writes may overlap or scope is uncertain.
 
 Read `references/review.md` before accepting the first unit.
 
+- Before opening or testing a dev server, find its address with `aimux server list`: another
+  workspace may hold the usual port.
 - `completed` means the turn ended, not that the change is correct.
 - Never accept a failing or unrun verification gate.
 - Cap correction attempts at three; then escalate with evidence.

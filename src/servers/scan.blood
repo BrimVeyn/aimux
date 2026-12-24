@@ -1,0 +1,273 @@
+/// Which TCP ports the programs in the tabs listen on, asked of the system itself. A program is known by
+/// the `AIMUX_PANE_ID` it inherited, so one that left its terminal is still found; the few that keep
+/// their environment to themselves (Apple's own, on macOS) belong where their parent does.
+namespace aimux.servers
+
+/// Nobody runs more of either.
+const MOST_PROCESSES: u64 = 8192
+const MOST_FILES: u64 = 4096
+const MARK: str = "AIMUX_PANE_ID="
+/// macOS gives the end of a longer one, which is where the environment is.
+const ENVIRONMENT_MAX: u64 = 262144
+
+/// A port somebody listens on.
+@derive(Eq, Show)
+pub struct Listener {
+    pub tab: str,
+    pub pid: i32,
+    /// The program's name.
+    pub name: str,
+    /// As in a URL: `127.0.0.1`, `[::1]`; `*` for any.
+    pub host: str,
+    pub port: u16,
+}
+
+/// A process, as the system lists it.
+struct Process {
+    pid: i32,
+    parent: i32,
+    name: str,
+    /// With the pid, what tells it from an earlier one.
+    since: u64,
+}
+
+struct Known {
+    since: u64,
+    name: str,
+    tab: str,
+}
+
+/// Looks at the processes, and remembers what they told of themselves.
+pub struct Scanner {
+    /// The tab named in each process's environment, or "".
+    known: Map<i32, Known> = Map.new(),
+}
+
+/// Everything the tabs of `mine` listen on.
+pub fn Scanner.scan(mut s: Scanner, mine: Vec<str>) -> Vec<Listener> needs { aimux.paths.Posix, std.sys.Fs } {
+    let all = processes()
+    let now: Map<i32, Known> = Map.new()
+    let parents: Map<i32, i32> = Map.new()
+    for p in all {
+        parents.insert(p.pid, p.parent)
+        let before: Option<str> = .None
+        if s.known.get_view(p.pid) is .Some(k) && k.since == p.since && k.name == p.name { before = .Some(k.tab.clone()) }
+        now.insert(p.pid, Known { since: p.since, name: p.name.clone(), tab: before ?? tab_of(p.pid) })
+    }
+    s.known = move now
+    let out: Vec<Listener> = []
+    for p in all {
+        // The door for the hooks of an aimux started in a tab is no server of the user's.
+        if p.name == "aimux" { continue }
+        let tab = s.owner(p.pid, parents)
+        if tab == "" || !mine.contains(tab) { continue }
+        for (host, port) in listening(p.pid) {
+            let seen = out.any { l => l.port == port && l.host == host && l.tab == tab }
+            if !seen { out.push(Listener { tab: tab.clone(), pid: p.pid, name: p.name.clone(), host: host.clone(), port }) }
+        }
+    }
+    out
+}
+
+/// The tab a process belongs to: the one it names, or the first of its ancestors to name one.
+priv fn Scanner.owner(s: Scanner, pid: i32, parents: Map<i32, i32>) -> str {
+    let at = pid
+    for _ in 0..64u64 {
+        if s.known.get_view(at) is .Some(k) { if k.tab != "" { return k.tab.clone() } }
+        at = parents.get_cloned(at) ?? { return "" }
+        if at <= 1 { return "" }
+    }
+    ""
+}
+
+priv fn processes() -> Vec<Process> needs { aimux.paths.Posix, std.sys.Fs } {
+    if std.os.target() is .MacOs { mac_processes() } else { linux_processes() }
+}
+
+priv fn tab_of(pid: i32) -> str needs { aimux.paths.Posix, std.sys.Fs } {
+    if !(std.os.target() is .MacOs) {
+        let read: Vec<u8> = std.sys.Fs.read("/proc/$pid/environ") ?? []
+        return named_tab(read.view_of())
+    }
+    let out: Vec<u8> = std.Vec.filled(ENVIRONMENT_MAX, 0u8)
+    let size = ENVIRONMENT_MAX
+    // CTL_KERN, KERN_PROCARGS2.
+    if aimux.paths.Posix.sysctl([1, 49, pid], mut out, mut size, 0, 0) != 0 { return "" }
+    named_tab(out[0..std.num.min(size, out.len())])
+}
+
+/// The tab named among NUL-separated strings.
+pub fn named_tab(bytes: [u8]) -> str {
+    let of = std.bytes.of_str(MARK)
+    let mark = of.view_of()
+    let i: u64 = 0
+    while i + mark.len <= bytes.len {
+        if bytes[i] != mark[0] || (i > 0 && bytes[i - 1] != 0) || bytes[i..i + mark.len] != mark { i += 1; continue }
+        let from = i + mark.len
+        let to = from
+        while to < bytes.len && bytes[to] != 0 { to += 1 }
+        return std.text.from_utf8_slice(bytes[from..to]) ?? ""
+    }
+    ""
+}
+
+priv fn listening(pid: i32) -> Vec<(str, u16)> needs { aimux.paths.Posix, std.sys.Fs } {
+    if std.os.target() is .MacOs { mac_listening(pid) } else { linux_listening(pid) }
+}
+
+priv fn u32_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+priv fn u64_at(b: [u8], at: u64) -> u64 { u32_at(b, at).to_u64() | (u32_at(b, at + 4).to_u64() << 32) }
+
+// macOS -----------------------------------------------------------------------------------------
+
+/// `proc_bsdinfo`: its size, and where the parent, the name and the start are.
+const BSD_INFO: i32 = 3
+const BSD_SIZE: u64 = 136
+
+priv fn mac_processes() -> Vec<Process> needs { aimux.paths.Posix } {
+    let ids: Vec<u8> = std.Vec.filled(MOST_PROCESSES * 4, 0u8)
+    // PROC_UID_ONLY: the user's.
+    let n = aimux.paths.Posix.proc_listpids(4, aimux.paths.Posix.getuid(), mut ids)
+    let out: Vec<Process> = []
+    let info: [u8; 136] = [0; 136]
+    for i in 0..std.num.max(n, 0).to_u64() / 4 {
+        let pid = u32_at(ids.view_of(), i * 4).to_i32()
+        if pid <= 1 || aimux.paths.Posix.proc_pidinfo(pid, BSD_INFO, 0, mut info) < BSD_SIZE.to_i32() { continue }
+        let end: u64 = 48
+        while end < 64 && info[end] != 0 { end += 1 }
+        out.push(Process {
+            pid, parent: u32_at(info[0..136], 16).to_i32(), name: std.text.from_utf8_lossy(info[48..end]),
+            since: u64_at(info[0..136], 120) * 1000000 + u64_at(info[0..136], 128),
+        })
+    }
+    out
+}
+
+/// `socket_fdinfo`: its size, and where the kind, the family, the port, the address and the state are.
+const SOCKET_INFO: i32 = 3
+const SOCKET_SIZE: u64 = 792
+
+priv fn mac_listening(pid: i32) -> Vec<(str, u16)> needs { aimux.paths.Posix } {
+    let out: Vec<(str, u16)> = []
+    let files: Vec<u8> = std.Vec.filled(MOST_FILES * 8, 0u8)
+    // PROC_PIDLISTFDS
+    let n = aimux.paths.Posix.proc_pidinfo(pid, 1, 0, mut files)
+    let info: [u8; 792] = [0; 792]
+    for i in 0..std.num.max(n, 0).to_u64() / 8 {
+        // PROX_FDTYPE_SOCKET
+        if u32_at(files.view_of(), i * 8 + 4) != 2 { continue }
+        let fd = u32_at(files.view_of(), i * 8).to_i32()
+        if aimux.paths.Posix.proc_pidfdinfo(pid, fd, SOCKET_INFO, mut info) < SOCKET_SIZE.to_i32() { continue }
+        let b = info[0..792]
+        // TCP, and TSI_S_LISTEN.
+        if u32_at(b, 256) != 2 || u32_at(b, 344) != 1 { continue }
+        let port = (b[268].to_u16() << 8) | b[269].to_u16()
+        // An IPv4 address takes the last four of the sixteen bytes.
+        let host = if u32_at(b, 184) == 2 { v4_host(b[324..328]) } else { v6_host(b[312..328]) }
+        if port > 0 { out.push((host, port)) }
+    }
+    out
+}
+
+pub fn v4_host(b: [u8]) -> str {
+    if b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 { "*" } else { "${b[0]}.${b[1]}.${b[2]}.${b[3]}" }
+}
+
+pub fn v6_host(b: [u8]) -> str {
+    let zeros = true
+    for i in 0..10u64 { if b[i] != 0 { zeros = false } }
+    if zeros && b[10] == 255 && b[11] == 255 { return v4_host(b[12..16]) }
+    if zeros && b[10] == 0 && b[11] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 {
+        if b[15] == 0 { return "*" }
+        if b[15] == 1 { return "[::1]" }
+    }
+    let words: Vec<str> = []
+    for i in 0..8u64 { words.push(hex((b[i * 2].to_u64() << 8) | b[i * 2 + 1].to_u64())) }
+    "[${std.text.join(words, ":")}]"
+}
+
+priv fn hex(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let rest = n
+    loop {
+        let d = rest % 16
+        out = "${digits[d..d + 1]}$out"
+        rest = rest / 16
+        if rest == 0 { return out }
+    }
+}
+
+// Linux -----------------------------------------------------------------------------------------
+
+priv fn linux_processes() -> Vec<Process> needs { std.sys.Fs } {
+    let out: Vec<Process> = []
+    let none: Vec<std.sys.DirEntry> = []
+    for e in std.sys.Fs.list("/proc") ?? none {
+        let pid = std.num.parse_i64(e.name) ?? 0
+        if pid <= 1 { continue }
+        if read_stat(pid.to_i32(), aimux.files.read("/proc/$pid/stat") ?? "") is .Some(p) { out.push(move p) }
+    }
+    out
+}
+
+/// `/proc/PID/stat`: the name stands between brackets and may hold anything.
+fn read_stat(pid: i32, stat: str) -> Option<Process> {
+    let from = std.text.find(stat, "(") ?? { return .None }
+    let to = stat.len()
+    while to > from && stat.byte(to - 1) != ')' { to -= 1 }
+    if to <= from + 1 { return .None }
+    let rest = stat[to..stat.len()].trim().split(" ")
+    if rest.len() < 20 { return .None }
+    .Some(Process {
+        pid, parent: (std.num.parse_i64(rest[1]) ?? 0).to_i32(), name: stat[from + 1..to - 1].clone(), since: std.num.parse_u64(rest[19]) ?? 0,
+    })
+}
+
+priv fn linux_listening(pid: i32) -> Vec<(str, u16)> needs { std.sys.Fs } {
+    let sockets: Vec<str> = []
+    let none: Vec<std.sys.DirEntry> = []
+    for e in std.sys.Fs.list("/proc/$pid/fd") ?? none {
+        let to = std.sys.Fs.read_link("/proc/$pid/fd/${e.name}") ?? ""
+        if to.starts_with("socket:[") { sockets.push(to[8..to.len() - 1].clone()) }
+    }
+    let out: Vec<(str, u16)> = []
+    if sockets.len() == 0 { return out }
+    for table in ["tcp", "tcp6"] {
+        // Its own view, as it may be in a network of its own.
+        for (host, port, inode) in read_sockets(aimux.files.read("/proc/$pid/net/$table") ?? "") {
+            if sockets.contains(inode) { out.push((host.clone(), port)) }
+        }
+    }
+    out
+}
+
+/// The listening sockets of `/proc/net/tcp` or `tcp6`: host, port and inode.
+pub fn read_sockets(table: str) -> Vec<(str, u16, str)> {
+    let out: Vec<(str, u16, str)> = []
+    for l in table.lines() {
+        let words = l.split_whitespace()
+        if words.len() < 10 || words[3] != "0A" { continue }
+        let at = words[1].split(":")
+        if at.len() != 2 { continue }
+        let bytes: Vec<u8> = []
+        let hex = at[0].clone()
+        // Words of four bytes, each back to front.
+        for w in 0..hex.len() / 8 {
+            for i in 0..4u64 { bytes.push(byte_at(hex, w * 8 + (3 - i) * 2)) }
+        }
+        let port = (byte_at(at[1], 0).to_u16() << 8) | byte_at(at[1], 2).to_u16()
+        if bytes.len() == 4 { out.push((v4_host(bytes.view_of()), port, words[9].clone())) }
+        if bytes.len() == 16 { out.push((v6_host(bytes.view_of()), port, words[9].clone())) }
+    }
+    out
+}
+
+priv fn byte_at(hex: str, i: u64) -> u8 { if i + 1 < hex.len() { nibble(hex.byte(i)) * 16 + nibble(hex.byte(i + 1)) } else { 0 } }
+
+priv fn nibble(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { 0 }
+}

@@ -29,6 +29,8 @@ snippets, themes, and fully configurable keymaps.
   squash-move a workspace's work into another
 - the [git log](docs/guide/git-mode.md#git-log) of the repository you work in, full
   screen, one key from the diff of any commit
+- the [dev servers](docs/guide/servers.md) your tabs run, listed under their workspace, one click
+  from the browser
 - built-in help generated from the resolved keymap
 - theme picker with 34 built-in [themes](docs/guide/themes.md), each dark and light
 

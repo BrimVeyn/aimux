@@ -191,6 +191,8 @@ pub struct Ui {
     pub sounded_at: i64 = 0,
     pub settings: Settings = Settings {},
     pub stats: Stats = Stats {},
+    /// What runs in the tabs and listens on a port, as the daemon last said.
+    pub servers: Vec<aimux.servers.Server> = [],
     /// What the assistants last said of their quotas, and how many times they did.
     pub snapshots: Vec<aimux.usage.Snapshot> = [],
     pub snapshots_seen: u64 = 0,

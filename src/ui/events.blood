@@ -52,6 +52,7 @@ pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
             let outcome = u.answer(verb, payload)
             u.send(.UiReply { call: call.clone(), outcome })
         }
+        .Report { name, payload } => u.hear_report(name, payload),
         .TabQuestion { .. } | .ProjectSwitched { .. } | .Daemon { .. } | .Other { .. } => {}
     }
 }

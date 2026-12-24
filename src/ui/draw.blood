@@ -72,6 +72,9 @@ pub enum Spot {
     CloseStats,
     /// The quotas in the status bar.
     Quotas,
+    Server { address: str },
+    /// The servers of a workspace that has more than are listed.
+    Servers { workspace: str },
 }
 
 pub struct Hit {

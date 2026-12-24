@@ -117,6 +117,9 @@ pub fn get_text(v: std.json.Value, key: str) -> Option<str> {
     if v.get_view(key) is .Some(x) { x.as_str() } else { .None }
 }
 
+/// The text itself, or nothing for any other value.
+pub fn shown_text(v: std.json.Value) -> str { v.as_str() ?? "" }
+
 pub fn get_bool(v: std.json.Value, key: str) -> Option<bool> {
     if v.get_view(key) is .Some(x) { x.as_bool() } else { .None }
 }

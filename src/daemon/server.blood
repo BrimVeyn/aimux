@@ -6,12 +6,12 @@ namespace aimux.daemon
 priv const READ_CHUNK_CLIENT: u64 = 65536
 
 /// How often the screens are looked at for what the assistants are doing.
-priv const TICK_NS: u64 = 500000000
+const TICK_NS: u64 = 500000000
 
 /// A client this far behind is not reading any more.
 priv const MAX_BACKLOG: u64 = 67108864
 
-priv struct Client {
+struct Client {
     /// Names the connection for good, where a descriptor is soon used again.
     serial: u64,
     fd: i32,
@@ -27,7 +27,7 @@ priv struct Client {
 }
 
 /// What to do with the manager's answer to a request.
-priv enum Then {
+enum Then {
     Nothing,
     Ok,
     Attach { project: str },
@@ -38,7 +38,7 @@ priv enum Then {
     Sweep,
 }
 
-priv struct Pending {
+struct Pending {
     id: u64,
     kind: str,
     client: u64,
@@ -48,7 +48,7 @@ priv struct Pending {
 }
 
 /// A question on its way through a UI.
-priv struct Asked {
+struct Asked {
     call: str,
     verb: str,
     client: u64,
@@ -56,7 +56,7 @@ priv struct Asked {
     deadline: u64,
 }
 
-priv enum Whom {
+enum Whom {
     Everyone,
     /// Those that shook hands.
     Greeted,
@@ -65,7 +65,7 @@ priv enum Whom {
     Uis,
 }
 
-priv struct Server {
+struct Server {
     poll: std.sys.Poller,
     listener: i32,
     signals: i32,
@@ -86,6 +86,11 @@ priv struct Server {
     door: aimux.hooks.Door,
     hook_file: str,
     next_tick: u64,
+    board: aimux.servers.Board,
+    /// The servers as the UIs were last told.
+    board_said: str,
+    /// Who asked for the servers, and until when they wait for what is still being found out.
+    board_asked: Vec<(u64, str, u64)>,
 }
 
 /// Runs until told to stop. Returns 1 when another daemon already serves this profile.
@@ -154,6 +159,9 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
         door: move door,
         hook_file,
         next_tick: 0,
+        board: aimux.servers.Board {},
+        board_said: "[]",
+        board_asked: [],
     }
     s.watch_fd(s.listener, false)
     if signal_fd >= 0 { s.watch_fd(signal_fd, false) }
@@ -164,10 +172,11 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
     } catch {
         err => .Some(err),
     }
-    let Server { poll, clients, link, renamer, door, .. } = move s
+    let Server { poll, clients, link, renamer, door, board, .. } = move s
     renamer.shut_down()
     link.close()
     door.close()
+    board.close()
     for c in clients { close_fd(c.fd) }
     std.sys.Poll.close(mut poll) ?? ()
     if failed is .Some(err) { fail err }
@@ -185,7 +194,7 @@ priv fn close_fd(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(move s
 // ---- The loop
 
 /// Watches `fd` for reading, and for writing when `writing`; does nothing if it already is.
-priv fn Server.watch_fd(mut s: Server, fd: i32, writing: bool) needs { std.sys.Poll } {
+fn Server.watch_fd(mut s: Server, fd: i32, writing: bool) needs { std.sys.Poll } {
     let interest = std.sys.Interest.of(.Readable)
     if writing { interest = interest.with(.Writable) }
     let token = std.sys.Token { raw: fd.to_u64() }
@@ -213,6 +222,7 @@ priv fn Server.timeout(s: Server, now: u64) -> Option<u64> {
     if s.asked.len() > 0 { due = std.num.min(due, s.asked[0].deadline) }
     if s.renamer.next_due(now) is .Some(at) { due = std.num.min(due, at) }
     if s.door.is_busy() { due = std.num.min(due, now + TICK_NS) }
+    if s.board_is_wanted() { due = std.num.min(due, s.board.next_due()) }
     if due == std.u64.MAX { return .None }
     .Some(if due > now { due - now } else { 0 })
 }
@@ -230,13 +240,14 @@ priv fn Server.loop_until_told(mut s: Server) needs { aimux.paths.Posix, std.sys
                 while aimux.hooks.accept_one(s.listener) is .Some(new) { s.welcome(new) }
             } else if fd == s.link.fd {
                 s.hear_manager()
-            } else if !s.hear_door(fd) {
+            } else if !s.hear_door(fd) && !s.hear_probe(fd) {
                 s.hear_client(fd)
             }
         }
         let now = std.sys.Clock.now()
         s.expire(now)
         s.rename_tabs(now)
+        s.look_at_servers(now)
         if now >= s.next_tick {
             s.next_tick = now + TICK_NS
             s.look_around(now)
@@ -261,6 +272,7 @@ priv fn Server.settle_watches(mut s: Server) needs { std.sys.Poll, std.sys.Net }
         s.watch_fd(s.link.fd, s.link.wants_write())
     }
     for c in s.door.watched() { s.watch_fd(c.0, c.1) }
+    for c in s.board.watched() { s.watch_fd(c.0, c.1) }
 }
 
 // ---- Clients
@@ -295,7 +307,7 @@ priv fn Server.drop_client(mut s: Server, i: u64) needs { std.sys.Poll, std.sys.
     if s.clients.len() == 0 { s.tell_audience(false) }
 }
 
-priv fn Server.client(s: Server, serial: u64) -> Option<u64> {
+fn Server.client(s: Server, serial: u64) -> Option<u64> {
     for i in 0..s.clients.len() { if s.clients[i].serial == serial { return .Some(i) } }
     .None
 }
@@ -311,7 +323,7 @@ priv fn Server.hear_client(mut s: Server, fd: i32) needs { aimux.paths.Posix, st
 }
 
 /// Carries out what a client has asked, up to a request that needs the manager.
-priv fn Server.serve_client(mut s: Server, serial: u64) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
+fn Server.serve_client(mut s: Server, serial: u64) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process } {
     loop {
         let .Some(i) = s.client(serial) else { return }
         if s.clients[i].busy { return }
@@ -340,13 +352,13 @@ priv fn Server.serve_client(mut s: Server, serial: u64) needs { aimux.paths.Posi
 }
 
 /// Answers a request; nothing if the client has left.
-priv fn Server.answer(mut s: Server, serial: u64, request: str, answer: aimux.ipc.Answer) {
+fn Server.answer(mut s: Server, serial: u64, request: str, answer: aimux.ipc.Answer) {
     let .Some(i) = s.client(serial) else { return }
     s.clients[i].busy = false
     aimux.protocol.push_frame(mut s.clients[i].outbox, answer.to_json(request))
 }
 
-priv fn Server.tell(mut s: Server, whom: Whom, event: aimux.ipc.Event) {
+fn Server.tell(mut s: Server, whom: Whom, event: aimux.ipc.Event) {
     let json = ""
     for c in mut s.clients {
         let hears = match whom {
@@ -362,7 +374,7 @@ priv fn Server.tell(mut s: Server, whom: Whom, event: aimux.ipc.Event) {
 }
 
 /// Tells the followers of the daemon's own events. Comes before the message to the other clients.
-priv fn Server.emit(mut s: Server, name: str, payload: str) needs { std.sys.Clock } {
+fn Server.emit(mut s: Server, name: str, payload: str) needs { std.sys.Clock } {
     let json = ""
     for c in mut s.clients {
         if !c.follows { continue }
@@ -375,7 +387,7 @@ priv fn Server.emit(mut s: Server, name: str, payload: str) needs { std.sys.Cloc
 }
 
 /// Whether a UI is attached, which then owns the state of its project and changes to the catalog.
-priv fn Server.has_ui(s: Server) -> bool {
+fn Server.has_ui(s: Server) -> bool {
     for c in s.clients { if c.project is .Some(_) && !c.thin { return true } }
     false
 }
@@ -400,7 +412,7 @@ priv fn Server.ask_manager(mut s: Server, client: u64, request: str, kind: str, 
 }
 
 /// `{"projectId":…,"tabId":…}` to add to.
-priv fn about(project: str, tab: str) -> aimux.ipc.Obj {
+fn about(project: str, tab: str) -> aimux.ipc.Obj {
     let o = aimux.ipc.Obj.new()
     o.text("projectId", project)
     if tab.len() > 0 { o.text("tabId", tab) }
@@ -437,6 +449,7 @@ priv fn Server.handle(mut s: Server, i: u64, id: str, request: aimux.ipc.Request
             return
         }
         .AskUi { verb, payload } => { s.ask_ui(i, id, verb, payload); return }
+        .Consult { verb, payload } => { s.consult(i, id, verb, payload)?; return }
         .UiReply { call, outcome } => { s.take_ui_reply(call, outcome); s.answer(me, id, .Result { json: "{}" }); return }
         _ => {}
     }
@@ -645,6 +658,7 @@ priv fn Server.forget_tab(mut s: Server, project: str, tab: str, said: bool) nee
     if s.registry.find(tab) is .Some(at) { let _ = s.registry.tabs.try_remove(at) }
     s.prompts.forget(tab)
     s.renamer.forget(tab)
+    s.board.stir()
     if s.active.get_cloned(project) is .Some(shown) && shown is .Some(id) && id == tab { s.active.insert(project.clone(), .None) }
     if said { s.emit("tab:closed", about(project, tab).finish()) }
 }
@@ -832,6 +846,7 @@ priv fn Server.finish(mut s: Server, move p: Pending, kind: str, json: str) need
         .Attach { project } => {
             let answer = s.finish_attach(p.client, project, json)
             s.answer(p.client, p.request, answer)
+            s.brief(p.client)
         }
         .Sweep => { s.end_sweep(p.client, p.request); return }
     }
@@ -889,6 +904,7 @@ priv fn Server.on_manager_event(mut s: Server, kind: str, json: str) needs { std
                 let viewport = aimux.ipc.raw_value(v)
                 if s.registry.find(tab) is .Some(at) {
                     s.registry.tabs[at].show(viewport)
+                    s.board.stir()
                     s.registry.tabs[at].project = project.clone()
                 }
                 let modes = if f.get("terminalModes") is .Some(m) { aimux.ipc.raw_value(m) } else { aimux.project.DEFAULT_MODES }

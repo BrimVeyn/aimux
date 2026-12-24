@@ -1,0 +1,51 @@
+namespace aimux.servers
+
+test "a process names its tab in its environment, and nowhere else" {
+    assert named_tab(std.bytes.of_str("node\0--x=AIMUX_PANE_ID=no\0HOME=/h\0AIMUX_PANE_ID=tab-1\0Z=1\0").view_of()) == "tab-1"
+    assert named_tab(std.bytes.of_str("AIMUX_PANE_ID=\0").view_of()) == ""
+    assert named_tab(std.bytes.of_str("sh\0XAIMUX_PANE_ID=tab-1\0").view_of()) == ""
+}
+
+test "addresses as the system tells them" {
+    assert v4_host([127, 0, 0, 1]) == "127.0.0.1" && v4_host([0, 0, 0, 0]) == "*"
+    assert v6_host([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]) == "[::1]"
+    assert v6_host([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1]) == "127.0.0.1"
+    assert v6_host([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x1, 0x2f]) == "[fe80:0:0:0:0:0:0:12f]"
+}
+
+test "Linux lists its sockets in hexadecimal, words back to front" {
+    let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0\n   1: 0100007F:1436 0100007F:0050 01 00000000:00000000 00:00000000 00000000  1000        0 4243 1 0\n   2: 00000000000000000000000001000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4244 1 0\n"
+    assert read_sockets(table) == [("127.0.0.1", 5173, "4242"), ("[::1]", 3000, "4244")]
+}
+
+test "a Linux process may be called anything" {
+    let .Some(p) = read_stat(7, "7 (a) b (c)) S 5 7 7 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 98765 1 1") else { assert false; return }
+    assert p.parent == 5 && p.name == "a) b (c)" && p.since == 98765
+}
+
+priv fn said(text: str) -> Speaks { speaks_of(std.bytes.of_str(text).view_of()) }
+
+test "what a server speaks shows in how it refuses" {
+    assert said("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n") is .Http
+    assert said("HTTP/1.1 400 Bad") is .Unknown
+    assert said("HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n") is .Https
+    assert speaks_of([0x15, 3, 1, 0, 2, 2, 70]) is .Https
+    assert said("HTTP/1.0 400 Bad Request\r\nContent-Type: text/html\r\n\r\nWebSockets request was expected\r\n") is .Other
+    assert said("-ERR unknown command 'AIMUX'\r\n") is .Other
+    assert said("") is .Unknown
+}
+
+test "localhost stands for the loopback address unless two servers share the port" {
+    let all: Vec<Server> = [
+        Server { tab: "a", port: 5173, hosts: ["127.0.0.1"], speaks: .Http },
+        Server { tab: "b", port: 5173, hosts: ["[::1]"], speaks: .Http },
+        Server { tab: "c", port: 3000, hosts: ["*"], speaks: .Https },
+        Server { tab: "d", port: 5432, hosts: ["[::1]", "127.0.0.1"], speaks: .Other },
+        Server { tab: "e", port: 80, hosts: ["10.0.0.2"], speaks: .Http },
+    ]
+    name_addresses(mut all)
+    let named: Vec<str> = [s.address.clone() for s in all]
+    assert named == ["http://127.0.0.1:5173", "http://[::1]:5173", "https://localhost:3000", "localhost:5432", "http://10.0.0.2:80"]
+    let back = read_servers("[${all[3].to_json()}]")
+    assert back == [all[3].clone()]
+}

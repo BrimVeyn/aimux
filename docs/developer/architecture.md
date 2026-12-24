@@ -39,6 +39,7 @@ The code is under `src/`:
 | `daemon/`                           | The daemon                                                    |
 | `status/`                           | Tells from a screen what an assistant is doing                |
 | `hooks/`                            | Claude Code's hooks, naming tabs and branches                 |
+| `servers/`                          | The ports the tabs' programs listen on, and what they speak   |
 | `tm/`                               | The terminal manager                                          |
 | `ipc/`                              | The messages between UI and daemon, and starting a daemon     |
 | `cli/`                              | Every command, completion, `doctor`, `update`                 |

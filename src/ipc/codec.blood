@@ -31,6 +31,7 @@ pub fn Request.kind(r: Request) -> str {
         .AddWorkspace { .. } => "addWorkspaceRecord",
         .RemoveWorkspace { .. } => "removeWorkspaceRecord",
         .FollowEvents | .AskUi { .. } | .UiReply { .. } => "pluginRequest",
+        .Consult { .. } => "consult",
     }
 }
 
@@ -109,6 +110,10 @@ pub fn Request.to_json(r: Request, id: str) -> str {
         }
         .AskUi { verb, payload } => {
             p.text("pluginId", CONTROL_ID)
+            p.text("verb", verb)
+            p.raw("payload", payload)
+        }
+        .Consult { verb, payload } => {
             p.text("verb", verb)
             p.raw("payload", payload)
         }
@@ -254,6 +259,7 @@ priv fn read_request(body: Body) -> Request fails { Bad } {
             project: f.text("projectId")?,
             workspace_id: f.text("workspaceId")?,
         }
+        "consult" => .Consult { verb: f.filled("verb")?, payload: if f.get("payload") is .Some(v) { raw_value(v) } else { "{}" } }
         "pluginRequest" => {
             let plugin = f.filled("pluginId")?
             let verb = f.filled("verb")?
@@ -484,6 +490,11 @@ pub fn Event.to_json(e: Event) -> str {
             p.text("pluginId", CONTROL_ID)
             p.text("verb", verb)
         }
+        .Report { name, payload } => {
+            kind = "report"
+            p.text("name", name)
+            p.raw("payload", payload)
+        }
         .Other { kind: other } => kind = other.clone()
     }
     envelope("", kind, p.finish())
@@ -701,6 +712,7 @@ priv fn read_event(f: Fields) -> Event fails { Bad } {
             project: f.text("projectId")?,
             workspace_id: f.text("workspaceId")?,
         }
+        "report" => .Report { name: f.text("name")?, payload: if f.get("payload") is .Some(v) { raw_value(v) } else { "null" } }
         "pluginEvent" => {
             let verb = f.text("verb")?
             let known = f.text("pluginId")? == CONTROL_ID && (verb == CONTROL_EVENT || is_ui_verb(verb))

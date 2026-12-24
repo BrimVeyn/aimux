@@ -89,6 +89,8 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .CloseStats => u.app.focus = .Navigation,
         .Quotas => u.run("quotas-modal"),
         .Setup { action } => u.setup(action),
+        .Server { address } => u.follow(aimux.input.aim_of(address), false),
+        .Servers { workspace } => u.open_menu(m.x, m.y, u.servers_menu(workspace)),
         .Link { url } => if url != "" { u.follow(aimux.input.aim_of(url), false) },
         .GitTab { pane } => u.git.mode.pane = pane,
         .GitList => u.toggle_list(),
@@ -119,6 +121,7 @@ priv fn Ui.press_right(mut u: Ui, m: aimux.input.Mouse, spot: Spot) {
         }
         .Project { id } | .Fold { id } | .AddWorkspace { project: id } => project_menu(id),
         .Workspace { project, id } => u.workspace_menu(project, id),
+        .Server { address } => u.server_menu(address),
         .Widget { side, id } => u.widget_menu(side, id),
         .Bar { side } => u.bar_menu(side),
         _ => [],

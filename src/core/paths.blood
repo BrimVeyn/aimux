@@ -8,6 +8,13 @@ pub shareable extern service Posix {
     @target(os: "macos")
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: [u8]) -> i32 = "proc_pidinfo";
     @target(os: "macos")
+    fn proc_listpids(kind: u32, of: u32, mut out: [u8]) -> i32 = "proc_listpids";
+    @target(os: "macos")
+    fn proc_pidfdinfo(pid: i32, fd: i32, flavor: i32, mut out: [u8]) -> i32 = "proc_pidfdinfo";
+    @target(os: "macos")
+    fn sysctl(name: [i32], @ptr mut out: [u8], mut size: u64, new: u64, new_size: u64) -> i32 = "sysctl";
+    fn getuid() -> u32 = "getuid";
+    @target(os: "macos")
     fn getxattr(path: std.ffi.CStr, name: std.ffi.CStr, mut value: [u8], position: u32, options: i32) -> i64 fails { std.os.Errno } = "getxattr";
 }
 

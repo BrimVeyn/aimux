@@ -33,6 +33,7 @@ pub fn Ui.draw_projects(mut u: Ui, r: aimux.state.Rect) {
         for w in listed {
             let named = (w.branch.clone() ?? "").len() > 0
             let height: i64 = if named || u.deleting.contains(w.id) { 2 } else { 1 }
+            height += u.server_rows(w.id)
             if w.id == active && u.app.current == .Some(id.clone()) {
                 active_at = total
                 active_height = height
@@ -101,6 +102,7 @@ priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, 
     let here = u.app.current == .Some(project.clone()) && w.id == ((u.app.active_workspace().map { move it => it.id.clone() }) ?? "")
     let does = aimux.state.flags(u.app.workspace_flags, w.id)
     let leaving = u.deleting.contains(w.id)
+    let two = (w.branch.clone() ?? "") != "" || leaving
     if here { u.canvas.fill(r, p.element) }
     u.canvas.spot(r, .Workspace { project: project.clone(), id: w.id.clone() })
 
@@ -131,7 +133,7 @@ priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, 
     if sprite is .Some(id) {
         slot = SPRITE_COLUMNS
         u.canvas.sprite(r.x + 1, r.y, 0, id)
-        if r.h > 1 { u.canvas.sprite(r.x + 1, r.y + 1, 1, id) }
+        if two { u.canvas.sprite(r.x + 1, r.y + 1, 1, id) }
     } else {
         if !does.waiting && does.working {
             let spin = u.spinner()
@@ -150,7 +152,7 @@ priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, 
     if added != "" && removed != "" { end += 1 }
     let _ = u.canvas.text(end, r.y, right - end, removed, p.error, PLAIN)
 
-    if r.h > 1 {
+    if two {
         let y = r.y + 1
         let _ = u.canvas.text(r.x, y, 1, if here { "▌" } else { " " }, p.primary, PLAIN)
         if leaving {
@@ -160,6 +162,11 @@ priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, 
             let branch = cut(w.branch.clone() ?? "", r.w - 4 - slot)
             let _ = u.canvas.text(r.x + 1 + slot, y, r.w - 2 - slot, "\u{e702} $branch", p.muted, PLAIN)
         }
+    }
+    let own: i64 = if two { 2 } else { 1 }
+    if r.h > own {
+        for n in own..r.h { let _ = u.canvas.text(r.x, r.y + n, 1, if here { "▌" } else { " " }, p.primary, PLAIN) }
+        u.draw_servers(w.id, area(r.x + 1 + slot, r.y + own, r.w - 2 - slot, r.h - own))
     }
     let state = if does.waiting { "waiting" } else if !does.working && does.done { "done" } else { "" }
     u.pulse(w.id, state, r, if here { p.element } else { p.panel })

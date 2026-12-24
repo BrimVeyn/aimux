@@ -164,6 +164,7 @@ help views.
 - `Leader+-` - split horizontal
 - `Leader+q` - close pane
 - `Leader+f` - follow a link
+- `Leader+w` - open the workspace's [server](servers.md)
 
 ### Shared between `navigation` and `terminal-input`
 

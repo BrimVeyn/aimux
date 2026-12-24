@@ -15,5 +15,5 @@ Package {
         Dep { name: "image", source: .Blood }
         Dep { name: "svg", source: .Blood }
     ]
-    ffi: Ffi { symbols: ["chmod", "dup2", "getxattr", "proc_pidinfo", "tcgetpgrp"] }
+    ffi: Ffi { symbols: ["chmod", "dup2", "getuid", "getxattr", "proc_listpids", "proc_pidfdinfo", "proc_pidinfo", "sysctl", "tcgetpgrp"] }
 }

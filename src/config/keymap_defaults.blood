@@ -2,7 +2,7 @@
 namespace aimux.keymaps
 
 /// Mode, keys, action, description, and whether it repeats while the leader is not pressed again.
-pub const DEFAULTS: [(str, str, str, str, bool); 293] = [
+pub const DEFAULTS: [(str, str, str, str, bool); 295] = [
     ("navigation", "<C-c>", "quit", "Quit", false),
     ("navigation", "<C-n>", "new-tab", "New tab", false),
     ("navigation", "<C-p>", "create-workspace-modal", "Create workspace", false),
@@ -32,6 +32,7 @@ pub const DEFAULTS: [(str, str, str, str, bool); 293] = [
     ("navigation", "i", "enter-insert", "Focus terminal", false),
     ("navigation", "S", "open-flash-jump", "Flash jump", false),
     ("navigation", "f", "follow-link", "Follow link", false),
+    ("navigation", "w", "open-server", "Open the workspace's server", false),
     ("navigation", "?", "help-modal", "Help", false),
     ("navigation", "<Leader>b", "toggle-project-bar", "Toggle project bar", false),
     ("navigation", "<Leader>B", "toggle-bar right", "Toggle right bar", false),
@@ -63,6 +64,7 @@ pub const DEFAULTS: [(str, str, str, str, bool); 293] = [
     ("terminal-input", "<Leader>b", "toggle-project-bar", "Toggle project bar", false),
     ("terminal-input", "<Leader>B", "toggle-bar right", "Toggle right bar", false),
     ("terminal-input", "<Leader>f", "follow-link", "Follow link", false),
+    ("terminal-input", "<Leader>w", "open-server", "Open the workspace's server", false),
     ("terminal-input", "<Leader>o", "enter-git-log", "Git log", false),
     ("terminal-input", "<Leader>u", "toggle-stats", "Stats", false),
     ("terminal-input", "<Leader>,", "enter-settings", "Settings", false),
@@ -323,7 +325,7 @@ pub const PASSTHROUGH: [str; 19] = [
 
 /// Every action a key can be bound to, and the arguments it takes: `integer`, `number`, `text`, `mode`,
 /// or the words to choose from. A `?` makes one optional.
-pub const ACTIONS: [(str, str); 153] = [
+pub const ACTIONS: [(str, str); 154] = [
     ("activate-settings-row", ""),
     ("adjust-settings-row", "integer"),
     ("back-to-project-picker", ""),
@@ -417,6 +419,7 @@ pub const ACTIONS: [(str, str); 153] = [
     ("paste-snippet-to-group", ""),
     ("prev-sidebar-item", ""),
     ("prev-tab", ""),
+    ("open-server", ""),
     ("preview-theme", "integer"),
     ("project-picker", ""),
     ("project-picker-escape", ""),

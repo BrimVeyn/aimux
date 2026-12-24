@@ -32,6 +32,7 @@ test "requests survive the wire" {
         .CloseTab { tab: "t" },
         .DisposeAll,
         .Ping,
+        .Consult { verb: "servers", payload: "{}" },
         .CreateProject { name: "n", path: .Some("/p"), switch_to: true },
         .SwitchProject { project: "p" },
         .CloseProject { project: "p" },
@@ -74,6 +75,7 @@ test "answers and events survive the wire" {
         .Event { event: .ProjectSwitched { project: "p" } },
         .Event { event: .WorkspaceAdded { project: "p", workspace: "{\"id\":\"w\"}" } },
         .Event { event: .Daemon { at: "2026", name: "tab:closed", payload: "{\"tabId\":\"t\"}" } },
+        .Event { event: .Report { name: "servers", payload: "[{\"port\":1}]" } },
         .Event { event: .UiAsked { call: "c", verb: "ui:state", payload: "{}" } },
     ]
     for m in messages {
