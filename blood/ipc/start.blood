@@ -27,7 +27,7 @@ pub fn socket_issue(path: str) -> Option<str> needs { std.sys.Fs } {
 /// Runs this same program with another subcommand, detached: `aimux detach COMMAND` starts it and
 /// leaves, so that it is nobody's child and outlives everyone.
 pub fn start_detached(command: str) -> bool needs { std.sys.Process } {
-    let c = std.sys.command(std.sys.Process.self_path() ?? "aimux")
+    let c = std.sys.command(aimux.proc.own_path())
     c.args = ["detach", command.clone()]
     c.stdout = .Null
     c.stderr = .Null
@@ -37,7 +37,7 @@ pub fn start_detached(command: str) -> bool needs { std.sys.Process } {
 
 /// The other half of `start_detached`: starts `command` in a session of its own.
 pub fn detach(command: str) -> u8 needs { std.sys.Process } {
-    let c = std.sys.command(std.sys.Process.self_path() ?? "aimux")
+    let c = std.sys.command(aimux.proc.own_path())
     c.args = [command.clone()]
     try {
         let child = std.sys.spawn_io(c, std.sys.SpawnOptions {

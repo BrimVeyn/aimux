@@ -1,6 +1,15 @@
 /// Running other programs: at once, or in the background of an event loop.
 namespace aimux.proc
 
+/// Where this program is, to start it again or to be written down. After an update Linux says
+/// `… (deleted)` of a program still running; what is at the path then is the new one.
+pub fn own_path() -> str needs { std.sys.Process } { installed_at(std.sys.Process.self_path() ?? "aimux") }
+
+pub fn installed_at(told: str) -> str {
+    let mark = " (deleted)"
+    if told.ends_with(mark) { told[0..told.len() - mark.len()].clone() } else { told.clone() }
+}
+
 /// What a program said and how it ended. `code` is 127 when it could not be started.
 @derive(Eq, Show)
 pub struct Captured {
