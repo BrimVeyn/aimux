@@ -21,7 +21,7 @@ contract between the people and agents doing it. It goes away with the last Type
   status-bar/panel text produced by running a command. In-process JS plugins, React panels,
   `packages/aimux-plugin` and the kernel (fibers, services, module loader) are dropped. The built-in
   plugins (claude hooks, auto-rename, …) become ordinary modules.
-- **Dropped**: hot re-exec, `scripts/`, npm packaging. Everything else a user can see is ported.
+- **Dropped**: the input debug log (`AIMUX_DEBUG_INPUT`), hot re-exec, `scripts/`, npm packaging. Everything else a user can see is ported.
 - **Look**: `STYLE.md` governs. Same layout, colours, wording and keys as the TypeScript UI.
 - Highlighting uses Blood's `syntax`, themes are data converted from the shipped ones.
 

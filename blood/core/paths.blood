@@ -3,6 +3,7 @@ namespace aimux.paths
 
 pub shareable extern service Posix {
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
 }
 
 /// Tightens permissions where possible; the directory holding the socket is private either way.

@@ -105,11 +105,13 @@ as aimux-managed, so aimux can delete them — but nothing new is created there.
 
 Inside the runtime directory:
 
-| Path                    | Purpose                            |
-| ----------------------- | ---------------------------------- |
-| `daemon.sock`           | app-facing daemon socket           |
-| `terminal-manager.sock` | long-lived terminal manager socket |
-| `daemon.pid`            | the daemon's process id            |
+| Path                    | Purpose                                    |
+| ----------------------- | ------------------------------------------ |
+| `daemon.sock`           | app-facing daemon socket                   |
+| `terminal-manager.sock` | long-lived terminal manager socket         |
+| `daemon.pid`            | the daemon's process id                    |
+| `daemon.log`            | errors and crashes of the daemon           |
+| `terminal-manager.log`  | errors and crashes of the terminal manager |
 
 Examples for the default profile when `XDG_RUNTIME_DIR=/run/user/1000`:
 

@@ -35,15 +35,34 @@ pub fn start_detached(command: str) -> bool needs { std.sys.Process } {
     done is .Some(out) && out.status is .Code { code: 0 }
 }
 
+/// A log this long is set aside as `.old` when the next process starts.
+priv const LOG_MAX: u64 = 1000000
+
+/// Sends what this process and its children write on stderr to `COMMAND.log`, beside the sockets: with
+/// nobody watching, it is the only word a crash leaves.
+priv fn log_stderr(command: str) needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } {
+    let path = "${aimux.paths.runtime_dir()}/$command.log"
+    aimux.paths.ensure_private_dir(aimux.paths.runtime_dir())
+    if (try std.sys.Fs.lstat(path)).ok() is .Some(s) {
+        if s.len > LOG_MAX { std.sys.Fs.rename(path, "$path.old") ?? () }
+    }
+    let .Ok(fd) = try std.sys.Fs.open_os(std.path.OsPath.from_str(path), .Append) else { return }
+    aimux.paths.chmod(path, 384)
+    let raw = std.os.into_raw(move fd)
+    let _ = (try aimux.paths.Posix.dup2(raw, 2)).ok()
+    std.sys.Fs.close_quiet(move std.os.from_raw(raw))
+}
+
 /// The other half of `start_detached`: starts `command` in a session of its own.
-pub fn detach(command: str) -> u8 needs { std.sys.Process } {
+pub fn detach(command: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, aimux.paths.Posix } {
+    log_stderr(command)
     let c = std.sys.command(aimux.proc.own_path())
     c.args = [command.clone()]
     try {
         let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
             stdin: .Null,
             stdout: .Null,
-            stderr: .Null,
+            stderr: .Inherit,
             own_group: false,
             reset_sigpipe: true,
             detached: true,
