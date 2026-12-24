@@ -76,8 +76,6 @@ pub struct Wanted {
 pub struct Made {
     pub tab: str,
     pub json: str,
-    /// The project as it is now, with a workspace it did not have before.
-    pub project: aimux.catalog.ProjectRecord,
 }
 
 priv fn tab_create(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
@@ -141,7 +139,6 @@ pub fn create_tab(mut d: aimux.ipc.Client, project: aimux.catalog.ProjectRecord,
     }
     let _ = attach(mut d, project)?
 
-    let now = project.clone()
     let place: Option<aimux.catalog.WorkspaceRecord> = .None
     let place_id = w.workspace.clone()
     if place_id is .None { place_id = project.active_workspace_id.clone() }
@@ -152,9 +149,6 @@ pub fn create_tab(mut d: aimux.ipc.Client, project: aimux.catalog.ProjectRecord,
     if w.new_workspace is .Some(asked) {
         let name = if asked.len() > 0 { asked.clone() } else { "${w.assistant}-${tab[tab.len() - 6..tab.len()]}" }
         let made = create_workspace(mut d, project, name, w.branch.clone() ?? "aimux/$name", w.base.clone() ?? "HEAD")?
-        let all = now.workspaces.clone() ?? []
-        all.push(made.clone())
-        now.workspaces = .Some(move all)
         place_id = .Some(made.id.clone())
         place = .Some(move made)
     }
@@ -202,7 +196,7 @@ pub fn create_tab(mut d: aimux.ipc.Client, project: aimux.catalog.ProjectRecord,
     o.text("title", title)
     o.text_or_null("workerName", w.worker)
     o.text_or_null("workspaceId", place_id)
-    Made { tab, json: o.finish(), project: now }
+    Made { tab, json: o.finish() }
 }
 
 priv fn non_empty(s: str) -> Option<str> { if s.len() > 0 { .Some(s.clone()) } else { .None } }
