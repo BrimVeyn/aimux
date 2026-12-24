@@ -160,7 +160,7 @@ priv fn count_lines(path: str) -> Option<i64> needs { std.sys.Fs } {
         for b in bytes.view_of() { if b == '\n' { n += 1 } }
         if bytes.len() > 0 && bytes.view_of()[bytes.len() - 1] != '\n' { n += 1 }
         .Some(n)
-    } catch { _ => .None }
+    } catch { std.sys.IoError { .. } => .None }
 }
 
 priv fn count_untracked(cwd: str, mut files: Vec<FileChange>) needs { std.sys.Fs } {
