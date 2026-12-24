@@ -1,0 +1,314 @@
+/// The daemon ↔ terminal-manager wire protocol (`src/ipc/manager-protocol.ts`): frames are the
+/// payload's byte length in decimal, a newline, then that many bytes of JSON.
+namespace aimux.protocol
+
+pub const VERSION: u64 = 14
+
+@derive(Eq, Show)
+pub struct CreateTab {
+    pub assistant: str,
+    pub title: str,
+    pub command: str,
+    pub args: Vec<str>,
+    pub cols: u64,
+    pub rows: u64,
+    pub cwd: Option<str>,
+    pub env: Vec<(str, str)>,
+    pub workspace_id: Option<str>,
+    pub worker_name: Option<str>,
+    pub auto_rename: Option<str>,
+}
+
+@derive(Eq, Show)
+pub enum Request {
+    Hello { min: f64, max: f64 },
+    Attach { version: f64, project: str, cols: u64, rows: u64, snapshot: Option<aimux.project.Snapshot> },
+    Create { project: str, tab: str, options: CreateTab },
+    Write { project: str, tab: str, data: str },
+    Metadata { project: str, tab: str, title: Option<str>, auto_rename: Option<str> },
+    ResizeAll { project: str, cols: u64, rows: u64 },
+    Resize { project: str, tab: str, cols: u64, rows: u64 },
+    Scroll { project: str, tab: str, lines: i64 },
+    ScrollToBottom { project: str, tab: str },
+    SetActive { project: str, tab: Option<str> },
+    Close { project: str, tab: str },
+    Dispose { project: str },
+    Ping,
+    SetBroadcast { on: bool },
+}
+
+/// A message this side cannot act on. `id` is the request's when it could be read.
+@derive(Eq, Show)
+pub struct Refused {
+    pub id: str,
+    pub message: str,
+}
+
+/// Bytes received and not yet cut into frames.
+pub struct Inbox {
+    pub bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+pub fn Inbox.new() -> Inbox { Inbox {} }
+
+/// Takes the next whole frame, or `None` until more bytes arrive. A header that is not a number
+/// means the stream has lost its place, so everything buffered is dropped.
+pub fn Inbox.next(mut b: Inbox) -> Option<std.bytes.Bytes> fails { Refused } {
+    let n = b.bytes.len()
+    let end = std.bytes.find_byte(b.bytes.view_of(), 0, n, '\n')
+    if end == n { return .None }
+    let header = std.bytes.to_str(b.bytes.view_range(0, end)) ?? "?"
+    let size = frame_size(header) ?? {
+        b.bytes.clear()
+        let quoted = std.bytes.Bytes.new()
+        std.json.push_str(mut quoted, header)
+        fail Refused { id: "", message: "Invalid IPC frame header: ${quoted.to_str() ?? ""}" }
+    }
+    if n - end - 1 < size { return .None }
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b.bytes.view_range(end + 1, end + 1 + size))
+    b.bytes.consume(end + 1 + size)
+    .Some(move payload)
+}
+
+priv fn frame_size(header: str) -> Option<u64> {
+    if header.len() == 0 || header.len() > 15 { return .None }
+    let size: u64 = 0
+    for i in 0..header.len() {
+        let b = header.byte(i)
+        if b < '0' || b > '9' { return .None }
+        size = size * 10 + (b - '0').to_u64()
+    }
+    .Some(size)
+}
+
+/// Appends `json` to `out` as one frame.
+pub fn push_frame(mut out: std.bytes.Bytes, json: [u8]) {
+    out.push_u64(json.len)
+    out.push_byte('\n')
+    out.push_bytes(json)
+}
+
+priv fn refuse(message: str) fails { Refused } {
+    fail Refused { id: "", message: message.clone() }
+}
+
+/// Reads the payload fields of one request type, naming the field in every refusal.
+@derive(Copy)
+priv struct Fields {
+    kind: view str,
+    c: std.json.Cursor,
+}
+
+priv fn Fields.get(f: Fields, key: str) -> Option<std.json.Cursor> {
+    f.c.get_field(key) ?? .None
+}
+
+priv fn text_of(c: std.json.Cursor) -> Option<str> {
+    if (c.kind() ?? .Null) is .Str { (try c.as_str()).ok() } else { .None }
+}
+
+priv fn Fields.text(f: Fields, key: str) -> str fails { Refused } {
+    if f.get(key) is .Some(v) && text_of(v) is .Some(text) { return text }
+    refuse("${f.kind}.$key must be a string")?
+    ""
+}
+
+priv fn Fields.opt_text(f: Fields, key: str, problem: str) -> Option<str> fails { Refused } {
+    let .Some(v) = f.get(key) else { return .None }
+    let text = text_of(v)
+    if text is .None { refuse(problem)? }
+    text
+}
+
+priv fn Fields.number(f: Fields, key: str) -> f64 fails { Refused } {
+    if f.get(key) is .Some(v) && (try v.as_f64()).ok() is .Some(n) { return n }
+    refuse("${f.kind}.$key must be a number")?
+    0.0
+}
+
+/// A width or height. Terminals are at least one cell and never wider than a `winsize` can say.
+priv fn Fields.cells(f: Fields, key: str) -> u64 fails { Refused } {
+    let n = f.number(key)?
+    if n < 1.0 { 1 } else if n > 65535.0 { 65535 } else { std.f64.floor(n).to_u64() }
+}
+
+priv fn Fields.rename_status(f: Fields) -> Option<str> fails { Refused } {
+    let problem = "${f.kind}.autoRenameStatus is invalid"
+    let status = f.opt_text("autoRenameStatus", problem)?
+    if status is .Some(s) && s != "eligible" && s != "attempted" { refuse(problem)? }
+    status
+}
+
+/// Decodes one frame into the request's id and the request.
+pub fn parse(payload: [u8]) -> (str, Request) fails { Refused } {
+    let c = std.json.Cursor.new(payload)
+    if !is_object(c) { refuse("IPC message must be an object")? }
+    let top = Fields { kind: "IPC", c }
+    let id = top.opt_text("id", "IPC request id must be a string")? ?? {
+        fail Refused { id: "", message: "IPC request id must be a string" }
+    }
+    let request = try {
+        parse_request(top)?
+    } catch {
+        Refused { message, .. } => fail Refused { id, message },
+    }
+    (id, request)
+}
+
+priv fn is_object(c: std.json.Cursor) -> bool {
+    let whole = try { let _ = c.raw()?; true } catch { std.json.Bad { .. } => false }
+    whole && (c.kind() ?? .Null) is .Object
+}
+
+priv fn parse_request(top: Fields) -> Request fails { Refused } {
+    let no_type = "IPC request type must be a string"
+    let kind = top.opt_text("type", no_type)? ?? { fail Refused { id: "", message: no_type } }
+    let no_payload = "IPC request payload must be an object"
+    let .Some(body) = top.get("payload") else { fail Refused { id: "", message: no_payload } }
+    if !((body.kind() ?? .Null) is .Object | .Array) { refuse(no_payload)? }
+    let f = Fields { kind, c: body }
+    match kind {
+        "hello" => .Hello { min: f.number("minVersion")?, max: f.number("maxVersion")? }
+        "attachSession" => {
+            let version = f.number("protocolVersion")?
+            let project = f.text("projectId")?
+            let cols = f.cells("cols")?
+            let rows = f.cells("rows")?
+            let snapshot: Option<aimux.project.Snapshot> = .None
+            if f.get("projectSnapshot") is .Some(saved) {
+                snapshot = try {
+                    .Some(aimux.project.parse_snapshot(saved)?)
+                } catch {
+                    aimux.project.Invalid {} => fail Refused {
+                        id: "",
+                        message: "attachSession.projectSnapshot must be a valid project snapshot",
+                    },
+                }
+            }
+            .Attach { version, project, cols, rows, snapshot }
+        }
+        "createTab" => {
+            let project = f.text("projectId")?
+            let tab = f.text("tabId")?
+            .Create { project, tab, options: parse_create(f)? }
+        }
+        "write" => .Write { project: f.text("projectId")?, tab: f.text("tabId")?, data: f.text("data")? }
+        "updateTabMetadata" => .Metadata {
+            project: f.text("projectId")?,
+            tab: f.text("tabId")?,
+            title: f.opt_text("title", "updateTabMetadata.title must be a string when present")?,
+            auto_rename: f.rename_status()?,
+        }
+        "resizeClient" => .ResizeAll { project: f.text("projectId")?, cols: f.cells("cols")?, rows: f.cells("rows")? }
+        "resizeTab" => .Resize {
+            project: f.text("projectId")?,
+            tab: f.text("tabId")?,
+            cols: f.cells("cols")?,
+            rows: f.cells("rows")?,
+        }
+        "scroll" => {
+            let project = f.text("projectId")?
+            let tab = f.text("tabId")?
+            let lines = std.f64.trunc(std.num.clamp(f.number("deltaLines")?, -1000000.0, 1000000.0)).to_i64()
+            .Scroll { project, tab, lines }
+        }
+        "scrollToBottom" => .ScrollToBottom { project: f.text("projectId")?, tab: f.text("tabId")? }
+        "setActiveTab" => {
+            let project = f.text("projectId")?
+            let tab: Option<str> = .None
+            let problem = "setActiveTab.tabId must be a string or null"
+            let .Some(v) = f.get("tabId") else { fail Refused { id: "", message: problem } }
+            if !((v.kind() ?? .Object) is .Null) { tab = f.opt_text("tabId", problem)? }
+            .SetActive { project, tab }
+        }
+        "closeTab" => .Close { project: f.text("projectId")?, tab: f.text("tabId")? }
+        "disposeSession" => .Dispose { project: f.text("projectId")? }
+        "ping" => .Ping
+        "setBroadcastEnabled" => {
+            if f.get("enabled") is .Some(v) && (try v.as_bool()).ok() is .Some(on) { return .SetBroadcast { on } }
+            fail Refused { id: "", message: "setBroadcastEnabled.enabled must be a boolean" }
+        }
+        _ => fail Refused { id: "", message: "Unknown IPC request type: $kind" }
+    }
+}
+
+priv fn parse_create(f: Fields) -> CreateTab fails { Refused } {
+    let no_assistant = "createTab.assistant must be a non-empty string"
+    let assistant = f.opt_text("assistant", no_assistant)? ?? ""
+    if assistant.len() == 0 { refuse(no_assistant)? }
+    let title = f.text("title")?
+    let command = f.text("command")?
+    let args: Vec<str> = []
+    if f.get("args") is .Some(found) {
+        let list = found
+        let read = try {
+            while list.next_elem()? is .Some(item) { args.push(item.as_str()?) }
+            true
+        } catch {
+            std.json.Bad { .. } => false,
+        }
+        if !read { refuse("createTab.args must be a string array")? }
+    }
+    let cols = f.cells("cols")?
+    let rows = f.cells("rows")?
+    let cwd = f.opt_text("cwd", "createTab.cwd must be a string")?
+    let env: Vec<(str, str)> = []
+    if f.get("env") is .Some(found) {
+        let map = found
+        let read = try {
+            while map.next_field()? is .Some(entry) { env.push((entry.key_str()?, entry.value.as_str()?)) }
+            true
+        } catch {
+            std.json.Bad { .. } => false,
+        }
+        if !read { refuse("createTab.env must be a string-keyed string record")? }
+    }
+    CreateTab {
+        assistant,
+        title,
+        command,
+        args,
+        cols,
+        rows,
+        cwd,
+        env,
+        workspace_id: f.opt_text("workspaceId", "createTab.workspaceId must be a string when present")?,
+        worker_name: f.opt_text("workerName", "createTab.workerName must be a string when present")?,
+        auto_rename: f.rename_status()?,
+    }
+}
+
+/// `{"id":…,"type":kind,"payload":payload}`, where `payload` is JSON already.
+pub fn response(id: str, kind: str, payload: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    std.json.push_str(mut out, id)
+    out.push_str(",\"type\":\"$kind\",\"payload\":")
+    out.push_str(payload)
+    out.push_byte('}')
+    out.to_str() ?? ""
+}
+
+pub fn error_response(id: str, message: str) -> str {
+    let body = std.bytes.Bytes.new()
+    body.push_str("{\"message\":")
+    std.json.push_str(mut body, message)
+    body.push_byte('}')
+    response(id, "error", body.to_str() ?? "")
+}
+
+/// `{"type":kind,"payload":{"projectId":…,"tabId":…,key:value,…}}`; each value is JSON already.
+pub fn event(kind: str, project: str, tab: str, rest: [(str, str)]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"$kind\",\"payload\":{\"projectId\":")
+    std.json.push_str(mut out, project)
+    out.push_str(",\"tabId\":")
+    std.json.push_str(mut out, tab)
+    for pair in rest {
+        out.push_str(",\"${pair.0}\":")
+        out.push_str(pair.1)
+    }
+    out.push_str("}}")
+    out.to_str() ?? ""
+}

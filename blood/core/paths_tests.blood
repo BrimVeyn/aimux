@@ -1,0 +1,9 @@
+namespace aimux.paths
+
+test "profiles become safe directory names" {
+    assert sanitize_profile("  My Profile ") == "my-profile"
+    assert sanitize_profile("a//b") == "a-b"
+    assert sanitize_profile("a--b_c.d") == "a-b_c.d"
+    assert sanitize_profile("/x/") == "x"
+    assert sanitize_profile("///") == "default"
+}

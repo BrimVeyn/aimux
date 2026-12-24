@@ -68,7 +68,11 @@ async function waitForSocket(socketPath: string): Promise<boolean> {
  * points at whatever wrapper or shim launched us.
  */
 export function spawnDetachedCommand(command: string): void {
-  Bun.spawn([process.execPath, 'run', ENTRY_POINT, command], {
+  spawnDetached([process.execPath, 'run', ENTRY_POINT, command])
+}
+
+function spawnDetached(argv: string[]): void {
+  Bun.spawn(argv, {
     detached: true,
     stderr: 'ignore',
     stdin: 'ignore',
@@ -89,7 +93,13 @@ export async function spawnDetachedIpcDaemon(): Promise<boolean> {
   return spawnDetachedDaemon()
 }
 
+/** `AIMUX_TM_BIN` runs the native terminal manager (see `blood/README.md`) in place of this one. */
 export async function spawnDetachedTerminalManager(): Promise<boolean> {
+  const native = process.env.AIMUX_TM_BIN
+  if (native !== undefined && native !== '') {
+    spawnDetached([native, 'terminal-manager'])
+    return waitForSocket(getTerminalManagerSocketPath())
+  }
   return spawnDetachedProcess('terminal-manager', getTerminalManagerSocketPath())
 }
 

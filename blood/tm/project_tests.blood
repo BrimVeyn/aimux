@@ -1,0 +1,52 @@
+namespace aimux.project
+
+priv const MODES: str = "{\"mouseTrackingMode\":\"none\",\"sendFocusMode\":false,\"alternateScrollMode\":false,\"isAlternateBuffer\":false,\"bracketedPasteMode\":false}"
+
+priv fn tab_json(id: str, more: str) -> str {
+    "{\"id\":\"$id\",\"assistant\":\"claude\",\"title\":\"$id\",\"command\":\"claude\",\"buffer\":\"\",\"terminalModes\":$MODES$more}"
+}
+
+priv fn saved(tabs: str, more: str) -> str {
+    "{\"version\":1,\"savedAt\":\"x\",\"activeTabId\":null,\"sidebar\":{\"visible\":true,\"width\":20},\"tabs\":[$tabs]$more}"
+}
+
+priv fn parsed(text: str) -> Option<Snapshot> {
+    (try parse_snapshot(std.json.Cursor.new(text[0..text.len()]))).ok()
+}
+
+priv fn ids(tabs: Vec<Tab>) -> str {
+    let out: Vec<str> = []
+    for t in tabs { out.push(t.id.clone()) }
+    std.text.join(out, " ")
+}
+
+test "restoring drops exited tabs and disconnects running ones" {
+    let text = saved("${tab_json("a", ",\"status\":\"running\"")},${tab_json("b", ",\"status\":\"exited\"")},${tab_json("c", ",\"status\":\"error\"")}", "")
+    let .Some(s) = parsed(text) else { return std.test.fail_msg("snapshot refused") }
+    let tabs = restore_tabs(s)
+    assert ids(tabs) == "a c"
+    assert tabs[0].status == .Disconnected
+    assert tabs[1].status == .Error
+}
+
+test "a snapshot with a bad field is refused" {
+    assert parsed(saved(tab_json("a", ",\"status\":\"running\""), "")) is .Some(_)
+    assert parsed(saved(tab_json("a", ",\"status\":\"odd\""), "")) is .None
+    assert parsed(saved(tab_json("a", ""), "")) is .None
+    assert parsed(saved(tab_json("a", ",\"status\":\"running\",\"workspaceId\":null"), "")) is .None
+    assert parsed(saved("", ",\"layoutTree\":{\"type\":\"leaf\",\"tabId\":\"\"}")) is .None
+}
+
+test "a split gathers its tabs only while two of them live" {
+    let tabs: Vec<Tab> = [Tab { id: "a" }, Tab { id: "b" }, Tab { id: "c" }]
+    assert ids(order_by_groups(tabs, [Group { id: "g", tabs: ["a", "c"] }])) == "a c b"
+    assert ids(order_by_groups(tabs, [Group { id: "g", tabs: ["c", "gone"] }])) == "a b c"
+}
+
+test "a lost session id is read back from the command" {
+    let id = "01234567-89ab-cdef-0123-456789abcdef"
+    assert recover_session_id("claude --resume $id") == .Some(id.clone())
+    assert recover_session_id("claude -r $id --x") == .Some(id.clone())
+    assert recover_session_id("claude --resume nope") == .None
+    assert recover_session_id("claude $id") == .None
+}

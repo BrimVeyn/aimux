@@ -1,0 +1,12 @@
+/// aimux, native: the Blood rewrite of the terminal multiplexer. See README.md for what has moved.
+Package {
+    name: "aimux"
+    version: "0.1.0"
+    entry: "aimux.main"
+    deps: [
+        Dep { name: "vt", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["chmod"] }
+}

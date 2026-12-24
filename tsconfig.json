@@ -20,5 +20,5 @@
     "noPropertyAccessFromIndexSignature": false,
     "types": ["bun-types", "node", "react"]
   },
-  "include": ["src", "test", "examples"]
+  "include": ["src", "test", "examples", "blood/tools"]
 }

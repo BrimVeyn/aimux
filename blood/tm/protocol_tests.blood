@@ -1,0 +1,50 @@
+namespace aimux.protocol
+
+priv fn refusal(json: str) -> str {
+    try {
+        let _ = parse(json[0..json.len()])?
+        "accepted"
+    } catch {
+        Refused { message, .. } => message,
+    }
+}
+
+test "frames survive any split" (seed: u64) {
+    let wire = std.bytes.Bytes.new()
+    push_frame(mut wire, "{\"a\":\"é\"}")
+    push_frame(mut wire, "{}")
+    let inbox = Inbox.new()
+    let got: Vec<str> = []
+    let at: u64 = 0
+    while at < wire.len() {
+        let end = std.num.min(wire.len(), at + seed + 1)
+        inbox.bytes.push_bytes(wire.view_range(at, end))
+        at = end
+        while inbox.next()? is .Some(payload) { got.push(payload.to_str()?) }
+    }
+    assert got == ["{\"a\":\"é\"}", "{}"]
+}
+
+test "a lost stream is dropped and named" {
+    let inbox = Inbox.new()
+    inbox.bytes.push_str("nope\n{}")
+    let message = try { let _ = inbox.next()?; "" } catch { Refused { message, .. } => message }
+    assert message == "Invalid IPC frame header: \"nope\""
+    assert inbox.bytes.len() == 0
+}
+
+test "requests are refused with the field at fault" {
+    assert refusal("[]") == "IPC message must be an object"
+    assert refusal("{\"type\":\"ping\",\"payload\":{}}") == "IPC request id must be a string"
+    assert refusal("{\"id\":\"1\",\"type\":\"ping\"}") == "IPC request payload must be an object"
+    assert refusal("{\"id\":\"1\",\"type\":\"nah\",\"payload\":{}}") == "Unknown IPC request type: nah"
+    assert refusal("{\"id\":\"1\",\"type\":\"write\",\"payload\":{\"projectId\":\"p\",\"tabId\":\"t\"}}") == "write.data must be a string"
+    assert refusal("{\"id\":\"1\",\"type\":\"scroll\",\"payload\":{\"projectId\":\"p\",\"tabId\":\"t\",\"deltaLines\":\"1\"}}") == "scroll.deltaLines must be a number"
+    assert refusal("{\"id\":\"1\",\"type\":\"ping\",\"payload\":{}}") == "accepted"
+}
+
+test "sizes are made into a possible window" {
+    let json = "{\"id\":\"1\",\"type\":\"resizeClient\",\"payload\":{\"projectId\":\"p\",\"cols\":-3,\"rows\":1e9}}"
+    let (_, request) = parse(json[0..json.len()])?
+    assert request == .ResizeAll { project: "p", cols: 1, rows: 65535 }
+}

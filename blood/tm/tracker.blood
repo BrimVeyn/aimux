@@ -1,0 +1,68 @@
+/// Follows the sequences aimux must see for itself, a byte at a time so one split across two reads is
+/// still seen: DECSCUSR (`CSI Ps SP q`) and private mode 1007, whose "never sent" state `vt` does not
+/// keep, and DECXCPR (`CSI ? 6 n`), which `vt` does not answer.
+namespace aimux.tracker
+
+@derive(Copy, Eq)
+priv enum State { Ground, Escape, Params }
+
+pub struct Tracker {
+    priv state: State = .Ground,
+    priv params: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub cursor: aimux.snapshot.CursorLook = aimux.snapshot.CursorLook {},
+    pub alt_scroll: bool = false,
+}
+
+pub fn Tracker.new() -> Tracker { Tracker {} }
+
+/// Longer than any sequence tracked here; past it the sequence is somebody else's.
+priv const MAX_PARAMS: u64 = 128
+
+/// Scans `data[from..]` and returns where to stop: just past a DECXCPR request, whose answer depends
+/// on the cursor at that very point, or the end of `data`. `asked` says which.
+pub fn Tracker.scan(mut t: Tracker, data: [u8], from: u64) -> (u64, bool) {
+    for i in from..data.len {
+        let b = data[i]
+        if b == 0x1bu8 {
+            t.state = .Escape
+            continue
+        }
+        match t.state {
+            .Ground => {}
+            .Escape => {
+                t.params.clear()
+                t.state = if b == '[' { .Params } else { .Ground }
+            }
+            .Params => {
+                if b >= 0x40u8 && b <= 0x7eu8 {
+                    t.state = .Ground
+                    if b == 'n' && t.params.view_of() == b"?6" { return (i + 1, true) }
+                    t.finish(b)
+                } else if t.params.len() >= MAX_PARAMS {
+                    t.state = .Ground
+                } else {
+                    t.params.push_byte(b)
+                }
+            }
+        }
+    }
+    (data.len, false)
+}
+
+priv fn Tracker.finish(mut t: Tracker, final_b: u8) {
+    let params = t.params.to_str() ?? ""
+    if final_b == 'q' && params.ends_with(" ") {
+        let shape: view str = params[0..params.len() - 1]
+        t.cursor = cursor_look(std.num.parse_u64(shape) ?? 0)
+    } else if (final_b == 'h' || final_b == 'l') && params.starts_with("?") {
+        let modes = params[1..params.len()].clone()
+        if modes.split(";").contains("1007") { t.alt_scroll = final_b == 'h' }
+    }
+}
+
+/// DECSCUSR: odd blinks; 1-2 block, 3-4 underline, 5-6 bar; anything else is the host's own cursor.
+priv fn cursor_look(ps: u64) -> aimux.snapshot.CursorLook {
+    if ps == 0 || ps > 6 { return aimux.snapshot.CursorLook {} }
+    let shape: vt.CursorShape = if ps <= 2 { .Block } else if ps <= 4 { .Underline } else { .Bar }
+    aimux.snapshot.CursorLook { shape: .Some(shape), blink: ps % 2 == 1 }
+}

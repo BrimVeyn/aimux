@@ -1,0 +1,100 @@
+/// What a pane may tell the program inside it.
+///
+/// `vt` implements more than an aimux pane can deliver: it would accept the Kitty keyboard, Kitty
+/// graphics, sixel and in-band resize protocols, and a program that hears "yes" starts using them
+/// while the UI goes on sending legacy keys and drawing plain cells. So replies are an allowlist,
+/// matching what the xterm.js backend answered.
+namespace aimux.replies
+
+/// Private modes `vt` implements and an aimux pane does not offer.
+priv fn mode_is_hidden(mode: str) -> bool {
+    mode == "1007" || mode == "2027" || mode == "2031" || mode == "2048" || mode == "9001" || mode == "80"
+}
+
+/// The host terminal's colours, as the client sent them in `AIMUX_TERM_COLORS`. A colour that was
+/// not sent stays unanswered rather than answered with a guess.
+pub struct HostColors {
+    pub fg: Option<str> = .None,
+    pub bg: Option<str> = .None,
+    pub cursor: Option<str> = .None,
+    pub palette: Vec<str> = [],
+}
+
+pub fn HostColors.parse(text: str) -> HostColors {
+    try {
+        let c = std.json.Cursor.new(text[0..text.len()])
+        let palette: Vec<str> = []
+        if c.opt_field("palette")? is .Some(list) {
+            let items = list
+            while items.next_elem()? is .Some(item) { palette.push(item.as_str() ?? "") }
+        }
+        HostColors {
+            fg: c.opt_str("fg")?,
+            bg: c.opt_str("bg")?,
+            cursor: c.opt_str("cursor")?,
+            palette: move palette,
+        }
+    } catch {
+        std.json.Bad { .. } => HostColors {},
+    }
+}
+
+/// `#1e1e2e` as the `rgb:1e1e/1e1e/2e2e` an OSC reply carries; `None` unless six hex digits.
+pub fn osc_color(hex: str) -> Option<str> {
+    let h: view str = if hex.starts_with("#") { hex[1..hex.len()] } else { hex }
+    if h.len() != 6 { return .None }
+    for i in 0..6u64 {
+        if !is_hex(h.byte(i)) { return .None }
+    }
+    let r: view str = h[0..2]
+    let g: view str = h[2..4]
+    let b: view str = h[4..6]
+    .Some("rgb:$r$r/$g$g/$b$b")
+}
+
+pub fn is_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+/// The bytes to write to the program for `vt`'s `reply`; empty when the pane stays silent.
+pub fn admit(reply: str, colors: HostColors) -> str {
+    if reply.starts_with("\x1b]") { return color_reply(reply, colors) }
+    if reply.starts_with("\x1bP1$$r") || reply.starts_with("\x1bP0$$r") { return reply.clone() }
+    if !reply.starts_with("\x1b[") { return "" }
+    if reply.ends_with("$$y") { return mode_report(reply) }
+    if reply.ends_with("R") || reply == "\x1b[0n" { return reply.clone() }
+    if reply.ends_with("c") {
+        return if reply.starts_with("\x1b[>") { "\x1b[>0;276;0c" } else { "\x1b[?1;2c" }
+    }
+    ""
+}
+
+/// A DECRQM answer, reporting the modes an aimux pane lacks as unrecognised.
+priv fn mode_report(reply: str) -> str {
+    if !reply.starts_with("\x1b[?") { return reply.clone() }
+    let end = reply.find(";") ?? reply.len()
+    let mode: view str = reply[3..end]
+    if mode_is_hidden(mode) { "\x1b[?$mode;0$$y" } else { reply.clone() }
+}
+
+/// Re-answers an OSC 4/10/11/12 query from the host's colours.
+priv fn color_reply(reply: str, colors: HostColors) -> str {
+    let parts = reply.split(";")
+    if parts.len() == 0 { return "" }
+    let code = parts[0]
+    let known: Option<str> = if code == "\x1b]10" {
+        colors.fg.clone()
+    } else if code == "\x1b]11" {
+        colors.bg.clone()
+    } else if code == "\x1b]12" {
+        colors.cursor.clone()
+    } else if code == "\x1b]4" && parts.len() > 1 {
+        let index = std.num.parse_u64(parts[1]) ?? std.u64.MAX
+        colors.palette.get_cloned(index)
+    } else {
+        .None
+    }
+    let .Some(hex) = known else { return "" }
+    let .Some(value) = osc_color(hex) else { return "" }
+    if code == "\x1b]4" { "$code;${parts[1]};$value\x1b\\" } else { "$code;$value\x1b\\" }
+}

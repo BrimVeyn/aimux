@@ -1,0 +1,50 @@
+namespace aimux.pane
+
+priv fn replies(input: str, colors: str) -> str {
+    let t = new_terminal(80, 24)
+    let tracker = aimux.tracker.Tracker.new()
+    let out = std.bytes.Bytes.new()
+    feed(mut t, mut tracker, input[0..input.len()], aimux.replies.HostColors.parse(colors), mut out)
+    out.to_str() ?? "?"
+}
+
+test "programs hear only what the pane can deliver" {
+    assert replies("\x1b[c", "") == "\x1b[?1;2c"
+    assert replies("\x1b[?u\x1b[14t\x1b[>q", "") == ""
+    assert replies("\x1b[?2048$$p", "") == "\x1b[?2048;0$$y"
+}
+
+test "the cursor is reported from where it was when asked" {
+    assert replies("ab\x1b[?6ncd\x1b[6n", "") == "\x1b[?1;3R\x1b[1;5R"
+}
+
+test "colours are answered only when the host's are known" {
+    assert replies("\x1b]11;?\x07", "") == ""
+    assert replies("\x1b]11;?\x07", "{\"bg\":\"#1e1e2e\"}") == "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\"
+    assert replies("\x1b]4;1;?\x07", "{\"palette\":[\"#000000\",\"#ff0000\"]}") == "\x1b]4;1;rgb:ffff/0000/0000\x1b\\"
+    assert replies("\x1b]11;?\x07", "{\"bg\":\"teal\"}") == ""
+}
+
+test "a sequence split between two reads still counts" {
+    let t = aimux.tracker.Tracker.new()
+    let _ = t.scan(b"\x1b[?10", 0)
+    let _ = t.scan(b"07h\x1b[5 ", 0)
+    let _ = t.scan(b"q", 0)
+    assert t.alt_scroll
+    assert t.cursor == aimux.snapshot.CursorLook { shape: .Some(.Bar), blink: true }
+}
+
+test "a tab keeps its history at any width, even one it was not opened at" {
+    let widths: Vec<u64> = [20, 80, 200, 300, 500]
+    for before in widths {
+        for after in widths {
+            let t = new_terminal(before, 24)
+            resize_terminal(mut t, after, 50)
+            let row = std.bytes.Bytes.new()
+            for _ in 1..after { row.push_byte('x') }
+            row.push_str("\r\n")
+            for _ in 0..1500u64 { t.feed(row.view_of()) }
+            assert t.scrollback_len() >= SCROLLBACK_LINES
+        }
+    }
+}

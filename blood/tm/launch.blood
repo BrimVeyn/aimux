@@ -1,0 +1,51 @@
+/// Turns a `createTab` request into what is actually started.
+namespace aimux.launch
+
+/// The directory to start in (the home directory when the asked one is gone) and the environment
+/// on top of ours: what every pane gets, what the client added, and Ghostty's zsh hook.
+pub fn resolve(o: aimux.protocol.CreateTab) -> aimux.pane.Launch needs { std.sys.Env, std.sys.Fs } {
+    let wanted = o.cwd.clone() ?? (std.sys.Env.var("PWD") ?? "")
+    let cwd = if is_dir(wanted) { wanted } else { std.sys.Env.var("HOME") ?? "/" }
+    let env: Vec<(str, str)> = [("COLORTERM", "truecolor")]
+    for pair in o.env { env.push((pair.0.clone(), pair.1.clone())) }
+    env.push(("PWD", cwd.clone()))
+    env.push(("TERM", "xterm-256color"))
+    add_ghostty_zsh(o.command, mut env)
+    aimux.pane.Launch {
+        command: o.command.clone(),
+        args: o.args.clone(),
+        cwd,
+        env,
+        cols: o.cols,
+        rows: o.rows,
+    }
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// The value the program would see: the last one added, else ours.
+priv fn lookup(env: Vec<(str, str)>, key: str) -> str needs { std.sys.Env } {
+    let found = std.sys.Env.var(key) ?? ""
+    for pair in env {
+        if pair.0 == key { found = pair.1.clone() }
+    }
+    found
+}
+
+/// Ghostty only injects its shell integration into shells it starts itself. Doing the same for ours
+/// is what makes zsh report its cursor shape (bar at the prompt, block in vi command mode).
+priv fn add_ghostty_zsh(command: str, mut env: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs } {
+    let resources = lookup(env, "GHOSTTY_RESOURCES_DIR")
+    if resources.len() == 0 { return }
+    if command != "zsh" && !command.ends_with("/zsh") { return }
+    let dir = "$resources/shell-integration/zsh"
+    let current = lookup(env, "ZDOTDIR")
+    if current == dir { return }
+    let there = try { let _ = std.sys.Fs.stat("$dir/.zshenv")?; true } catch { std.sys.IoError { .. } => false }
+    if !there { return }
+    env.push(("ZDOTDIR", dir))
+    if current.len() > 0 { env.push(("GHOSTTY_ZSH_ZDOTDIR", current)) }
+}
