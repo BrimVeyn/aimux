@@ -50,26 +50,22 @@ priv fn migrate_v1(record: std.json.Value) -> std.json.Value {
     v
 }
 
-/// Copies a file that could not be read whole aside, before anything is written over it.
-priv fn set_aside(path: str) needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read(path) ?? { return }
-    std.sys.Fs.write_atomic("$path.unreadable", bytes.view_of()) ?? ()
-}
-
 /// The records of a catalog file, `Err` with the reason when it is no catalog of this version.
 priv fn read_records(path: str, version: f64) -> Result<Vec<std.json.Value>, str> needs { std.sys.Fs } {
     match aimux.json.read_file(path) {
         .Err(why) => .Err("failed to load project catalog: $why")
-        .Ok(v) => {
-            // Version 1 called the list `sessions`.
-            let key = if aimux.json.has(v, "projects") { "projects" } else { "sessions" }
-            let records = aimux.json.get(v, key)
-            if (aimux.json.get_num(v, "version") ?? 0.0) != version || !records.is_array() {
-                return .Err("invalid project catalog header in $path")
-            }
-            .Ok(aimux.json.items(records))
-        }
+        .Ok(v) => records_of(v, version, path)
     }
+}
+
+priv fn records_of(v: std.json.Value, version: f64, path: str) -> Result<Vec<std.json.Value>, str> {
+    // Version 1 called the list `sessions`.
+    let key = if aimux.json.has(v, "projects") { "projects" } else { "sessions" }
+    let records = aimux.json.get(v, key)
+    if (aimux.json.get_num(v, "version") ?? 0.0) != version || !records.is_array() {
+        return .Err("invalid project catalog header in $path")
+    }
+    .Ok(aimux.json.items(records))
 }
 
 /// Reads the catalog, brings it in line with what git and the disk say, and writes it back if that
@@ -77,12 +73,13 @@ priv fn read_records(path: str, version: f64) -> Result<Vec<std.json.Value>, str
 pub fn load_projects() -> Projects needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let path = projects_path()
     let fresh = !aimux.files.exists(path)
+    let seen = aimux.files.read(path)
     let values: Vec<std.json.Value> = []
     if !fresh {
         match read_records(path, VERSION) {
             .Ok(found) => values = found.clone()
             .Err(why) => {
-                set_aside(path)
+                aimux.files.set_aside(path) ?? ()
                 return adopt_legacy_snapshot(.Some(why.clone()))
             }
         }
@@ -108,12 +105,18 @@ pub fn load_projects() -> Projects needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     }
     let issue: Option<str> = .None
     if bad > 0 {
-        set_aside(path)
+        aimux.files.set_aside(path) ?? ()
         issue = .Some("$bad unreadable project record(s) skipped")
     }
     let normal = normalize(move projects)
-    if fresh || changed(normal, before) { let _ = try save_projects(normal) }
+    if fresh || changed(normal, before) { write_back(normal, seen) }
     Projects { projects: move normal, issue }
+}
+
+/// Saves what loading repaired, unless the file is no longer the one `seen`: asking git took a while,
+/// and what another aimux saved meanwhile is newer.
+priv fn write_back(projects: Vec<ProjectRecord>, seen: Option<str>) needs { std.sys.Env, std.sys.Fs } {
+    if aimux.files.read(projects_path()) == seen { let _ = try save_projects(projects) }
 }
 
 priv fn changed(projects: Vec<ProjectRecord>, before: Vec<std.json.Value>) -> bool {
@@ -141,11 +144,18 @@ priv fn adopt_legacy_snapshot(issue: Option<str>) -> Projects needs { std.sys.En
     Projects { projects: move projects, issue: issue.clone() }
 }
 
+/// Whether every record of the file is one that `load_projects` hands out.
+priv fn is_whole(v: std.json.Value) -> bool {
+    let .Ok(records) = records_of(v, VERSION, "") else { return false }
+    for r in records { if (try ProjectRecord.read(r)).is_err() { return false } }
+    true
+}
+
 /// Writes the whole catalog.
 pub fn save_projects(projects: Vec<ProjectRecord>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let list: Vec<std.json.Value> = []
     for p in projects { list.push(p.to_value()) }
-    let file = aimux.json.obj()
+    let file = aimux.json.base_of(projects_path(), { v => is_whole(v) })?
     aimux.json.set(mut file, "projects", aimux.json.list(move list))
     aimux.json.set(mut file, "version", aimux.json.num(VERSION))
     aimux.files.write(projects_path(), aimux.json.pretty(file))?
