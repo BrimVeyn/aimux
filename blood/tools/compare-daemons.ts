@@ -153,6 +153,13 @@ const claudeScript = [
   "printf '\\033[2J\\033[H● Done.\\r\\n❯ \\r\\n'; read a",
 ].join('\n')
 
+/** A look that came before the program drew anything finds it idle, which is chance. */
+const fromFirstWork = (events: Message[]): Message[] =>
+  events.slice(events.findIndex((e) => JSON.stringify(e).includes('"working"')))
+
+const byTab = (a: Message, b: Message): number =>
+  `${String(a.payload.tabId)} ${a.type}`.localeCompare(`${String(b.payload.tabId)} ${b.type}`)
+
 async function scenario(command: string[]): Promise<Json> {
   const root = mkdtempSync('/tmp/axc-')
   const home = join(root, 'h')
@@ -368,9 +375,12 @@ async function scenario(command: string[]): Promise<Json> {
     w.push(await ui.ask('scroll', { deltaLines: -3, tabId: 'bee' }))
     w.push(await ui.ask('scrollToBottom', { tabId: 'bee' }))
     w.push(await ui.ask('resizeClient', { cols: 100, rows: 25 }))
+    // The screens are looked at twice a second; everything below waits for its tab's first look.
+    await until('a look', () => ui.has('tabStatus', { tabId: 'bee' }))
     seen.list = await ui.ask('listTabs', { projectId: one })
     seen.listOther = await ui.ask('listTabs', { projectId: 'other' })
     w.push(await ui.ask('createTab', tab('exits', 'read a; exit 3')))
+    await until('a look', () => ui.has('tabStatus', { tabId: 'exits' }))
     w.push(await ui.ask('write', { data: '\r', tabId: 'exits' }))
     await until('exit', () => ui.has('tabExit', { tabId: 'exits' }))
 
@@ -442,6 +452,7 @@ async function scenario(command: string[]): Promise<Json> {
           e.payload.tabId !== undefined &&
           !['name', 'fails'].includes(e.payload.tabId as string)
       )
+      .toSorted(byTab)
     const from = ui.events.length
     const followedFrom = follower.events.length
     w.push(
@@ -505,8 +516,8 @@ async function scenario(command: string[]): Promise<Json> {
     await until('the end', () => ui.has('tabExit', { tabId: 'agent' }))
     await Bun.sleep(600)
     seen.doors = doors
-    seen.assistant = ui.events.slice(from).filter(isStatus)
-    seen.followedAssistant = follower.events.slice(followedFrom).filter(isStatus)
+    seen.assistant = fromFirstWork(ui.events.slice(from).filter(isStatus))
+    seen.followedAssistant = fromFirstWork(follower.events.slice(followedFrom).filter(isStatus))
     seen.ui = w
     seen.uiEvents = quiet(ui.events).filter((e) => !isStatus(e))
     seen.followed = follower.events.filter((e) => !isStatus(e))
