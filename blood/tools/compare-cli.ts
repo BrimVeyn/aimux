@@ -95,6 +95,19 @@ const catalogue = (projects: Json[]): void =>
 /** What help no longer lists: the commands for plugins written in JavaScript. */
 const dropped = /^ +aimux plugin (new|search|services|restart-service|reload|doctor) .*\n/gm
 
+/** What only plugins written in JavaScript have, and the ones aimux has built in now. */
+const gone = new Set(['daemon', 'error', 'errors', 'halves', 'missing', 'running', 'state'])
+function onlyPrograms(value: any, key = ''): any {
+  if (Array.isArray(value)) {
+    return value
+      .filter((v) => v?.source !== 'builtin' && v?.host !== 'daemon')
+      .map((v) => onlyPrograms(v))
+  }
+  if (typeof value !== 'object' || value === null || key === 'paths') return value
+  const kept = Object.entries(value).filter(([k]) => !gone.has(k) || 'kind' in value)
+  // Our catalogs keep what they do not know and their own order.
+  return Object.fromEntries(kept.toSorted().map(([k, v]) => [k, onlyPrograms(v, k)]))
+}
 /** One side of the comparison: its command, and all it said. */
 class Side {
   readonly said: Said[] = []
@@ -110,6 +123,10 @@ class Side {
     return text
       .replaceAll(dropped, '')
       .replaceAll(' and watch it', '')
+      .replaceAll(/\.staging-\d+/g, '.staging')
+      .replaceAll(/declare (entries\.ui|commands\[\], panes).*? or [a-z]+\[\]/g, 'declare something')
+      .replaceAll(/^aimux: {3}(halves|runs): .*\n/gm, '')
+      .replaceAll('aimux.config.ts', 'aimux.toml')
       .replaceAll(/\b(tab|workspace|project|session)-\d{10,}-[\da-z]+/g, (id) => {
         if (!this.ids.includes(id)) this.ids.push(id)
         return `ID${this.ids.indexOf(id)}`
@@ -139,18 +156,20 @@ class Side {
       late = true
       child.kill()
     }, 25_000)
-    const [out, err] = await Promise.all([
+    const [told, err] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ])
     const code = await child.exited
     clearTimeout(timer)
+    let out = told
     let json: Json = {}
     try {
       json = JSON.parse(out) as Json
     } catch {
       json = {}
     }
+    if (argv[0] === 'plugin' && Object.keys(json).length > 0) out = `${JSON.stringify(onlyPrograms(json))}\n`
     const said = {
       argv: this.tidy(argv.join(' ')),
       code: late ? -1 : code,
@@ -390,6 +409,162 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       await s.cli(['project', 'close', 'New'])
       await s.cli(['project', 'close', 'Nobody'])
       await s.cli(['project', 'list'])
+    })
+  },
+
+  async plugins(s) {
+    const dir = join(work, 'plug')
+    catalogue([project('p1', work)])
+    const manifest = {
+      apiVersion: 1,
+      build: [['sh', '-c', 'echo built >built']],
+      commands: [
+        { command: ['sh', '-c', 'echo "$AIMUX_PLUGIN_ID $@"; echo oops >&2; exit 0', 'x'], id: 'hi', title: 'Hi' },
+        { command: ['sh', '-c', 'echo no >&2; exit 5'], contexts: ['tab'], id: 'bad' },
+      ],
+      config: {
+        count: { default: 3, label: 'Count', type: 'number' },
+        loud: { description: 'Louder', type: 'boolean' },
+        token: { required: true, secret: true, type: 'string' },
+      },
+      contributes: {
+        keymaps: [
+          { action: 'hi', key: '<leader>h', mode: 'navigation' },
+          { action: 'hi', description: 'again', id: 'two', key: 'x', mode: 'navigation' },
+        ],
+      },
+      id: 'acme.plug',
+      name: 'Plug',
+      version: '1.2.0',
+    }
+    const write = (more: Json = {}): void =>
+      put(join(dir, 'aimux-plugin.json'), JSON.stringify({ ...manifest, ...more }))
+    const c = async (...argv: string[]): Promise<Said> => s.cli(['plugin', ...argv])
+    await withDaemon(s, async () => {
+      await c('list')
+      await c('link', 'nowhere')
+      mkdirSync(dir)
+      await c('link', 'plug')
+      for (const bad of [
+        { id: 'Acme.x' },
+        { id: 'acme' },
+        { id: 3, version: '' },
+        { apiVersion: 2 },
+        { apiVersion: 'x' },
+        { apiVersion: 1.5, minAimuxVersion: 4 },
+        { commands: {} },
+        { commands: [3, { id: 'x' }, { command: ['a'], id: '' }, { command: [], id: 'c' }, { command: ['a', 1], id: 'd' }] },
+        { build: 'x' },
+        { build: [['a'], [], 'b'] },
+        { config: [] },
+        { config: { a: 1, b: { type: 'x' }, c: { default: '1', type: 'number' } } },
+        { contributes: 1 },
+        { contributes: { keymaps: 1 } },
+        { contributes: { keymaps: [1, { mode: 'a' }, { action: 'a', id: 3, key: 'k', mode: 'm' }, { action: 'a', key: 'k', mode: 'm' }] } },
+        { panes: [{ command: ['x'], cwd: 3, id: 'p' }] },
+        { services: [{ command: ['x'], id: 's', restart: 'x' }] },
+        { entries: { ui: '/x' } },
+        { entries: { daemon: '../x', other: 1, ui: '' } },
+        { entries: 'x' },
+        { build: [['sh', '-c', 'echo sad >&2; exit 3']] },
+      ]) {
+        write(bad)
+        await c('link', 'plug')
+      }
+      write()
+      await c('link', 'plug', '--no-build')
+      s.note('unbuilt', String(existsSync(join(dir, 'built'))))
+      await c('link', dir)
+      s.note('built', String(existsSync(join(dir, 'built'))))
+      await c('list')
+      await c('show', 'acme.plug')
+      await c('show', 'acme.none')
+      await c('config', 'acme.plug')
+      await c('set', 'acme.plug', 'count', '4')
+      await c('set', 'acme.plug', 'count', 'four')
+      await c('set', 'acme.plug', 'count', '')
+      await c('set', 'acme.plug', 'loud', 'yes')
+      await c('set', 'acme.plug', 'loud', 'true')
+      await c('set', 'acme.plug', 'loud')
+      await c('set', 'acme.plug', 'nope', '1')
+      await s.cli(['plugin', 'set', 'acme.plug', 'token', '--value-stdin'], { stdin: 'hush\n' })
+      await c('config', 'acme.plug')
+      await c('list')
+      await c('unset', 'acme.plug', 'count')
+      await c('unset', 'acme.plug', 'token')
+      await c('keymaps', 'acme.plug')
+      await c('bind', 'acme.plug', 'hi', '<leader>j')
+      await c('bind', 'acme.plug', 'hi')
+      await c('bind', 'acme.plug', 'zz', 'x')
+      await c('unbind', 'acme.plug', 'two')
+      await c('keymaps', 'acme.plug')
+      s.note('registry', JSON.stringify(onlyPrograms(JSON.parse(readFileSync(join(configDir, 'aimux-plugins.json'), 'utf8')))))
+      await c('bind', 'acme.plug', 'hi', '--reset')
+      await c('commands')
+      await c('exec', 'acme.plug', 'hi', 'one', '--', '--two words')
+      await c('exec', 'acme.plug', 'bad')
+      await c('exec', 'acme.plug', 'nope')
+      await c('exec', 'acme.none', 'x')
+      await c('disable', 'acme.plug')
+      await c('list')
+      await c('commands')
+      await c('enable', 'acme.plug')
+      await c('enable', 'acme.none')
+      const line = (level: string, n: number): string =>
+        JSON.stringify({ at: 'x', host: 'ui', level, message: `m${n}` })
+      put(
+        join(configDir, 'plugins-state', 'acme.plug', 'plugin.log'),
+        lines(line('info', 1), 'broken', line('error', 2), line('info', 3))
+      )
+      await c('log', 'acme.plug')
+      await c('log', 'acme.plug', '--lines', '2')
+      await c('log', 'acme.plug', '--level', 'info')
+      await c('uninstall', 'acme.plug')
+      await c('update', 'acme.plug')
+      await c('update')
+      const pinned = { config: { count: 9, wild: 1 }, enabled: true, id: 'acme.plug', keymaps: { hi: null, two: 'y' } }
+      put(join(configDir, 'aimux.config.ts'), `export default ${JSON.stringify({ plugins: [pinned, { id: 'acme.ghost' }] })}`)
+      put(
+        join(configDir, 'aimux.toml'),
+        lines('[[plugins]]', 'id = "acme.plug"', 'enabled = true', 'config = { count = 9, wild = 1 }', 'keymaps = { hi = false, two = "y" }', '[[plugins]]', 'id = "acme.ghost"')
+      )
+      await c('show', 'acme.plug')
+      await c('set', 'acme.plug', 'count', '5')
+      await c('bind', 'acme.plug', 'two', 'z')
+      await c('disable', 'acme.plug')
+      await c('unlink', 'acme.none')
+      await c('unlink', 'acme.plug')
+      s.note('registry', JSON.stringify(onlyPrograms(JSON.parse(readFileSync(join(configDir, 'aimux-plugins.json'), 'utf8')))))
+
+      // From "GitHub": git is told to look here instead.
+      const upstream = join(work, 'gh', 'acme', 'tools.git')
+      const release = (version: string, more: Json = {}): void => {
+        put(join(upstream, 'sub', 'aimux-plugin.json'), JSON.stringify({ ...manifest, version, ...more }))
+        sh(upstream, 'git add -A; git commit -qm x')
+      }
+      mkdirSync(upstream, { recursive: true })
+      sh(upstream, 'git init -q')
+      sh(home, `git config --global url."file://${join(work, 'gh')}/".insteadOf https://github.com/`)
+      release('1.2.0')
+      await c('install', 'tools')
+      await c('install', 'acme/none')
+      await c('install', 'acme/tools')
+      await c('install', 'acme/tools/sub', '--dry-run')
+      await c('install', 'acme/tools/sub')
+      await c('install', 'acme/tools/sub', '--yes')
+      await c('update')
+      release('1.10.0')
+      await c('update', 'acme.plug')
+      await c('update', 'acme.plug', '--yes')
+      release('1.11.0', { id: 'acme.other' })
+      await c('update', '--yes')
+      release('1.12.0', { version: '' })
+      await c('update', '--force', '--yes')
+      await c('list')
+      s.note('placed', readdirSync(join(configDir, 'plugins')).join(' '))
+      await c('unlink', 'acme.plug')
+      await c('uninstall', 'acme.plug', '--purge')
+      s.note('removed', readdirSync(join(configDir, 'plugins')).join(' '))
     })
   },
 

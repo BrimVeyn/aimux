@@ -90,6 +90,7 @@ priv fn outcome(group: str, verb: str, a: Args) -> u8 needs { System } {
             "project" => project_command(verb, a)?
             "workspace" => workspace_command(verb, a)?
             "worker" => worker_command(verb, a)?
+            "plugin" => plugin_command(verb, a)?
             "skill" => skill_command(verb, a)?
             "profile" => profile_list(a)
             "events" => events_follow(a)?

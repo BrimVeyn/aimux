@@ -1,0 +1,473 @@
+/// The plugins of a profile: which are registered in `aimux-plugins.json`, what each one's settings
+/// come to, and running their programs.
+namespace aimux.plugins
+
+const COMMAND_MS: u64 = 600000
+const BUILD_STEP_MS: u64 = 300000
+const MAX_OUTPUT: u64 = 262144
+
+pub fn registry_path() -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/aimux-plugins.json" }
+
+/// Where an installed plugin goes.
+pub fn install_dir(id: str) -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/plugins/$id" }
+
+/// The plugin's own, for what the user edits by hand. Kept when it is uninstalled.
+pub fn config_dir(id: str) -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/plugins-config/$id" }
+
+pub fn state_dir(id: str) -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/plugins-state/$id" }
+
+pub fn log_path(id: str) -> str needs { std.sys.Env } { "${state_dir(id)}/plugin.log" }
+
+/// A plugin the user linked or installed.
+@derive(Eq)
+pub struct Entry {
+    pub id: str,
+    pub path: str,
+    /// `link` or `install`.
+    pub source: str,
+    pub enabled: bool = true,
+    pub config: std.json.Value = .Null,
+    pub version: Option<str> = .None,
+    /// `owner/repo[/subdir]`, for one that was installed.
+    pub origin: Option<str> = .None,
+}
+
+/// The registry, and its JSON: rewriting it keeps what this build does not know.
+pub struct Registry {
+    pub entries: Vec<Entry> = [],
+    pub raw: std.json.Value,
+    pub issues: Vec<str> = [],
+    priv broken: bool = false,
+}
+
+pub fn load_registry() -> Registry needs { std.sys.Env, std.sys.Fs } {
+    let path = registry_path()
+    let r = Registry { raw: aimux.json.obj() }
+    if !aimux.files.exists(path) { return r }
+    let raw: std.json.Value = match aimux.json.read_file(path) {
+        .Ok(v) => v.clone()
+        .Err(why) => {
+            r.issues.push("$path is $why")
+            r.broken = true
+            return r
+        }
+    }
+    if !raw.is_object() {
+        r.issues.push("$path: expected a JSON object")
+        r.broken = true
+        return r
+    }
+    if aimux.json.has(raw, "version") && aimux.json.get_num(raw, "version") != .Some(1.0) {
+        r.issues.push("unsupported plugin registry version ${aimux.json.get(raw, "version").encode()}")
+    }
+    let rows = aimux.json.get(raw, "plugins")
+    if aimux.json.has(raw, "plugins") && !rows.is_array() { r.issues.push("plugins: expected an array") }
+    let i: u64 = 0
+    for row in aimux.json.items(rows) {
+        let at = "plugins[$i]"
+        i += 1
+        if !row.is_object() {
+            r.issues.push("$at: not an object")
+            continue
+        }
+        let id = aimux.json.get_text(row, "id") ?? ""
+        let where = aimux.json.get_text(row, "path") ?? ""
+        if id.len() == 0 {
+            r.issues.push("$at.id: missing or not a string")
+        } else if where.len() == 0 {
+            r.issues.push("$at.path: missing or not a string ($id)")
+        } else if r.entry(id) is .Some(_) {
+            r.issues.push("$at: duplicate id $id, keeping the first")
+        } else {
+            let config = aimux.json.get(row, "config")
+            if aimux.json.has(row, "config") && !config.is_object() { r.issues.push("$at.config: not an object ($id)") }
+            r.entries.push(Entry {
+                id, path: where, config, source: if aimux.json.get_text(row, "source") == .Some("install") { "install" } else { "link" },
+                enabled: aimux.json.get_bool(row, "enabled") ?? true, version: aimux.json.get_text(row, "version"),
+                origin: aimux.json.get_text(row, "origin"),
+            })
+        }
+    }
+    let overrides = aimux.json.get(raw, "overrides")
+    if aimux.json.has(raw, "overrides") && !overrides.is_object() { r.issues.push("overrides: expected an object") }
+    for o in aimux.json.into_members(overrides) { check_override(o.0, o.1, mut r.issues) }
+    r.raw = raw
+    r
+}
+
+priv fn check_override(id: str, v: std.json.Value, mut issues: Vec<str>) {
+    if !v.is_object() {
+        issues.push("overrides.$id: not an object")
+        return
+    }
+    if aimux.json.has(v, "enabled") && aimux.json.get_bool(v, "enabled") is .None { issues.push("overrides.$id.enabled: not a boolean") }
+    if aimux.json.has(v, "config") && !aimux.json.get(v, "config").is_object() { issues.push("overrides.$id.config: not an object") }
+    let keys = aimux.json.get(v, "keymaps")
+    if aimux.json.has(v, "keymaps") && !keys.is_object() { issues.push("overrides.$id.keymaps: not an object") }
+    for k in aimux.json.into_members(keys) {
+        if k.1.as_str() is .None && !k.1.is_null() { issues.push("overrides.$id.keymaps.${k.0}: not a string or null") }
+    }
+}
+
+pub fn Registry.entry(r: Registry, id: str) -> Option<Entry> {
+    for e in r.entries { if e.id == id { return .Some(e.clone()) } }
+    .None
+}
+
+/// What the user changed about one plugin: `enabled`, `config` and `keymaps`, all optional.
+pub fn Registry.override(r: Registry, id: str) -> std.json.Value {
+    aimux.json.get(aimux.json.get(r.raw, "overrides"), id)
+}
+
+/// Writes the registry, in order. A file that could not be read is set aside first.
+priv fn Registry.save(r: Registry) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = registry_path()
+    if r.broken { let _ = std.sys.Fs.copy_file(path, "$path.unreadable") ?? 0 }
+    let rows = aimux.json.items(aimux.json.get(r.raw, "plugins"))
+    rows.sort_by { a, b => aimux.git.locale_cmp(aimux.json.get_text(a, "id") ?? "", aimux.json.get_text(b, "id") ?? "") }
+    let overrides = aimux.json.into_members(aimux.json.get(r.raw, "overrides"))
+    overrides.sort_by { a, b => aimux.git.locale_cmp(a.0, b.0) }
+    let out = aimux.json.obj()
+    aimux.json.set(mut out, "overrides", aimux.json.from_members(overrides))
+    aimux.json.set(mut out, "plugins", aimux.json.list(move rows))
+    aimux.json.set(mut out, "version", aimux.json.int(1))
+    for m in aimux.json.into_members(r.raw.clone()) {
+        if !aimux.json.has(out, m.0) { aimux.json.set(mut out, m.0, m.1.clone()) }
+    }
+    aimux.files.write(path, aimux.json.pretty(out))?
+}
+
+/// Adds a plugin, or renews the one with its id.
+pub fn register(e: Entry) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let r = load_registry()
+    let rows: Vec<std.json.Value> = []
+    let found = false
+    for row in aimux.json.items(aimux.json.get(r.raw, "plugins")) {
+        let mine = aimux.json.get_text(row, "id") == .Some(e.id.clone()) && !found
+        let next = row.clone()
+        if mine {
+            found = true
+            fill(mut next, e)
+        }
+        rows.push(next)
+    }
+    if !found {
+        let next = aimux.json.obj()
+        fill(mut next, e)
+        rows.push(next)
+    }
+    aimux.json.set(mut r.raw, "plugins", aimux.json.list(move rows))
+    r.save()?
+}
+
+priv fn fill(mut row: std.json.Value, e: Entry) {
+    aimux.json.set(mut row, "enabled", aimux.json.boolean(e.enabled))
+    aimux.json.set_text(mut row, "id", e.id)
+    if e.origin is .Some(origin) { aimux.json.set_text(mut row, "origin", origin) }
+    aimux.json.set_text(mut row, "path", e.path)
+    aimux.json.set_text(mut row, "source", e.source)
+    if e.version is .Some(version) { aimux.json.set_text(mut row, "version", version) }
+}
+
+pub fn unregister(id: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let r = load_registry()
+    let rows: Vec<std.json.Value> = []
+    for row in aimux.json.items(aimux.json.get(r.raw, "plugins")) {
+        if aimux.json.get_text(row, "id") != .Some(id.clone()) { rows.push(row.clone()) }
+    }
+    aimux.json.set(mut r.raw, "plugins", aimux.json.list(move rows))
+    r.save()?
+}
+
+pub fn set_enabled(id: str, on: bool) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let r = load_registry()
+    let o = r.override(id)
+    if !o.is_object() { o = aimux.json.obj() }
+    aimux.json.set(mut o, "enabled", aimux.json.boolean(on))
+    store_override(mut r, id, o)?
+}
+
+/// Sets one value of a plugin's `config` or `keymaps`; `None` goes back to what is underneath.
+pub fn set_value(id: str, part: str, key: str, value: Option<std.json.Value>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let r = load_registry()
+    let o = r.override(id)
+    if !o.is_object() { o = aimux.json.obj() }
+    let values = aimux.json.get(o, part)
+    if !values.is_object() { values = aimux.json.obj() }
+    if value is .Some(v) { aimux.json.set(mut values, key, v.clone()) } else { aimux.json.remove(mut values, key) }
+    if aimux.json.into_members(values.clone()).len() == 0 {
+        aimux.json.remove(mut o, part)
+    } else { aimux.json.set(mut o, part, values) }
+    store_override(mut r, id, o)?
+}
+
+priv fn store_override(mut r: Registry, id: str, o: std.json.Value) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let all = aimux.json.get(r.raw, "overrides")
+    if !all.is_object() { all = aimux.json.obj() }
+    if aimux.json.into_members(o.clone()).len() == 0 { aimux.json.remove(mut all, id) } else { aimux.json.set(mut all, id, o.clone()) }
+    aimux.json.set(mut r.raw, "overrides", all)
+    r.save()?
+}
+
+/// One setting of a plugin: its value and where that comes from, `unset`, `manifest-default`,
+/// `registry` or `config` (`aimux.toml`, which wins).
+@derive(Eq)
+pub struct Setting {
+    pub field: Field,
+    pub value: Option<std.json.Value> = .None,
+    pub origin: str = "unset",
+}
+
+/// One key of a plugin; `None` when the user took it away. `origin` is `default`, `registry` or
+/// `config`.
+@derive(Eq)
+pub struct Bound {
+    pub spec: Key,
+    pub key: Option<str>,
+    pub origin: str,
+}
+
+/// A plugin that can be used, with what the user made of it.
+@derive(Eq)
+pub struct Plugin {
+    pub id: str,
+    pub manifest: Manifest,
+    pub root: str,
+    /// `link`, `install` or `config`.
+    pub source: str,
+    pub enabled: bool,
+    /// `default`, `registry` or `config`.
+    pub enabled_from: str,
+    pub settings: Vec<Setting>,
+    /// Values given under names the manifest does not declare.
+    pub extra: Vec<(str, std.json.Value)>,
+    pub keys: Vec<Bound>,
+    /// `aimux.toml` says itself whether it is enabled.
+    pub is_pinned: bool,
+}
+
+/// Something about a plugin the user has to know.
+@derive(Eq, Show)
+pub struct Trouble {
+    pub id: Option<str>,
+    pub message: str,
+}
+
+pub struct Found {
+    pub plugins: Vec<Plugin> = [],
+    pub issues: Vec<Trouble> = [],
+}
+
+pub fn Found.plugin(f: Found, id: str) -> Option<Plugin> {
+    for p in f.plugins { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+priv struct Candidate {
+    root: str,
+    source: str,
+    id: Option<str> = .None,
+    is_off: bool = false,
+    config: std.json.Value = .Null,
+    user: Option<aimux.config.PluginEntry> = .None,
+}
+
+/// Every plugin the registry and `aimux.toml` name, and what is wrong with the others.
+pub fn discover(declared: Vec<aimux.config.PluginEntry>) -> Found needs { std.sys.Env, std.sys.Fs } {
+    let out = Found {}
+    let r = load_registry()
+    for i in r.issues { out.issues.push(Trouble { id: .None, message: i.clone() }) }
+    let all: Vec<Candidate> = []
+    for e in r.entries {
+        let root = absolute(e.path)
+        if !aimux.files.exists(root) {
+            out.issues.push(Trouble { id: .Some(e.id.clone()), message: "registered directory is gone: $root (run `aimux plugin unlink ${e.id}`)" })
+            continue
+        }
+        all.push(Candidate { root, source: e.source.clone(), id: .Some(e.id.clone()), is_off: !e.enabled, config: e.config.clone() })
+    }
+    let by_id: Vec<aimux.config.PluginEntry> = []
+    for u in declared {
+        let .Some(path) = u.path else {
+            by_id.push(u.clone())
+            continue
+        }
+        let root = absolute(path)
+        if !aimux.files.exists(root) {
+            out.issues.push(Trouble { id: u.id.clone(), message: "aimux.toml declares a plugin at $root, which does not exist" })
+            continue
+        }
+        let known = false
+        for i in 0..all.len() {
+            if all[i].root != root { continue }
+            known = true
+            all[i].user = .Some(u.clone())
+            if u.id is .Some(id) { all[i].id = .Some(id.clone()) }
+        }
+        if !known { all.push(Candidate { root, source: "config", id: u.id.clone(), user: .Some(u.clone()) }) }
+    }
+    for c in all { read_candidate(c, r, by_id, mut out) }
+    for u in by_id {
+        let id = u.id.clone() ?? ""
+        if id.len() > 0 && out.plugin(id) is .None {
+            out.issues.push(Trouble { id: .Some(id.clone()), message: "aimux.toml configures \"$id\", which is not linked or installed" })
+        }
+    }
+    out
+}
+
+priv fn absolute(path: str) -> str needs { std.sys.Env } {
+    if path.starts_with("/") { path.clone() } else { std.path.normalize("${aimux.paths.config_dir()}/$path") }
+}
+
+priv fn read_candidate(c: Candidate, r: Registry, by_id: Vec<aimux.config.PluginEntry>, mut out: Found) needs { std.sys.Env, std.sys.Fs } {
+    let m = try { read_manifest(c.root)? } catch {
+        Invalid { message } => {
+            out.issues.push(Trouble { id: c.id.clone(), message: "${c.root}: $message" })
+            return
+        }
+    }
+    let id = m.id.clone()
+    if c.id is .Some(told) && told != id {
+        out.issues.push(Trouble { id: .Some(told.clone()), message: "directory ${c.root} now holds \"$id\", not \"$told\"" })
+        return
+    }
+    if out.plugin(id) is .Some(_) {
+        out.issues.push(Trouble { id: .Some(id), message: "declared twice; keeping the first" })
+        return
+    }
+    if m.needs_aimux is .Some(least) && compare_versions(aimux.VERSION, least) < 0 {
+        out.issues.push(Trouble { id: .Some(id.clone()), message: "$id: minAimuxVersion: requires aimux >= $least; this is ${aimux.VERSION}" })
+        return
+    }
+    for u in m.unsupported { out.issues.push(Trouble { id: .Some(id.clone()), message: "$id: $u" }) }
+    let named: Option<aimux.config.PluginEntry> = .None
+    for u in by_id { if u.id == .Some(id.clone()) { named = .Some(u.clone()) } }
+    let stored = r.override(id)
+    // From the weakest to the strongest.
+    let layers: Vec<(str, std.json.Value)> = [("registry", c.config.clone()), ("registry", aimux.json.get(stored, "config"))]
+    let on_config: Option<bool> = .None
+    let user_keys: Vec<(str, Option<str>)> = []
+    for u in [c.user.clone(), named] {
+        let .Some(x) = u else { continue }
+        layers.push(("config", x.config.clone()))
+        if x.enabled is .Some(_) { on_config = x.enabled }
+        if x.keymaps.len() > 0 { user_keys = x.keymaps.clone() }
+    }
+    let on_registry = aimux.json.get_bool(stored, "enabled")
+    if on_registry is .None && c.is_off { on_registry = .Some(false) }
+    let p = Plugin {
+        id: id.clone(), root: c.root.clone(), source: c.source.clone(), enabled: on_config ?? (on_registry ?? true),
+        enabled_from: if on_config is .Some(_) { "config" } else if on_registry is .Some(_) { "registry" } else { "default" },
+        is_pinned: on_config is .Some(_), manifest: m.clone(), extra: [],
+        settings: [Setting { field: f.clone(), value: f.default.clone(), origin: if f.default is .Some(_) { "manifest-default" } else { "unset" } } for f in m.fields],
+        keys: bound_keys(m, aimux.json.get(stored, "keymaps"), user_keys),
+    }
+    for l in layers {
+        for v in aimux.json.into_members(l.1.clone()) {
+            let issue = p.take(v.0, v.1, l.0)
+            if issue is .Some(text) { out.issues.push(Trouble { id: .Some(id.clone()), message: "$id: config.${v.0}: $text" }) }
+        }
+    }
+    for s in p.settings {
+        if s.field.required && s.value is .None {
+            out.issues.push(Trouble { id: .Some(id.clone()), message: "$id: config.${s.field.key}: is required but has no value" })
+        }
+    }
+    out.plugins.push(p)
+}
+
+/// Lays a value over what is there; what is wrong with it, if anything.
+priv fn Plugin.take(mut p: Plugin, key: str, value: std.json.Value, origin: str) -> Option<str> {
+    for i in 0..p.settings.len() {
+        if p.settings[i].field.key != key { continue }
+        let kind = p.settings[i].field.kind.clone()
+        if kind_of(value) != kind { return .Some("expected $kind, got ${kind_of(value)}") }
+        p.settings[i].value = .Some(value.clone())
+        p.settings[i].origin = origin.clone()
+        return .None
+    }
+    let kept = [e.clone() for e in p.extra if e.0 != key]
+    kept.push((key.clone(), value.clone()))
+    p.extra = kept
+    .None
+}
+
+priv fn bound_keys(m: Manifest, stored: std.json.Value, user: Vec<(str, Option<str>)>) -> Vec<Bound> {
+    let out: Vec<Bound> = []
+    for k in m.keys {
+        let b = Bound { spec: k.clone(), key: .Some(k.key.clone()), origin: "default" }
+        if aimux.json.has(stored, k.id) {
+            b.key = aimux.json.get_text(stored, k.id)
+            b.origin = "registry"
+        }
+        for u in user {
+            if u.0 != k.id { continue }
+            b.key = u.1.clone()
+            b.origin = "config"
+        }
+        out.push(b)
+    }
+    out
+}
+
+/// What a plugin's programs find in their environment. Its settings are in `AIMUX_PLUGIN_CONFIG`,
+/// as JSON.
+pub fn environment(p: Plugin, context: str) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process } {
+    let config = aimux.json.obj()
+    for s in p.settings { if s.value is .Some(v) { aimux.json.set(mut config, s.field.key, v.clone()) } }
+    for e in p.extra { aimux.json.set(mut config, e.0, e.1.clone()) }
+    [
+        ("AIMUX_BIN_PATH", try { std.sys.Process.self_path()? } catch { _ => "aimux" }),
+        ("AIMUX_CONTEXT_JSON", context.clone()), ("AIMUX_ENV", "1"),
+        ("AIMUX_PLUGIN_CONFIG", config.encode()), ("AIMUX_PLUGIN_CONFIG_DIR", config_dir(p.id)),
+        ("AIMUX_PLUGIN_ID", p.id.clone()), ("AIMUX_PLUGIN_ROOT", p.root.clone()),
+        ("AIMUX_PLUGIN_STATE_DIR", state_dir(p.id)), ("AIMUX_SOCKET_PATH", aimux.ipc.daemon_socket()),
+    ]
+}
+
+/// How to run one of a plugin's programs: hand it to `aimux.proc.run_spec`, or to `Job.start` from
+/// an event loop. `context` is JSON.
+pub fn spec(p: Plugin, argv: Vec<str>, context: str) -> aimux.proc.Spec needs { std.sys.Env, std.sys.Process } {
+    aimux.proc.Spec { argv: argv.clone(), cwd: p.root.clone(), env: environment(p, context), timeout_ms: COMMAND_MS }
+}
+
+/// The start of what a program printed, when that is a lot.
+pub fn clipped(text: str) -> str {
+    if text.len() <= MAX_OUTPUT { return text.clone() }
+    let end = MAX_OUTPUT
+    while end > 0 && text.byte(end) & 192 == 128 { end -= 1 }
+    "${text[0..end]}\n… output truncated"
+}
+
+/// What a plugin's `build` steps did: those that ran, and why the next one did not go through.
+pub struct Built {
+    pub ran: Vec<str> = [],
+    pub failed: Option<str> = .None,
+}
+
+pub fn build(m: Manifest, root: str) -> Built needs { std.sys.Env, std.sys.Process } {
+    let out = Built {}
+    for argv in m.build {
+        let label = std.text.join(argv, " ")
+        let c = aimux.proc.run_spec(aimux.proc.Spec { argv: argv.clone(), cwd: root.clone(), timeout_ms: BUILD_STEP_MS })
+        if c.code != 0 {
+            let said = c.stderr.trim()
+            out.failed = .Some("$label exited ${c.code}: ${first_chars(said, 500)}")
+            return out
+        }
+        out.ran.push(label)
+    }
+    out
+}
+
+priv fn first_chars(s: str, n: u64) -> str {
+    let out = ""
+    let left = n
+    for c in s.chars() {
+        if left == 0 { break }
+        left -= 1
+        out.push_char(c)
+    }
+    out
+}

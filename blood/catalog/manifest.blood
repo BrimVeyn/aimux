@@ -1,0 +1,406 @@
+/// `aimux-plugin.json`: what a plugin says it is and what it adds. A plugin is a directory of
+/// programs, in any language; aimux runs them and reads what they print.
+namespace aimux.plugins
+
+pub const MANIFEST: str = "aimux-plugin.json"
+const API_VERSION: i64 = 1
+
+/// A value the user may set, `string`, `number` or `boolean`.
+@derive(Eq)
+pub struct Field {
+    pub key: str,
+    pub kind: str,
+    pub label: str,
+    pub description: Option<str> = .None,
+    pub required: bool = false,
+    pub secret: bool = false,
+    pub default: Option<std.json.Value> = .None,
+}
+
+/// A program run to its end, by `aimux plugin exec` or as the action `<plugin>/<id>`.
+@derive(Eq)
+pub struct Command {
+    pub id: str,
+    pub argv: Vec<str>,
+    pub title: Option<str> = .None,
+    pub contexts: Option<Vec<str>> = .None,
+}
+
+/// A program shown in a pane. `cwd` is `workspace`, `project`, `plugin` or an absolute path.
+@derive(Eq)
+pub struct Pane {
+    pub id: str,
+    pub argv: Vec<str>,
+    pub title: Option<str> = .None,
+    pub cwd: Option<str> = .None,
+}
+
+/// A key the plugin proposes. `action` is one of its commands or panes.
+@derive(Eq)
+pub struct Key {
+    pub id: str,
+    pub mode: str,
+    pub key: str,
+    pub action: str,
+    pub description: Option<str> = .None,
+}
+
+/// A program run when something happens: `event` is one of the daemon's, or a prefix with a star
+/// (`tab:*`). It gets the event on stdin, as JSON.
+@derive(Eq)
+pub struct Hook {
+    pub event: str,
+    pub argv: Vec<str>,
+}
+
+/// Text a program prints, kept in the `status` bar or in a `panel`, renewed every `every` seconds
+/// (0: only at the start) and after each of `events`.
+@derive(Eq)
+pub struct Readout {
+    pub id: str,
+    pub argv: Vec<str>,
+    pub place: str = "status",
+    pub title: Option<str> = .None,
+    pub every: f64 = 0.0,
+    pub events: Vec<str> = [],
+}
+
+@derive(Eq)
+pub struct Manifest {
+    pub id: str = "",
+    pub version: str = "",
+    pub name: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub needs_aimux: Option<str> = .None,
+    pub build: Vec<Vec<str>> = [],
+    pub fields: Vec<Field> = [],
+    pub commands: Vec<Command> = [],
+    pub panes: Vec<Pane> = [],
+    pub keys: Vec<Key> = [],
+    pub hooks: Vec<Hook> = [],
+    pub readouts: Vec<Readout> = [],
+    /// What it was written for and this aimux does not do, in words.
+    pub unsupported: Vec<str> = [],
+    /// As read.
+    pub raw: std.json.Value = .Null,
+}
+
+pub fn Manifest.command(m: Manifest, id: str) -> Option<Command> {
+    for c in m.commands { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+/// The manifest is not one; `message` names every field that is wrong.
+@derive(Eq, Show)
+pub struct Invalid {
+    pub message: str,
+}
+
+/// Compares versions number by number, leaving out what follows a dash.
+pub fn compare_versions(a: str, b: str) -> i64 {
+    let left = numbers_of(a)
+    let right = numbers_of(b)
+    for i in 0..std.num.max(left.len(), right.len()) {
+        let l = left.get_cloned(i) ?? 0
+        let r = right.get_cloned(i) ?? 0
+        if l < 0 || r < 0 { return 0 }
+        if l != r { return if l < r { -1 } else { 1 } }
+    }
+    0
+}
+
+/// `-1` stands for a part that is not a number.
+priv fn numbers_of(version: str) -> Vec<i64> {
+    let s = version.trim()
+    if s.starts_with("v") { s = s[1..s.len()].clone() }
+    let end = s.find("-") ?? s.len()
+    let whole: str = s[0..end].clone()
+    let out: Vec<i64> = []
+    for p in whole.split(".") { out.push(std.num.parse_i64(p) ?? -1) }
+    out
+}
+
+priv fn filled(v: std.json.Value, key: str) -> Option<str> {
+    if aimux.json.get_text(v, key) is .Some(s) && s.trim().len() > 0 { return .Some(s) }
+    .None
+}
+
+/// Program and arguments. `None` when it is not a list of texts with something in it.
+priv fn argv_of(v: std.json.Value) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    if !v.is_array() { return .None }
+    for item in aimux.json.items(v) {
+        let .Some(s) = item.as_str() else { return .None }
+        if s.trim().len() == 0 { return .None }
+        out.push(s)
+    }
+    if out.len() == 0 { .None } else { .Some(out) }
+}
+
+const BAD_ARGV: str = "must be a non-empty array of strings (argv, not a shell string)"
+
+/// What is wrong, collected so that one reading tells all of it.
+priv struct Problems {
+    said: Vec<str>,
+}
+
+priv fn Problems.add(mut p: Problems, field: str, message: str) {
+    p.said.push(if field.len() == 0 { message.clone() } else { "$field: $message" })
+}
+
+priv fn is_id_part(s: str) -> bool {
+    if s.len() == 0 || s.starts_with("-") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(c >= 'a' && c <= 'z') && !std.text.is_ascii_digit(c) && c != '-' { return false }
+    }
+    true
+}
+
+/// `<vendor>.<name>`, lowercase, with as many parts as wanted.
+pub fn is_plugin_id(id: str) -> bool {
+    let parts = id.split(".")
+    for part in parts { if !is_id_part(part) { return false } }
+    parts.len() > 1
+}
+
+priv fn kind_of(v: std.json.Value) -> str {
+    match v {
+        .Str { .. } => "string"
+        .Bool { .. } => "boolean"
+        .Number { .. } => "number"
+        _ => "object"
+    }
+}
+
+/// The entries of a list of things to run: where each is, itself, and its words.
+priv fn runnables(m: std.json.Value, field: str, what: str, id: str, mut p: Problems) -> Vec<(str, std.json.Value, Vec<str>)> {
+    let out: Vec<(str, std.json.Value, Vec<str>)> = []
+    let v = aimux.json.get(m, field)
+    if !aimux.json.has(m, field) { return out }
+    if !v.is_array() {
+        p.add(field, "must be an array of $what")
+        return out
+    }
+    let i: u64 = 0
+    for raw in aimux.json.items(v) {
+        let at = "$field[$i]"
+        i += 1
+        if !raw.is_object() {
+            p.add(at, "must be an object")
+        } else if filled(raw, id) is .None {
+            p.add("$at.$id", "must be a non-empty string")
+        } else if argv_of(aimux.json.get(raw, "command")) is .Some(argv) {
+            out.push((at, raw.clone(), argv))
+        } else { p.add("$at.command", BAD_ARGV) }
+    }
+    out
+}
+
+/// Checks a manifest and reads it.
+pub fn parse_manifest(v: std.json.Value) -> Manifest fails { Invalid } {
+    if !v.is_object() { fail Invalid { message: "manifest must be a JSON object" } }
+    let p = Problems { said: [] }
+    let m = Manifest {
+        id: aimux.json.get_text(v, "id") ?? "", version: aimux.json.get_text(v, "version") ?? "", raw: v.clone(),
+        name: filled(v, "name"), description: filled(v, "description"), needs_aimux: filled(v, "minAimuxVersion"),
+    }
+    if filled(v, "id") is .None {
+        p.add("id", "must be a non-empty string")
+    } else if !is_plugin_id(m.id) {
+        p.add("id", "must be lowercase, dot-separated, at least \"<vendor>.<name>\" (e.g. \"acme.telegram-notify\")")
+    }
+    if filled(v, "version") is .None { p.add("version", "must be a non-empty version string") }
+    let api = aimux.json.get_num(v, "apiVersion") ?? 0.5
+    if api != std.f64.trunc(api) {
+        p.add("apiVersion", "must be an integer; this aimux implements $API_VERSION")
+    } else if api != API_VERSION.to_f64() {
+        p.add("apiVersion", "is ${api.to_i64()}; this aimux implements $API_VERSION")
+    }
+    if aimux.json.has(v, "minAimuxVersion") && m.needs_aimux is .None {
+        p.add("minAimuxVersion", "must be a version string when present")
+    }
+    let has_code = read_entries(v, mut m, mut p)
+    m.fields = read_fields(v, mut p)
+    read_build(v, mut m, mut p)
+    for r in runnables(v, "commands", "command descriptors", "id", mut p) {
+        let contexts: Option<Vec<str>> = .None
+        if aimux.json.get(r.1, "contexts").is_array() {
+            contexts = .Some([c.as_str() ?? "" for c in aimux.json.items(aimux.json.get(r.1, "contexts")) if (c.as_str() ?? "").trim().len() > 0])
+        }
+        m.commands.push(Command { id: filled(r.1, "id") ?? "", argv: r.2.clone(), title: filled(r.1, "title"), contexts })
+    }
+    for r in runnables(v, "panes", "descriptors", "id", mut p) {
+        if aimux.json.has(r.1, "cwd") && filled(r.1, "cwd") is .None {
+            p.add("${r.0}.cwd", "must be \"workspace\", \"project\", \"plugin\" or an absolute path")
+            continue
+        }
+        m.panes.push(Pane { id: filled(r.1, "id") ?? "", argv: r.2.clone(), title: filled(r.1, "title"), cwd: filled(r.1, "cwd") })
+    }
+    let services = runnables(v, "services", "descriptors", "id", mut p)
+    for s in services {
+        if !aimux.json.has(s.1, "restart") { continue }
+        let restart = aimux.json.get_text(s.1, "restart") ?? ""
+        if restart != "never" && restart != "on-failure" && restart != "always" {
+            p.add("${s.0}.restart", "must be \"never\", \"on-failure\" or \"always\"")
+        }
+    }
+    if services.len() > 0 { m.unsupported.push("`services` are not kept running") }
+    for r in runnables(v, "hooks", "descriptors", "event", mut p) {
+        m.hooks.push(Hook { event: filled(r.1, "event") ?? "", argv: r.2.clone() })
+    }
+    for r in runnables(v, "readouts", "descriptors", "id", mut p) {
+        let place = aimux.json.get_text(r.1, "place") ?? "status"
+        if place != "status" && place != "panel" {
+            p.add("${r.0}.place", "must be \"status\" or \"panel\"")
+            continue
+        }
+        m.readouts.push(Readout {
+            id: filled(r.1, "id") ?? "", argv: r.2.clone(), place, title: filled(r.1, "title"),
+            every: std.num.max(aimux.json.get_num(r.1, "every") ?? 0.0, 0.0),
+            events: [e.as_str() ?? "" for e in aimux.json.items(aimux.json.get(r.1, "events"))],
+        })
+    }
+    read_contributes(v, mut m, mut p)
+    let anything = m.commands.len() + m.panes.len() + m.hooks.len() + m.readouts.len() + services.len()
+    if !has_code && anything == 0 {
+        p.add("entries", "a plugin must contribute something: declare commands[], panes[], hooks[] or readouts[]")
+    }
+    if p.said.len() > 0 { fail Invalid { message: std.text.join(p.said, "; ") } }
+    m
+}
+
+/// `entries` name JavaScript that ran inside aimux once. Checked as before, and not run.
+priv fn read_entries(v: std.json.Value, mut m: Manifest, mut p: Problems) -> bool {
+    if !aimux.json.has(v, "entries") { return false }
+    let entries = aimux.json.get(v, "entries")
+    if !entries.is_object() {
+        p.add("entries", "must be an object mapping \"ui\" and/or \"daemon\" to a file path")
+        return false
+    }
+    let found = false
+    for host in ["ui", "daemon"] {
+        if !aimux.json.has(entries, host) { continue }
+        let path = filled(entries, host) ?? ""
+        if path.len() == 0 {
+            p.add("entries.$host", "must be a non-empty file path")
+        } else if path.starts_with("/") || path.contains("..") {
+            p.add("entries.$host", "must be a relative path inside the plugin directory (no \"/\" prefix, no \"..\")")
+        } else { found = true }
+    }
+    for e in aimux.json.into_members(entries) {
+        if e.0 != "ui" && e.0 != "daemon" {
+            p.add("entries.${e.0}", "unknown host; only \"ui\" and \"daemon\" load plugins")
+        }
+    }
+    if found { m.unsupported.push("its JavaScript (`entries`) is not run") }
+    found
+}
+
+priv fn read_fields(v: std.json.Value, mut p: Problems) -> Vec<Field> {
+    let out: Vec<Field> = []
+    if !aimux.json.has(v, "config") { return out }
+    let schema = aimux.json.get(v, "config")
+    if !schema.is_object() {
+        p.add("config", "must be an object mapping field names to field descriptors")
+        return out
+    }
+    for e in aimux.json.into_members(schema) {
+        let (key, raw) = (e.0.clone(), e.1.clone())
+        if !raw.is_object() {
+            p.add("config.$key", "must be an object with at least a \"type\"")
+            continue
+        }
+        let kind = aimux.json.get_text(raw, "type") ?? ""
+        if kind != "string" && kind != "number" && kind != "boolean" {
+            p.add("config.$key.type", "must be one of \"string\", \"number\", \"boolean\"")
+            continue
+        }
+        let default: Option<std.json.Value> = .None
+        if aimux.json.has(raw, "default") {
+            let given = aimux.json.get(raw, "default")
+            if kind_of(given) != kind {
+                p.add("config.$key.default", "must be a $kind to match the declared type")
+                continue
+            }
+            default = .Some(given)
+        }
+        out.push(Field {
+            key: key.clone(), kind, label: filled(raw, "label") ?? key, description: filled(raw, "description"),
+            required: aimux.json.get_bool(raw, "required") ?? false, secret: aimux.json.get_bool(raw, "secret") ?? false,
+            default,
+        })
+    }
+    out
+}
+
+priv fn read_build(v: std.json.Value, mut m: Manifest, mut p: Problems) {
+    if !aimux.json.has(v, "build") { return }
+    let steps = aimux.json.get(v, "build")
+    if !steps.is_array() {
+        p.add("build", "must be an array of argv arrays, e.g. [[\"bun\", \"install\"]]")
+        return
+    }
+    let i: u64 = 0
+    for step in aimux.json.items(steps) {
+        if argv_of(step) is .Some(argv) { m.build.push(argv) } else { p.add("build[$i]", BAD_ARGV) }
+        i += 1
+    }
+}
+
+priv fn read_contributes(v: std.json.Value, mut m: Manifest, mut p: Problems) {
+    if !aimux.json.has(v, "contributes") { return }
+    let c = aimux.json.get(v, "contributes")
+    if !c.is_object() {
+        p.add("contributes", "must be an object with \"bars\" and/or \"keymaps\"")
+        return
+    }
+    if aimux.json.has(c, "bars") { m.unsupported.push("`contributes.bars` places widgets drawn by JavaScript") }
+    if !aimux.json.has(c, "keymaps") { return }
+    let keymaps = aimux.json.get(c, "keymaps")
+    if !keymaps.is_array() {
+        p.add("contributes.keymaps", "must be an array of bindings")
+        return
+    }
+    let ids: Vec<(str, u64)> = []
+    let i: u64 = 0
+    for raw in aimux.json.items(keymaps) {
+        let at = "contributes.keymaps[$i]"
+        i += 1
+        if !raw.is_object() {
+            p.add(at, "must be an object")
+            continue
+        }
+        let missing: str = ""
+        for field in ["mode", "key", "action"] { if missing.len() == 0 && filled(raw, field) is .None { missing = field.clone() } }
+        if missing.len() > 0 {
+            p.add("$at.$missing", "must be a non-empty string")
+            continue
+        }
+        for field in ["id", "description"] {
+            if aimux.json.has(raw, field) && filled(raw, field) is .None { p.add("$at.$field", "must be a non-empty string") }
+        }
+        let action = filled(raw, "action") ?? ""
+        let id = filled(raw, "id") ?? action
+        let twin: Option<u64> = .None
+        for k in ids { if k.0 == id { twin = .Some(k.1) } }
+        if twin is .Some(first) {
+            p.add("$at.id", "duplicate of [$first]")
+            continue
+        }
+        ids.push((id.clone(), i - 1))
+        m.keys.push(Key {
+            id, mode: filled(raw, "mode") ?? "", key: filled(raw, "key") ?? "", action, description: filled(raw, "description"),
+        })
+    }
+}
+
+/// The manifest of the plugin in `root`.
+pub fn read_manifest(root: str) -> Manifest needs { std.sys.Fs } fails { Invalid } {
+    let path = "$root/$MANIFEST"
+    if !aimux.files.exists(path) { fail Invalid { message: "no $MANIFEST in $root" } }
+    match aimux.json.read_file(path) {
+        .Ok(v) => parse_manifest(v)?
+        .Err(why) => fail Invalid { message: "$MANIFEST is $why" }
+    }
+}
