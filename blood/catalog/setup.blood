@@ -1,0 +1,76 @@
+/// A project's setup script: run once in every new workspace.
+namespace aimux.catalog
+
+const HEADER: str = "#!/usr/bin/env bash\nset -euo pipefail\n\n"
+
+const STUB: str = """
+#!/usr/bin/env bash
+set -euo pipefail
+
+# aimux setup script.
+#
+# Runs once per newly created workspace, with the working directory set to that
+# workspace's root. A workspace is a fresh `git worktree`, so it contains only
+# files tracked by git — no .env, no node_modules, no .venv, no build cache.
+#
+# Keep it idempotent and non-interactive. A non-zero exit is surfaced in the
+# setup widget and recorded on the workspace.
+
+echo "nothing to do yet — edit this script"
+"""
+
+pub fn setup_path(project: str) -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/projects/$project/setup.sh" }
+
+pub fn has_setup(project: str) -> bool needs { std.sys.Env, std.sys.Fs } { aimux.files.exists(setup_path(project)) }
+
+/// The script's path, after making a script to edit if there was none.
+pub fn ensure_setup(project: str) -> str needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } fails { std.sys.IoError } {
+    let path = setup_path(project)
+    if !aimux.files.exists(path) { write_script(path, STUB)? }
+    path
+}
+
+priv fn write_script(path: str, text: str) needs { std.sys.Fs, aimux.paths.Posix } fails { std.sys.IoError } {
+    aimux.files.write(path, text)?
+    aimux.paths.chmod(path, 493)
+}
+
+/// A line that does something, unlike a shebang, a shell option or a comment.
+priv fn is_work(line: str) -> bool {
+    let t = line.trim()
+    if t.len() == 0 || t.starts_with("#") { return false }
+    if !t.starts_with("set") { return true }
+    let words = t.split_whitespace()
+    let option = words.len() > 1 && words[0] == "set" && words[1].len() > 1 && words[1].byte(0) == '-'
+        && std.text.is_ascii_alpha(words[1].byte(1))
+    !option
+}
+
+/// What the script does, without the boilerplate. One line can be edited in a text field; more is a
+/// script, and a field would cut it short.
+pub fn setup_lines(project: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for line in (aimux.files.read(setup_path(project)) ?? "").split("\n") {
+        if is_work(line) { out.push(line.trim()) }
+    }
+    out
+}
+
+/// Makes `command` the script's one command, leaving everything around it.
+pub fn set_setup_command(project: str, command: str) needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } fails { std.sys.IoError } {
+    let path = setup_path(project)
+    write_script(path, replaced(aimux.files.read(path), command.trim()))?
+}
+
+priv fn replaced(existing: Option<str>, command: str) -> str {
+    let .Some(text) = existing else { return "$HEADER$command\n" }
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        if is_work(lines[i]) {
+            lines[i] = command.clone()
+            return std.text.join(lines, "\n")
+        }
+    }
+    let end = text.rskip_bytes(text.len(), { b => b == '\n' })
+    "${text[0..end]}\n\n$command\n"
+}

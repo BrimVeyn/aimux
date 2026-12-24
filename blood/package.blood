@@ -7,6 +7,7 @@ Package {
         Dep { name: "vt", source: .Blood }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "toml", source: .Blood }
     ]
     ffi: Ffi { symbols: ["chmod"] }
 }

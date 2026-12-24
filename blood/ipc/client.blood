@@ -1,0 +1,241 @@
+/// A connection to the daemon, for both kinds of caller.
+///
+/// A command asks and waits: `request` (or `attach`, `list_tabs`, `expect_ok`) and `next_event`.
+///
+/// An event loop never waits: watch `fd()` for reading, and for writing while `wants_write()`; `send`
+/// queues a request and names it; on readiness call `on_readable` or `flush`, then take everything
+/// `next` has. Once the daemon is gone `next` fails, after handing out what came before.
+namespace aimux.ipc
+
+/// How long the daemon may take to answer a request.
+pub const ANSWER_NS: u64 = 10000000000
+
+priv const READ_CHUNK: u64 = 65536
+
+@derive(Eq, Show)
+pub enum Trouble {
+    /// There is no daemon to talk to.
+    Unreachable { message: str },
+    /// The daemon answered with an error.
+    Refused { message: str },
+    /// The connection ended, or an answer never came.
+    Lost { message: str },
+}
+
+pub fn Trouble.message(t: Trouble) -> str {
+    match t { .Unreachable { message } | .Refused { message } | .Lost { message } => message.clone() }
+}
+
+pub struct Client {
+    /// What the daemon said about itself.
+    pub hello: Hello,
+    priv raw: i32,
+    priv inbox: aimux.protocol.Inbox,
+    priv outbox: std.bytes.Bytes,
+    priv open: bool,
+    priv last_id: u64,
+    /// Events that arrived while an answer was awaited.
+    priv early: Vec<Event>,
+}
+
+/// Connects and shakes hands; fails `Unreachable` when either does not work out.
+pub fn Client.connect(path: str) -> Client needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let raw = try {
+        let fd = std.sys.Unix.connect(path)?
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        std.os.into_raw(move fd)
+    } catch {
+        std.sys.IoError { kind, path: at } => fail .Unreachable { message: "${std.sys.io(kind, at)}" },
+    }
+    let c = Client {
+        hello: Hello { min: 0, max: 0, selected: 0, process_version: "" },
+        raw,
+        inbox: aimux.protocol.Inbox.new(),
+        outbox: std.bytes.Bytes.new(),
+        open: true,
+        last_id: 0,
+        early: [],
+    }
+    let problem = ""
+    try {
+        let ask: Request = .Hello { min: MIN_VERSION.to_f64(), max: VERSION.to_f64() }
+        if c.request(ask)? is .Hello { hello } {
+            c.hello = hello.clone()
+            return c
+        }
+        problem = "unexpected answer"
+    } catch {
+        t => problem = t.message(),
+    }
+    c.close()
+    fail .Unreachable { message: "hello failed: $problem" }
+}
+
+pub fn Client.close(move c: Client) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move std.os.from_raw(c.raw))
+}
+
+pub fn Client.fd(c: Client) -> i32 { c.raw }
+
+pub fn Client.has(c: Client, capability: str) -> bool { c.hello.capabilities.contains(capability) }
+
+pub fn Client.wants_write(c: Client) -> bool { c.open && c.outbox.len() > 0 }
+
+/// Queues a request, sends what the socket takes now, and returns the id its `Reply` will carry.
+pub fn Client.send(mut c: Client, request: Request) -> str needs { std.sys.Net } {
+    c.last_id += 1
+    let id = "r${c.last_id}"
+    aimux.protocol.push_frame(mut c.outbox, request.to_json(id))
+    c.flush()
+    id
+}
+
+/// Writes until the socket is full or nothing is left.
+pub fn Client.flush(mut c: Client) needs { std.sys.Net } {
+    if !c.open { return }
+    c.open = write_some(c.raw, mut c.outbox)
+}
+
+/// Takes in everything that has arrived.
+pub fn Client.on_readable(mut c: Client) needs { std.sys.Net } {
+    while c.open {
+        match read_some(c.raw, mut c.inbox.bytes, READ_CHUNK) {
+            .Some => {}
+            .Nothing => return
+            .Ended => c.open = false
+        }
+    }
+}
+
+/// The next message received whole, or `None` until more arrives. Fails `Lost` when none can.
+pub fn Client.next(mut c: Client) -> Option<Message> fails { Trouble } {
+    if c.early.len() > 0 { return .Some(.Event { event: c.early.try_remove(0) ?? .Other { kind: "" } }) }
+    c.next_received()?
+}
+
+priv fn Client.next_received(mut c: Client) -> Option<Message> fails { Trouble } {
+    let frame = try {
+        c.inbox.next()?
+    } catch {
+        aimux.protocol.Refused { message, .. } => fail .Lost { message: "daemon parse error: $message" },
+    }
+    match frame {
+        .Some(payload) => try {
+            .Some(parse_message(payload.view_of())?)
+        } catch {
+            Bad { message } => fail .Lost { message: "daemon parse error: $message" },
+        }
+        .None => {
+            if !c.open { fail .Lost { message: "daemon connection closed" } }
+            .None
+        }
+    }
+}
+
+/// Asks and waits for the answer. An `Error` answer fails `Refused`.
+pub fn Client.request(mut c: Client, request: Request) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let id = c.send(request)
+    let deadline = std.sys.Clock.now() + ANSWER_NS
+    loop {
+        match c.next_received()? {
+            .Some(message) => match move message {
+                .Event { event } => c.early.push(move event)
+                .Reply { id: other, answer } => {
+                    if other != id { continue }
+                    if answer is .Error { message } { fail .Refused { message: message.clone() } }
+                    return answer
+                }
+            }
+            .None => if !c.wait(deadline) { fail .Lost { message: "request timed out: ${request.kind()}" } }
+        }
+    }
+}
+
+pub fn Client.expect_ok(mut c: Client, request: Request) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    if !(c.request(request)? is .Ok) { fail .Lost { message: "unexpected response to ${request.kind()}" } }
+}
+
+/// Attaches to a project. `thin` is for a caller with no screen of its own; its size is ignored.
+pub fn Client.attach(mut c: Client, project: str, cols: u64, rows: u64, snapshot: Option<str>, thin: bool) -> Attached needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let version = c.hello.selected.to_f64()
+    let ask: Request = .Attach { version, project: project.clone(), cols, rows, snapshot: snapshot.clone(), thin }
+    if c.request(ask)? is .Attached { attached } { return attached.clone() }
+    fail .Lost { message: "unexpected response to attach" }
+}
+
+/// A project's tabs, and the one its UI shows. Needs no attach.
+pub fn Client.list_tabs(mut c: Client, project: str) -> (Vec<TabSummary>, Option<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    if c.request(.ListTabs { project: project.clone() })? is .Tabs { tabs, active } {
+        return (tabs.clone(), active.clone())
+    }
+    fail .Lost { message: "unexpected response to listTabs" }
+}
+
+/// Waits for the next event until `deadline` (a `Clock.now` time), or for ever.
+pub fn Client.next_event(mut c: Client, deadline: Option<u64>) -> Option<Event> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    loop {
+        match c.next()? {
+            .Some(message) => { if message is .Event { event } { return .Some(event.clone()) } }
+            .None => if !c.wait(deadline ?? std.u64.MAX) { return .None }
+        }
+    }
+}
+
+/// Sleeps until the socket is ready and moves its bytes. `false` once the deadline has passed.
+priv fn Client.wait(mut c: Client, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { return false }
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let interest = std.sys.Interest.of(.Readable)
+    if c.wants_write() { interest = interest.with(.Writable) }
+    try {
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        std.sys.Poll.register(mut poll, c.raw, std.sys.Token { raw: 1 }, interest)?
+        let limit: Option<u64> = if deadline == std.u64.MAX { .None } else { .Some(deadline - now) }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, limit)?
+    } catch {
+        // No queue to wait in: poll, slowly.
+        std.sys.IoError { .. } => std.sys.Clock.sleep(std.time.millis(10)),
+    }
+    c.flush()
+    c.on_readable()
+    true
+}
+
+@derive(Copy, Eq, Show)
+pub enum Reading { Some, Nothing, Ended }
+
+/// One read of at most `max` bytes from a non-blocking socket.
+pub fn read_some(raw: i32, mut into: std.bytes.Bytes, max: u64) -> Reading needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let got: Reading = try {
+        if std.sys.Net.recv_upto(fd, mut into, max)? > 0 { .Some } else { .Ended }
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .WouldBlock { .Nothing } else { .Ended },
+    }
+    let _ = std.os.into_raw(move fd)
+    got
+}
+
+/// Sends from the front of `from` what a non-blocking socket takes. `false` when the peer is gone.
+pub fn write_some(raw: i32, mut from: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let at: u64 = 0
+    let open = true
+    while at < from.len() {
+        let sent: u64 = try {
+            std.sys.Net.send_from(fd, from, at)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { open = false }
+                0
+            }
+        }
+        if sent == 0 { break }
+        at += sent
+    }
+    let _ = std.os.into_raw(move fd)
+    from.consume(at)
+    open
+}

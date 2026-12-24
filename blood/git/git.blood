@@ -1,0 +1,50 @@
+/// Asking git: how it is run and what its failures look like.
+namespace aimux.git
+
+/// Something git, or the rules around it, refused; `message` is for the user.
+@derive(Eq, Show)
+pub struct Failed {
+    pub message: str,
+}
+
+/// `git -C cwd args…`, to its end.
+pub fn run(cwd: str, args: Vec<str>) -> aimux.proc.Captured needs { std.sys.Process, std.sys.Env } {
+    let argv: Vec<str> = ["git", "-C", cwd.clone()]
+    for a in args { argv.push(a.clone()) }
+    aimux.proc.run(argv, "")
+}
+
+/// The same in the background.
+priv fn begin(cwd: str, args: Vec<str>) -> aimux.proc.Job needs { std.sys.Process, std.sys.Env } {
+    let argv: Vec<str> = ["git", "-C", cwd.clone()]
+    for a in args { argv.push(a.clone()) }
+    aimux.proc.Job.start(aimux.proc.Spec { argv })
+}
+
+/// What it printed, trimmed; `None` when it failed or printed nothing.
+pub fn ask(cwd: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let out = run(cwd, args)
+    let text = out.stdout.trim()
+    if out.ok() && text.len() > 0 { .Some(text) } else { .None }
+}
+
+/// Runs a command that changes something, and fails with git's own words, or `otherwise`.
+pub fn must(cwd: str, args: Vec<str>, otherwise: str) -> str needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let out = run(cwd, args)
+    if out.ok() { return out.stdout }
+    let said = out.stderr.trim()
+    fail Failed { message: if said.len() > 0 { said } else { otherwise.clone() } }
+}
+
+/// The lines that say something, trimmed.
+priv fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") {
+        let line: str = l.trim()
+        if line.len() > 0 { out.push(line) }
+    }
+    out
+}
+
+/// Where `needle` is in `s`, looking from `from`.
+priv fn pos(s: str, needle: str, from: u64) -> Option<u64> { (try std.text.find_from(s, needle, from)).ok() }

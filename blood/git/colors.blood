@@ -1,0 +1,106 @@
+/// The names worktree directories are drawn from, each with the colour it is named after, in the order
+/// of the spectrum: twelve bands of hue, shading through lightness one way then the other.
+namespace aimux.colors
+
+pub const COLORS: [(str, str); 240] = [
+    ("apricot", "#fbceb1"), ("cameo", "#e0b6a2"), ("salmon", "#fa8072"), ("cantaloupe", "#ffa062"),
+    ("guava", "#ef7d6b"), ("fawn", "#e5aa70"), ("coral", "#ff7f50"), ("clementine", "#ff8b34"),
+    ("pumpkin", "#ff7518"), ("vermilion", "#e34234"), ("clay", "#b66a50"), ("flame", "#e25822"),
+    ("bronze", "#cd7f32"), ("mocha", "#967969"), ("orange", "#ff7f00"), ("scarlet", "#ff2400"),
+    ("cinnamon", "#d2691e"), ("ember", "#d2591a"), ("copper", "#b87333"), ("chili", "#b32d2d"),
+    ("henna", "#b1512b"), ("jasper", "#9b3d3d"), ("cognac", "#9a463d"), ("brick", "#9c463a"),
+    ("cider", "#b8611a"), ("auburn", "#a52a2a"), ("chestnut", "#954535"), ("leather", "#8a5c3b"),
+    ("mahogany", "#c04000"), ("umber", "#635147"), ("garnet", "#733635"), ("coffee", "#6f4e37"),
+    ("fudge", "#7a4a2b"), ("sienna", "#882d17"), ("russet", "#80461b"), ("cedar", "#58493c"),
+    ("cocoa", "#6b4226"), ("clove", "#6b4423"), ("maroon", "#800000"), ("bistre", "#3d2b1f"),
+    ("espresso", "#3b2620"), ("chocolate", "#7b3f00"), ("sepia", "#704214"), ("walnut", "#5c5248"),
+    ("hazel", "#8e7618"), ("ginger", "#b06500"), ("dijon", "#c49102"), ("caramel", "#c68e17"),
+    ("curry", "#cc9a1e"), ("citron", "#e4d00a"), ("ochre", "#cc7722"), ("tangerine", "#f28500"),
+    ("brass", "#b5a642"), ("lentil", "#a08a5e"), ("amber", "#ffbf00"), ("gold", "#ffd700"),
+    ("jonquil", "#f4ca16"), ("driftwood", "#a08b71"), ("cork", "#b98a5b"), ("cheddar", "#f5a623"),
+    ("hemp", "#a89a75"), ("butterscotch", "#d59a4a"), ("honey", "#eba937"), ("saffron", "#f4c430"),
+    ("camel", "#c19a6b"), ("dandelion", "#f7d53b"), ("banana", "#ffe135"), ("jute", "#b5a281"),
+    ("daffodil", "#ffdf3f"), ("sand", "#c2b280"), ("sage", "#bcb88a"), ("lemon", "#fff44f"),
+    ("butter", "#f5e05e"), ("khaki", "#c3b091"), ("dune", "#c8b58e"), ("mustard", "#ffdb58"),
+    ("corn", "#fbec5d"), ("cashew", "#d0ae8b"), ("greige", "#bcb3a6"), ("daisy", "#fbe870"),
+    ("barley", "#dfc98d"), ("custard", "#f3e17a"), ("flax", "#eedc82"), ("buff", "#f0dc82"),
+    ("fossil", "#cbc3ab"), ("jasmine", "#f8de7e"), ("topaz", "#ffc87c"), ("oyster", "#dcd7c1"),
+    ("vanilla", "#f3e5ab"), ("beige", "#e8dcc0"), ("wheat", "#f5deb3"), ("pearl", "#eae0c8"),
+    ("peach", "#ffe5b4"), ("almond", "#efdecd"), ("bisque", "#ffe4c4"), ("buttermilk", "#fbf3c9"),
+    ("champagne", "#f7e7ce"), ("coconut", "#efe4d6"), ("eggshell", "#f0ead6"), ("alabaster", "#edeae0"),
+    ("cream", "#fffdd0"), ("gardenia", "#f4efe4"), ("cotton", "#f6f4ee"), ("ivory", "#fffff0"),
+    ("chalk", "#dfdfd6"), ("honeydew", "#d5eab0"), ("endive", "#d5dba3"), ("celery", "#b8d15a"),
+    ("bergamot", "#9cb071"), ("lettuce", "#a3c94a"), ("artichoke", "#8f9779"), ("fennel", "#93a56b"),
+    ("edamame", "#8fa85a"), ("lime", "#bfff00"), ("cucumber", "#7fa855"), ("dill", "#8a9a5b"),
+    ("gooseberry", "#8fa03a"), ("chive", "#63764a"), ("avocado", "#568203"), ("olive", "#808000"),
+    ("kelp", "#4a5d3a"), ("hemlock", "#4f5f4a"), ("basil", "#579229"), ("fern", "#4f7942"),
+    ("cypress", "#5a6f52"), ("cactus", "#5b6f55"), ("grass", "#5aa02c"), ("laurel", "#5b7f5a"),
+    ("chartreuse", "#7fff00"), ("asparagus", "#87a96b"), ("kiwi", "#8ee53f"), ("pistachio", "#93c572"),
+    ("celadon", "#ace1af"), ("absinthe", "#76b583"), ("aloe", "#7fa87f"), ("emerald", "#50c878"),
+    ("clover", "#46a35a"), ("conifer", "#4d7f4d"), ("bayberry", "#4d7b62"), ("forest", "#228b22"),
+    ("pine", "#01796f"), ("jade", "#00a86b"), ("juniper", "#4a6e63"), ("lagoon", "#3aa6a0"),
+    ("mint", "#3eb489"), ("verdigris", "#43b3ae"), ("eucalyptus", "#5f9a80"), ("turquoise", "#40e0d0"),
+    ("opal", "#a8c3bc"), ("aquamarine", "#7fffd4"), ("frost", "#ddeaf0"), ("arctic", "#d7e8ef"),
+    ("iceberg", "#b4d2e0"), ("glacier", "#b6d3d8"), ("aqua", "#00ffff"), ("steel", "#4682b4"),
+    ("chambray", "#4f6d8a"), ("cyan", "#00c8d7"), ("cadet", "#536872"), ("harbor", "#47606f"),
+    ("fjord", "#3b5a72"), ("charcoal", "#36454f"), ("teal", "#008080"), ("gunmetal", "#2a3439"),
+    ("zaffre", "#0014a8"), ("cobalt", "#0047ab"), ("lapis", "#26619c"), ("sapphire", "#0f52ba"),
+    ("denim", "#1560bd"), ("cerulean", "#2a52be"), ("azure", "#007fff"), ("slate", "#708090"),
+    ("chicory", "#6f7ec5"), ("larkspur", "#6a7fd0"), ("blueberry", "#4f86f7"), ("cornflower", "#6495ed"),
+    ("periwinkle", "#ccccff"), ("crocus", "#9a86c9"), ("hyacinth", "#7a6ec0"), ("iris", "#5a4fcf"),
+    ("violet", "#7f00ff"), ("dusk", "#4b4a63"), ("navy", "#000080"), ("indigo", "#4b0082"),
+    ("grape", "#6f2da8"), ("purple", "#a020f0"), ("amethyst", "#9966cc"), ("lavender", "#b57edc"),
+    ("heather", "#b7a3c3"), ("mauve", "#e0b0ff"), ("thistle", "#d8bfd8"), ("lilac", "#c8a2c8"),
+    ("orchid", "#da70d6"), ("fuchsia", "#c154c1"), ("magenta", "#ff00ff"), ("dahlia", "#b0407c"),
+    ("plum", "#8e4585"), ("eggplant", "#614051"), ("elderberry", "#4a2545"), ("cabernet", "#4c1420"),
+    ("bordeaux", "#5c1a2b"), ("burgundy", "#800020"), ("currant", "#6b1d3a"), ("fig", "#5a3a4a"),
+    ("carmine", "#960018"), ("wine", "#722f37"), ("cranberry", "#9b1b30"), ("cherry", "#d2042d"),
+    ("cardinal", "#c41e3a"), ("raspberry", "#e30b5c"), ("crimson", "#dc143c"), ("ruby", "#e0115f"),
+    ("alizarin", "#e32636"), ("cerise", "#de3163"), ("amaranth", "#e52b50"), ("geranium", "#d33e43"),
+    ("hibiscus", "#d94b7a"), ("blush", "#de5d83"), ("damask", "#cf7188"), ("dogwood", "#d9b8c4"),
+    ("carnation", "#ffa6c9"), ("blossom", "#f8c8dc"), ("dove", "#d5d2ca"), ("silver", "#c0c0c0"),
+    ("fog", "#b9bbb6"), ("ash", "#b2beb5"), ("pewter", "#899499"), ("flint", "#6f6f6a"),
+    ("granite", "#676767"), ("iron", "#4a4e54"), ("quartz", "#51484f"), ("graphite", "#4b4b4d"),
+    ("bramble", "#4a3c46"), ("cinder", "#3a3a3c"), ("ebony", "#3a3b3c"), ("onyx", "#353839"),
+    ("anthracite", "#2f3134"), ("carbon", "#2b2b2b"), ("coal", "#23252b"), ("caviar", "#232326"),
+]
+
+/// The `#rrggbb` a colour is named after; `None` for a name that is not in the pool.
+pub fn hex(name: str) -> Option<str> {
+    for c in COLORS {
+        if c.0 == name { return .Some(c.1.clone()) }
+    }
+    .None
+}
+
+/// Where the tally of names ever given out is kept. Shared by every profile.
+pub fn counts_path() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("HOME") ?? "~"}/.config/aimux/worktree-colors.json"
+}
+
+/// How often each colour has named a workspace.
+pub fn read_counts() -> Vec<(str, f64)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, f64)> = []
+    if aimux.json.read_file(counts_path()) is .Ok(v) {
+        for m in aimux.json.into_members(v.clone()) {
+            if m.1.is_number() && m.1.as_f64() is .Some(n) { out.push((m.0.clone(), n)) }
+        }
+    }
+    out
+}
+
+/// Adds one to a colour's tally. A decorative count: failing to write it is not a failure.
+pub fn record(color: str) needs { std.sys.Env, std.sys.Fs } {
+    let counts = read_counts()
+    let found = false
+    for c in mut counts {
+        if c.0 == color {
+            c.1 += 1.0
+            found = true
+        }
+    }
+    if !found { counts.push((color.clone(), 1.0)) }
+    let v = aimux.json.obj()
+    for c in counts { aimux.json.set(mut v, c.0, aimux.json.num(c.1)) }
+    aimux.files.write(counts_path(), v.encode()) ?? ()
+}

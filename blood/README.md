@@ -7,7 +7,7 @@ TypeScript side already speaks, so both can run together while the rest follows.
 | Part             | State              |
 | ---------------- | ------------------ |
 | Terminal manager | Done, protocol v14 |
-| Daemon           | TypeScript         |
+| Daemon           | Done, protocol v19 |
 | CLI              | TypeScript         |
 | UI               | TypeScript         |
 
@@ -27,7 +27,18 @@ already up keeps its tabs and stays in charge.
 blood test && blood lint
 bun tools/diff-xterm.ts ./aimux 1000    # the emulator against xterm.js, with random streams
 bun tools/compare-managers.ts ./aimux   # one scenario against both terminal managers
+bun tools/compare-daemons.ts ./aimux    # one scenario against both daemons
 ```
+
+## Where the daemon differs on purpose
+
+- It runs no plugins and does not replace itself while running: `pluginRpc` and `hotReexec` are gone from
+  its capabilities. `eventStream` and `uiControl` say that `events follow`, `ui state`, `keymap resolve`
+  and `action run` still work, on the same messages.
+- A change that is refused is not announced to followers first.
+- A request it cannot read is answered under its own id when it has one.
+- When the terminal manager dies, its tabs are reported as failed and the next attach starts another.
+- Claude's hooks call the binary itself (`aimux aimux-agent-state`) instead of a shell script.
 
 ## Where it differs from xterm.js on purpose
 

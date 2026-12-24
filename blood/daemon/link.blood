@@ -1,0 +1,127 @@
+/// The daemon's connection to the terminal manager, which owns the programs. Asking never waits:
+/// `ask` names a request, and `next` hands out its answer whenever it comes.
+namespace aimux.daemon
+
+priv const READ_CHUNK: u64 = 262144
+
+pub struct Link {
+    /// `-1` while there is no manager.
+    pub fd: i32,
+    priv inbox: aimux.protocol.Inbox,
+    priv outbox: std.bytes.Bytes,
+    priv last_id: u64,
+    pub version: Option<u64>,
+    pub capabilities: Vec<str>,
+}
+
+/// Something the manager says. `json` is the whole payload.
+pub enum Said {
+    Answer { id: u64, kind: str, json: str },
+    Event { kind: str, json: str },
+}
+
+pub fn Link.new() -> Link {
+    Link {
+        fd: -1, inbox: aimux.protocol.Inbox.new(), outbox: std.bytes.Bytes.new(), last_id: 0, version: .None,
+        capabilities: [],
+    }
+}
+
+/// Connects, starting a manager when none answers. This one does wait: without a manager the daemon
+/// has nothing to do. `None` when all is well.
+pub fn Link.open(mut l: Link) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let path = aimux.ipc.manager_socket()
+    if aimux.ipc.socket_issue(path) is .Some(_) || !aimux.ipc.answers(path) {
+        if !aimux.ipc.start_and_wait("terminal-manager", path) { return .Some("Failed to start terminal manager") }
+    }
+    try {
+        let fd = std.sys.Unix.connect(path)?
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        l.fd = std.os.into_raw(move fd)
+    } catch {
+        std.sys.IoError { .. } => return .Some("Terminal manager socket is unavailable"),
+    }
+    let v = aimux.ipc.MANAGER_MIN_VERSION
+    let id = l.ask("hello", "{\"minVersion\":$v,\"maxVersion\":$v}")
+    let deadline = std.sys.Clock.now() + aimux.ipc.ANSWER_NS
+    loop {
+        if l.next() is .Some(said) {
+            if said is .Answer { id: other, kind, json } && other == id {
+                if kind == "helloResult" { l.read_hello(json) } else { l.close() }
+                break
+            }
+            continue
+        }
+        if std.sys.Clock.now() >= deadline || !l.is_open() { break }
+        std.sys.Clock.sleep(std.time.millis(2))
+        l.on_ready()
+    }
+    if l.version is .Some(_) { return .None }
+    l.close()
+    .Some("Terminal manager does not speak protocol v$v")
+}
+
+priv fn Link.read_hello(mut l: Link, json: str) {
+    let f = aimux.ipc.Fields { kind: "helloResult", c: std.json.Cursor.new(json[0..json.len()]) }
+    l.version = try { .Some(f.cells("selectedVersion")?) } catch { aimux.ipc.Bad { .. } => .None }
+    l.capabilities = try { f.opt_texts("capabilities")? ?? [] } catch { aimux.ipc.Bad { .. } => [] }
+}
+
+pub fn Link.is_open(l: Link) -> bool { l.fd >= 0 }
+
+pub fn Link.close(mut l: Link) needs { std.sys.Net } {
+    if l.fd >= 0 { std.sys.Net.close_quiet(move std.os.from_raw(l.fd)) }
+    let last_id = l.last_id
+    l = Link.new()
+    l.last_id = last_id
+}
+
+pub fn Link.has(l: Link, capability: str) -> bool { l.capabilities.contains(capability) }
+
+/// Queues a request; `payload` is JSON. Returns the id its answer will carry.
+pub fn Link.ask(mut l: Link, kind: str, payload: str) -> u64 {
+    l.last_id += 1
+    aimux.protocol.push_frame(mut l.outbox, aimux.protocol.response("${l.last_id}", kind, payload))
+    l.last_id
+}
+
+pub fn Link.wants_write(l: Link) -> bool { l.outbox.len() > 0 }
+
+/// Moves bytes both ways, as far as they go without waiting. Closes the link when the manager is gone,
+/// once what it said has been taken.
+pub fn Link.on_ready(mut l: Link) needs { std.sys.Net } {
+    if l.fd < 0 { return }
+    let open = l.flush()
+    // One read at a time when it fills the buffer: a manager that never stops talking must not keep
+    // clients from being heard.
+    if aimux.ipc.read_some(l.fd, mut l.inbox.bytes, READ_CHUNK) is .Ended { open = false }
+    if !open {
+        std.sys.Net.close_quiet(move std.os.from_raw(l.fd))
+        l.fd = -1
+    }
+}
+
+pub fn Link.flush(mut l: Link) -> bool needs { std.sys.Net } {
+    if l.fd < 0 { return false }
+    aimux.ipc.write_some(l.fd, mut l.outbox)
+}
+
+pub fn Link.next(mut l: Link) -> Option<Said> {
+    loop {
+        let frame: Option<std.bytes.Bytes> = try { l.inbox.next()? } catch { aimux.protocol.Refused { .. } => return .None }
+        let .Some(payload) = frame else { return .None }
+        if read_said(payload.view_of()) is .Some(said) { return .Some(move said) }
+    }
+}
+
+priv fn read_said(frame: [u8]) -> Option<Said> {
+    let f = aimux.ipc.Fields { kind: "manager", c: std.json.Cursor.new(frame) }
+    let kind = try { f.text("type")? } catch { aimux.ipc.Bad { .. } => return .None }
+    let .Some(body) = f.get("payload") else { return .None }
+    let json = aimux.ipc.raw_value(body)
+    if f.get("id") is .Some(v) {
+        let id = std.num.parse_u64(aimux.ipc.text_value(v) ?? "") ?? { return .None }
+        return .Some(.Answer { id, kind, json })
+    }
+    .Some(.Event { kind, json })
+}

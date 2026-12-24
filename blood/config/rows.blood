@@ -1,0 +1,82 @@
+/// The settings both `aimux.toml` and the settings screen can give, and what they may hold.
+namespace aimux.config
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Flag, Number, Choice, Text }
+
+/// One setting. `id` is its key in the `settings` block of `aimux.json`, `path` its place in
+/// `aimux.toml` (empty when it has none).
+@derive(Eq, Show)
+pub struct Row {
+    pub id: str,
+    pub path: str,
+    pub kind: Kind,
+    /// The default, as text: `true`, `3`, `arrow`.
+    pub fallback: str,
+    pub min: i64 = 0,
+    pub max: i64 = 0,
+    /// The choices, separated by `|`.
+    pub options: str = "",
+}
+
+pub const ROWS: [Row; 28] = [
+    Row { id: "autoCommit.enabled", path: "auto_commit.enabled", kind: .Flag, fallback: "false" },
+    Row { id: "autoCommit.timeoutMs", path: "auto_commit.timeout_ms", kind: .Number, fallback: "60000", min: 10000, max: 300000 },
+    Row { id: "autoCommit.models.claude", path: "auto_commit.models.claude", kind: .Text, fallback: "" },
+    Row { id: "autoCommit.models.codex", path: "auto_commit.models.codex", kind: .Text, fallback: "" },
+    Row { id: "autoRename.enabled", path: "auto_rename.enabled", kind: .Flag, fallback: "true" },
+    Row { id: "autoRename.settleMs", path: "auto_rename.settle_ms", kind: .Number, fallback: "2500", min: 0, max: 10000 },
+    Row { id: "autoRename.maxAttempts", path: "auto_rename.max_attempts", kind: .Number, fallback: "3", min: 1, max: 10 },
+    Row { id: "autoRename.minPromptWords", path: "auto_rename.min_prompt_words", kind: .Number, fallback: "3", min: 1, max: 20 },
+    Row { id: "autoRename.timeoutMs", path: "auto_rename.timeout_ms", kind: .Number, fallback: "15000", min: 5000, max: 60000 },
+    Row { id: "autoRename.branchInstructions", path: "auto_rename.branch_instructions", kind: .Text, fallback: "" },
+    Row { id: "snippets.triggerChar", path: "snippet_trigger_char", kind: .Text, fallback: ":" },
+    Row { id: "externalEditor.command", path: "external_editor.command", kind: .Text, fallback: "" },
+    Row { id: "externalEditor.kind", path: "external_editor.kind", kind: .Choice, fallback: "auto", options: "auto|gui|tui" },
+    Row { id: "theme.beta.experimentalSyntaxHighlight", path: "theme.beta.experimental_syntax_highlight", kind: .Flag, fallback: "false" },
+    Row { id: "theme.beta.experimentalActivitySprites", path: "theme.beta.experimental_activity_sprites", kind: .Flag, fallback: "false" },
+    Row { id: "git.diffCount", path: "git_pane.diff_count.enabled", kind: .Flag, fallback: "true" },
+    Row { id: "git.icons", path: "git_pane.icons.enabled", kind: .Flag, fallback: "true" },
+    Row { id: "git.prefetchRadius", path: "git_pane.prefetch_radius", kind: .Number, fallback: "5", min: 0, max: 50 },
+    Row { id: "git.fetchBase", path: "", kind: .Flag, fallback: "true" },
+    Row { id: "git.worktreeCopyFiles", path: "", kind: .Text, fallback: ".env" },
+    Row { id: "multiRepo.enabled", path: "multi_repo.enabled", kind: .Flag, fallback: "true" },
+    Row { id: "multiRepo.maxDepth", path: "multi_repo.max_depth", kind: .Number, fallback: "1", min: 1, max: 5 },
+    Row { id: "integrations.claudeHooks", path: "integrations.claude_hooks", kind: .Flag, fallback: "false" },
+    Row { id: "notifications.sound", path: "", kind: .Text, fallback: "plane" },
+    Row { id: "notifications.volume", path: "", kind: .Number, fallback: "35", min: 0, max: 100 },
+    Row { id: "statusBar.separator", path: "status_bar.separator", kind: .Choice, fallback: "arrow", options: "arrow|round|slant|flame|none" },
+    Row { id: "statusBar.hints", path: "status_bar.hints", kind: .Flag, fallback: "true" },
+    Row { id: "statusBar.aiUsage.pollSeconds", path: "status_bar.ai_usage.poll_seconds", kind: .Number, fallback: "180", min: 180, max: 3600 },
+]
+
+pub fn row(id: str) -> Option<Row> {
+    for r in ROWS { if r.id == id { return .Some(r.clone()) } }
+    .None
+}
+
+pub fn Row.default_value(r: Row) -> std.json.Value {
+    match r.kind {
+        .Flag => aimux.json.boolean(r.fallback == "true")
+        .Number => aimux.json.int(std.num.parse_i64(r.fallback) ?? 0)
+        .Choice | .Text => aimux.json.text(r.fallback)
+    }
+}
+
+/// The value as this setting may hold it: a number brought into range, the default in place of an
+/// unknown choice or a value of another type.
+pub fn Row.within(r: Row, v: std.json.Value) -> std.json.Value {
+    match r.kind {
+        .Flag => if v.is_bool() { v.clone() } else { r.default_value() }
+        .Text => if v.is_str() { v.clone() } else { r.default_value() }
+        .Choice => {
+            let options = r.options.split("|")
+            if v.as_str() is .Some(s) && options.contains(s) { v.clone() } else { r.default_value() }
+        }
+        .Number => {
+            let .Some(n) = v.as_f64() else { return r.default_value() }
+            if n < r.min.to_f64() { return aimux.json.int(r.min) }
+            if n > r.max.to_f64() { aimux.json.int(r.max) } else { v.clone() }
+        }
+    }
+}
