@@ -91,6 +91,9 @@ struct Server {
     board_said: str,
     /// Who asked for the servers, and until when they wait for what is still being found out.
     board_asked: Vec<(u64, str, u64)>,
+    turns: aimux.ready.Turns,
+    /// The turns to look at as the UIs were last told.
+    turns_said: str,
 }
 
 /// Runs until told to stop. Returns 1 when another daemon already serves this profile.
@@ -162,6 +165,8 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
         board: aimux.servers.Board {},
         board_said: "[]",
         board_asked: [],
+        turns: aimux.ready.Turns.new("${aimux.paths.runtime_dir()}/turns", aimux.config.load().flag("readyToTest.enabled")),
+        turns_said: "[]",
     }
     s.watch_fd(s.listener, false)
     if signal_fd >= 0 { s.watch_fd(signal_fd, false) }
@@ -172,11 +177,12 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
     } catch {
         err => .Some(err),
     }
-    let Server { poll, clients, link, renamer, door, board, .. } = move s
+    let Server { poll, clients, link, renamer, door, board, turns, .. } = move s
     renamer.shut_down()
     link.close()
     door.close()
     board.close()
+    turns.close()
     for c in clients { close_fd(c.fd) }
     std.sys.Poll.close(mut poll) ?? ()
     if failed is .Some(err) { fail err }
@@ -222,6 +228,7 @@ priv fn Server.timeout(s: Server, now: u64) -> Option<u64> {
     if s.asked.len() > 0 { due = std.num.min(due, s.asked[0].deadline) }
     if s.renamer.next_due(now) is .Some(at) { due = std.num.min(due, at) }
     if s.door.is_busy() { due = std.num.min(due, now + TICK_NS) }
+    if s.turns.next_due(now) is .Some(at) { due = std.num.min(due, at) }
     if s.board_is_wanted() { due = std.num.min(due, s.board.next_due()) }
     if due == std.u64.MAX { return .None }
     .Some(if due > now { due - now } else { 0 })
@@ -248,6 +255,7 @@ priv fn Server.loop_until_told(mut s: Server) needs { aimux.paths.Posix, std.sys
         s.expire(now)
         s.rename_tabs(now)
         s.look_at_servers(now)
+        s.follow_turns()
         if now >= s.next_tick {
             s.next_tick = now + TICK_NS
             s.look_around(now)
@@ -654,11 +662,12 @@ priv fn Server.create_tab(mut s: Server, i: u64, id: str, project: str, new: aim
 }
 
 /// Drops all that is known of a tab. `said` when followers are to hear that it closed.
-priv fn Server.forget_tab(mut s: Server, project: str, tab: str, said: bool) needs { std.sys.Clock, std.sys.Process } {
+priv fn Server.forget_tab(mut s: Server, project: str, tab: str, said: bool) needs { Serving } {
     if s.registry.find(tab) is .Some(at) { let _ = s.registry.tabs.try_remove(at) }
     s.prompts.forget(tab)
     s.renamer.forget(tab)
     s.board.stir()
+    s.turns.forget(tab)
     if s.active.get_cloned(project) is .Some(shown) && shown is .Some(id) && id == tab { s.active.insert(project.clone(), .None) }
     if said { s.emit("tab:closed", about(project, tab).finish()) }
 }
@@ -854,7 +863,7 @@ priv fn Server.finish(mut s: Server, move p: Pending, kind: str, json: str) need
 }
 
 /// Takes in the tabs of a project that was just attached, and describes them to the client.
-priv fn Server.finish_attach(mut s: Server, client: u64, project: str, json: str) -> aimux.ipc.Answer needs { std.sys.Clock } {
+priv fn Server.finish_attach(mut s: Server, client: u64, project: str, json: str) -> aimux.ipc.Answer needs { Serving } {
     let version: u64 = 0
     if s.client(client) is .Some(i) { version = s.clients[i].version ?? 0 }
     let f = aimux.ipc.Fields { kind: "attachResult", c: std.json.Cursor.new(json[0..json.len()]) }
@@ -893,7 +902,7 @@ priv fn Server.finish_attach(mut s: Server, client: u64, project: str, json: str
     .Attached { attached }
 }
 
-priv fn Server.on_manager_event(mut s: Server, kind: str, json: str) needs { std.sys.Clock, std.sys.Process } {
+priv fn Server.on_manager_event(mut s: Server, kind: str, json: str) needs { Serving } {
     let f = aimux.ipc.Fields { kind, c: std.json.Cursor.new(json[0..json.len()]) }
     try {
         let project = f.text("projectId")?
@@ -969,7 +978,7 @@ priv fn Server.look_at(mut s: Server, project: str, ticking: bool, now: u64) {
 }
 
 /// Looks at every tab once.
-priv fn Server.look_around(mut s: Server, now: u64) needs { std.sys.Clock } {
+priv fn Server.look_around(mut s: Server, now: u64) needs { Serving } {
     let projects = s.registry.projects()
     s.watch.begin_sweep()
     for p in projects { s.look_at(p, true, now) }
@@ -977,11 +986,12 @@ priv fn Server.look_around(mut s: Server, now: u64) needs { std.sys.Clock } {
     s.say_signals()
 }
 
-priv fn Server.say_signals(mut s: Server) needs { std.sys.Clock } {
+priv fn Server.say_signals(mut s: Server) needs { Serving } {
     let signals = std.mem.take(mut s.watch.signals)
     for signal in signals {
         match signal {
             .Tab { project, tab, status, workspace_id } => {
+                if status is .Working { s.turn_begins(tab, false) }
                 let o = about(project, tab)
                 o.text("status", status.name())
                 o.opt_text("workspaceId", workspace_id)
@@ -991,6 +1001,7 @@ priv fn Server.say_signals(mut s: Server) needs { std.sys.Clock } {
                 })
             }
             .TurnComplete { project, tab, idle_ms, workspace_id } => {
+                s.turns.end(tab)
                 let o = about(project, tab)
                 o.number("idleMs", idle_ms)
                 o.opt_text("workspaceId", workspace_id)
@@ -1034,7 +1045,7 @@ priv fn Server.on_prompt(mut s: Server, tab: str, prompt: str, origin: aimux.hoo
 }
 
 /// `false` when `fd` does not belong to the hook server.
-priv fn Server.hear_door(mut s: Server, fd: i32) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn Server.hear_door(mut s: Server, fd: i32) -> bool needs { Serving } {
     let closed: Vec<i32> = []
     let now = std.sys.Clock.now()
     if fd == s.door.listener {
@@ -1046,6 +1057,8 @@ priv fn Server.hear_door(mut s: Server, fd: i32) -> bool needs { std.sys.Net, st
     for one in closed { let _ = s.watched.remove(one) }
     for e in events {
         s.watch.on_hook(e.tab, e.name, e.from_subagent, now)
+        if e.name == "UserPromptSubmit" && !e.from_subagent { s.turn_begins(e.tab, true) }
+        if e.tool != "" { s.turns.on_tool(e.tab, e.tool, e.file) }
         if e.prompt is .Some(prompt) && !e.from_subagent {
             s.prompts.hooked(e.tab)
             s.on_prompt(e.tab, prompt, .Hook)

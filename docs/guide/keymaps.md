@@ -53,7 +53,7 @@ Windows that open over the interface have modes of their own:
 - `modal.project-picker.filtering`, `modal.project-name`, `modal.create-project`
 - `modal.create-workspace`, `modal.rename-workspace`, `modal.workspace-move`,
   `modal.workspace-move-confirm`, `modal.workspace-delete-confirm`
-- `modal.rename-tab`, `modal.split-picker`, `modal.flash-jump`
+- `modal.turn-review`, `modal.rename-tab`, `modal.split-picker`, `modal.flash-jump`
 - `modal.snippet-picker.filtering`, `modal.snippet-editor`
 - `modal.theme-picker.filtering`, `modal.help.filtering`, `modal.quotas`
 - `modal.settings-search.filtering`, `modal.setting-text`
@@ -164,6 +164,7 @@ help views.
 - `Leader+-` - split horizontal
 - `Leader+q` - close pane
 - `Leader+f` - follow a link
+- `Leader+t` - review what the last [turn](ready-to-test.md) changed
 - `Leader+w` - open the workspace's [server](servers.md)
 
 ### Shared between `navigation` and `terminal-input`

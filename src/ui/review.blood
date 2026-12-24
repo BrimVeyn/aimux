@@ -1,0 +1,122 @@
+/// The card of a turn that changed files: what to look at, and an answer to the assistant.
+namespace aimux.ui
+
+const MOST_ROWS: i64 = 12
+
+/// Asks the daemon itself something; what it answers matters to nobody.
+pub fn Ui.consult(mut u: Ui, verb: str, payload: str) { u.send(.Consult { verb: verb.clone(), payload: payload.clone() }) }
+
+/// The turn of a tab that waits to be looked at.
+pub fn Ui.card_of(u: Ui, tab: str) -> Option<aimux.ready.Card> {
+    for c in u.ready { if c.tab == tab { return .Some(c.clone()) } }
+    .None
+}
+
+/// Opens the card of the tab in front, else offers those of the project's other tabs.
+pub fn Ui.open_review(mut u: Ui) {
+    let here = u.app.active.clone() ?? ""
+    if u.card_of(here) is .Some(_) { u.review(here); return }
+    let others: Vec<(str, Act)> = []
+    for c in u.ready {
+        let .Some(i) = u.app.tab_index(c.tab) else { continue }
+        others.push(("${u.app.tabs[i].title}  ${changes(c)}", .ReviewTurn { tab: c.tab.clone() }))
+    }
+    if others.len() == 0 { u.toast(.Info, "No turn to review"); return }
+    let at = u.places().panes
+    u.open_menu(at.x + 1, at.y, others)
+}
+
+priv fn changes(c: aimux.ready.Card) -> str {
+    let n = c.files.len() + c.more
+    "$n file${if n == 1 { "" } else { "s" }}"
+}
+
+/// Opens the card of a tab, over that tab: what it leads to is about its workspace.
+pub fn Ui.review(mut u: Ui, tab: str) {
+    if u.card_of(tab) is .None { return }
+    u.app.open_tab(tab)
+    u.app.open_modal(aimux.state.Modal { kind: .TurnReview, fields: [aimux.state.field("")], about: .Some(tab.clone()) })
+}
+
+pub fn Ui.approve_turn(mut u: Ui) {
+    let tab = u.app.modal.about.clone() ?? ""
+    u.app.close_modal()
+    u.settle_turn(tab)
+}
+
+/// Takes the card away, here at once and at the daemon for the other windows.
+priv fn Ui.settle_turn(mut u: Ui, tab: str) {
+    u.ready.retain { c => c.tab != tab }
+    let o = aimux.ipc.Obj.new()
+    o.text("tabId", tab)
+    u.consult("ready:dismiss", o.finish())
+}
+
+/// Puts the comment in the assistant's prompt, where the user reads it again and sends it.
+pub fn Ui.comment_turn(mut u: Ui) {
+    let tab = u.app.modal.about.clone() ?? ""
+    let text = u.app.modal.text().trim().clone()
+    if text == "" { return }
+    let .Some(i) = u.app.tab_index(tab) else { u.app.close_modal(); return }
+    if u.app.tabs[i].asleep || !(u.app.tabs[i].status is .Running) { u.toast(.Warning, "${u.app.tabs[i].title} has ended"); return }
+    // An answer to a question is typed too: a comment must not become one.
+    if u.app.tabs[i].activity == .Some(.WaitingInput) { u.toast(.Warning, "${u.app.tabs[i].title} is asking something; answer it first"); return }
+    // A line's end is Enter to a program that does not know a paste.
+    u.paste_into(tab, if u.app.tabs[i].modes.bracketed_paste { text } else { text.replace("\n", " ") })
+    u.app.close_modal()
+    u.app.focus = .Insert
+    u.settle_turn(tab)
+}
+
+pub fn Ui.open_turn_diff(mut u: Ui) {
+    u.app.close_modal()
+    u.enter_git()
+}
+
+/// `+3 -1`, or nothing for a file that is not text.
+priv fn counts(p: aimux.theme.Palette, added: i64, removed: i64) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    if added > 0 { out.push(bit("+$added", p.success)) }
+    if added > 0 && removed > 0 { out.push(bit(" ", p.muted)) }
+    if removed > 0 { out.push(bit("-$removed", p.error)) }
+    out
+}
+
+fn Ui.review_lines(mut u: Ui, width: i64) -> Vec<Line> {
+    let p = u.palette()
+    let tab = u.app.modal.about.clone() ?? ""
+    let .Some(card) = u.card_of(tab) else { return [line("This turn was reviewed elsewhere", p.muted)] }
+    let title = if u.app.tab_index(tab) is .Some(i) { u.app.tabs[i].title.clone() } else { "" }
+    let out: Vec<Line> = [Line { bits: [bit("Changed during the last turn", p.text), bit("  $title", p.muted)], right: counts(p, card.added, card.removed) }, blank()]
+    let named = std.num.min(card.files.len().to_i64(), std.num.max(3, std.num.min(MOST_ROWS, u.canvas.rows() - 20))).to_u64()
+    let doubtful = false
+    for i in 0..card.files.len() {
+        let f = card.files[i]
+        let unsure = card.shared && !f.sure
+        if unsure { doubtful = true }
+        if i >= named { continue }
+        let right = counts(p, f.added, f.removed)
+        let room = width - 6 - width_of(right)
+        out.push(Line { bits: [bit(cut(f.path, room - 2), if unsure { p.muted } else { p.text }), bit(if unsure { " ?" } else { "" }, p.warning)], right })
+    }
+    let more = card.files.len() - named + card.more
+    if more > 0 { out.push(line("+$more more", p.muted)) }
+    if doubtful { for l in paragraph("? may be the work of another tab: several were busy in this workspace.", p.muted, width - 4) { out.push(l.clone()) } }
+    if card.images.len() > 0 {
+        out.push(blank())
+        out.push(line("Images", p.muted))
+        for i in 0..std.num.min(card.images.len(), 4) {
+            out.push(Line { bits: [bit(cut(u.short_path(card.images[i]), width - 4), p.accent)], spot: .Some(.Picture { path: card.images[i].clone() }) })
+        }
+        if card.images.len() > 4 { out.push(line("+${card.images.len() - 4} more", p.muted)) }
+    }
+    let servers = u.servers_of(card.workspace.clone() ?? "")
+    if servers.len() > 0 {
+        out.push(blank())
+        out.push(line("Servers", p.muted))
+        for s in servers { out.push(Line { bits: [bit(s.address, p.accent), bit("  ${s.title}", p.muted)], spot: .Some(.Server { address: s.address.clone() }) }) }
+    }
+    out.push(blank())
+    for l in text_box(p, u.app.modal.fields[0], true, "", 3, width - 4) { out.push(l.clone()) }
+    out
+}

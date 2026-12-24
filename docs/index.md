@@ -22,6 +22,7 @@ New here? Start with [Getting started](getting-started.md). Coming from 1.x? Rea
 - [Workspaces](guide/workspaces.md): a git worktree per task, reviewed against its base
 - [Git mode](guide/git-mode.md): review, stage, commit, push
 - [Links](guide/links.md): open the addresses and files a program prints
+- [Ready to test](guide/ready-to-test.md): what an assistant's last turn changed, and your answer
 - [Dev servers](guide/servers.md): the ports your tabs listen on, by workspace
 - [Keymaps](guide/keymaps.md): key notation, modes, your own keys
 - [Themes](guide/themes.md): the picker, and a theme of your own

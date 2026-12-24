@@ -30,6 +30,8 @@ pub enum ModalKind {
     /// `about` is the setting's id and `reason` its name.
     SettingText,
     Quotas,
+    /// What the last turn of a tab changed; `about` is the tab.
+    TurnReview,
 }
 
 /// Where a flash-jump label leads.
@@ -244,7 +246,7 @@ pub fn App.option_count(a: App) -> u64 {
         .WorkspaceMove => a.move_targets().len(),
         .UpdateAvailable => 2,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
-            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas => 0,
+            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas | .TurnReview => 0,
     }
 }
 
@@ -294,7 +296,7 @@ priv fn App.after_edit(mut a: App) {
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
             | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate | .GitFilter | .GitCommit
-            | .SettingText | .Quotas => {}
+            | .SettingText | .Quotas | .TurnReview => {}
     }
 }
 

@@ -2,7 +2,7 @@
 namespace aimux.keymaps
 
 /// Mode, keys, action, description, and whether it repeats while the leader is not pressed again.
-pub const DEFAULTS: [(str, str, str, str, bool); 295] = [
+pub const DEFAULTS: [(str, str, str, str, bool); 303] = [
     ("navigation", "<C-c>", "quit", "Quit", false),
     ("navigation", "<C-n>", "new-tab", "New tab", false),
     ("navigation", "<C-p>", "create-workspace-modal", "Create workspace", false),
@@ -32,6 +32,7 @@ pub const DEFAULTS: [(str, str, str, str, bool); 295] = [
     ("navigation", "i", "enter-insert", "Focus terminal", false),
     ("navigation", "S", "open-flash-jump", "Flash jump", false),
     ("navigation", "f", "follow-link", "Follow link", false),
+    ("navigation", "t", "review-turn", "Review the last turn", false),
     ("navigation", "w", "open-server", "Open the workspace's server", false),
     ("navigation", "?", "help-modal", "Help", false),
     ("navigation", "<Leader>b", "toggle-project-bar", "Toggle project bar", false),
@@ -64,6 +65,7 @@ pub const DEFAULTS: [(str, str, str, str, bool); 295] = [
     ("terminal-input", "<Leader>b", "toggle-project-bar", "Toggle project bar", false),
     ("terminal-input", "<Leader>B", "toggle-bar right", "Toggle right bar", false),
     ("terminal-input", "<Leader>f", "follow-link", "Follow link", false),
+    ("terminal-input", "<Leader>t", "review-turn", "Review the last turn", false),
     ("terminal-input", "<Leader>w", "open-server", "Open the workspace's server", false),
     ("terminal-input", "<Leader>o", "enter-git-log", "Git log", false),
     ("terminal-input", "<Leader>u", "toggle-stats", "Stats", false),
@@ -181,6 +183,12 @@ pub const DEFAULTS: [(str, str, str, str, bool); 295] = [
     ("stats", "<C-d>", "scroll-stats 10", "Page down", false),
     ("stats", "<C-u>", "scroll-stats -10", "Page up", false),
     ("stats", "?", "help-modal stats", "Help", false),
+    ("modal.turn-review", "<CR>", "comment-turn", "Comment to the prompt", false),
+    ("modal.turn-review", "<S-CR>", "snippet-editor-newline", "Newline", false),
+    ("modal.turn-review", "<C-a>", "approve-turn", "Approve", false),
+    ("modal.turn-review", "<C-d>", "open-turn-diff", "Diff", false),
+    ("modal.turn-review", "<C-o>", "open-server", "Open the server", false),
+    ("modal.turn-review", "<Esc>", "close-modal", "Later", false),
     ("modal.quotas", "<Esc>", "close-modal", "Close", false),
     ("modal.update-available", "<Esc>", "close-modal", "Cancel", false),
     ("modal.update-available", "l", "move-modal-selection 1", "Next", false),
@@ -301,11 +309,12 @@ pub const DEFAULTS: [(str, str, str, str, bool); 295] = [
 ]
 
 /// Modes where a key nobody bound is typed into the field being edited.
-pub const PASSTHROUGH: [str; 19] = [
+pub const PASSTHROUGH: [str; 20] = [
     "modal.git-file-filter",
     "modal.help.filtering",
     "modal.theme-picker.filtering",
     "modal.flash-jump",
+    "modal.turn-review",
     "modal.rename-tab",
     "modal.settings-search.filtering",
     "modal.setting-text",
@@ -325,9 +334,10 @@ pub const PASSTHROUGH: [str; 19] = [
 
 /// Every action a key can be bound to, and the arguments it takes: `integer`, `number`, `text`, `mode`,
 /// or the words to choose from. A `?` makes one optional.
-pub const ACTIONS: [(str, str); 154] = [
+pub const ACTIONS: [(str, str); 158] = [
     ("activate-settings-row", ""),
     ("adjust-settings-row", "integer"),
+    ("approve-turn", ""),
     ("back-to-project-picker", ""),
     ("back-to-snippet-picker", ""),
     ("cancel-edit-custom-command", ""),
@@ -339,6 +349,7 @@ pub const ACTIONS: [(str, str); 154] = [
     ("close-settings-modal", ""),
     ("close-tab", ""),
     ("collapse-git-selection", ""),
+    ("comment-turn", ""),
     ("commit-git-file-filter", ""),
     ("confirm-create-project", ""),
     ("confirm-create-workspace", ""),
@@ -376,8 +387,8 @@ pub const ACTIONS: [(str, str); 154] = [
     ("exit-settings", ""),
     ("exit-stats", ""),
     ("expand-git-selection", ""),
-    ("follow-link", ""),
     ("focus-pane", "left|right|up|down"),
+    ("follow-link", ""),
     ("git-commit-auto-accept", ""),
     ("git-commit-cancel", ""),
     ("git-commit-enter-confirm", ""),
@@ -412,14 +423,15 @@ pub const ACTIONS: [(str, str); 154] = [
     ("open-rename-selected-project", ""),
     ("open-selected-git-file-in-editor", ""),
     ("open-selected-snippet-source-in-editor", ""),
+    ("open-server", ""),
     ("open-settings-search", ""),
     ("open-snippet-editor", ""),
+    ("open-turn-diff", ""),
     ("open-workspace-move", ""),
     ("paste-selected-snippet", ""),
     ("paste-snippet-to-group", ""),
     ("prev-sidebar-item", ""),
     ("prev-tab", ""),
-    ("open-server", ""),
     ("preview-theme", "integer"),
     ("project-picker", ""),
     ("project-picker-escape", ""),
@@ -437,6 +449,7 @@ pub const ACTIONS: [(str, str); 154] = [
     ("resize-widget", "text number"),
     ("restart-tab", ""),
     ("restore-theme", ""),
+    ("review-turn", ""),
     ("save-custom-command", ""),
     ("save-snippet-editor", ""),
     ("scroll-git-diff", "integer"),

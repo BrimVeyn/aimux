@@ -19,6 +19,7 @@ pub enum Act {
     FollowLink { aim: aimux.input.Aim },
     RevealLink { aim: aimux.input.Aim },
     CopyLink { aim: aimux.input.Aim },
+    ReviewTurn { tab: str },
     GoToTab { project: str, workspace: str, tab: str },
 }
 
@@ -46,6 +47,7 @@ pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
         .FollowLink { aim } => u.follow(aim, false),
         .RevealLink { aim } => u.follow(aim, true),
         .CopyLink { aim } => u.copy_link(aim),
+        .ReviewTurn { tab } => u.review(tab),
         .GoToTab { project, workspace, tab } => { u.open_project(project, .Some(workspace.clone())); u.app.open_tab(tab) }
     }
 }

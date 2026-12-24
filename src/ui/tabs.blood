@@ -93,6 +93,11 @@ priv fn Ui.entry_line(mut u: Ui, e: aimux.state.Entry, index: u64, here: bool) -
         let lit = if e.split { id == e.lead } else { here }
         out.bits.push(bit(title, if lit { p.text } else { p.muted }))
         if !e.split { out.bits.push(u.activity(e.tabs[i])) }
+        if u.card_of(id) is .Some(card) {
+            let mark = " ±${card.files.len() + card.more}"
+            out.parts.push((width_of(out.bits), std.text.str_width(mark).to_i64(), .Review { tab: id.clone() }))
+            out.bits.push(bit(mark, p.accent))
+        }
     }
     let w = width_of(out.bits)
     out.bits.push(bit(" × ", p.muted))

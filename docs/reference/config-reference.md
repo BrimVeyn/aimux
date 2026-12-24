@@ -140,6 +140,12 @@ Names for tabs and workspaces, from your first prompt; see
 | `auto_rename.branch_instructions` | string        | empty                                                 | Your own rules for generated branch names. See [Workspaces](../guide/workspaces.md).   |
 | `auto_rename.models.<assistant>`  | string        | `claude-haiku-4-5` for claude, `gpt-5-mini` for codex | The model that names, by assistant id.                                                 |
 
+## `ready_to_test`
+
+| Key                     | Type    | Default |                                                                                    |
+| ----------------------- | ------- | ------- | ---------------------------------------------------------------------------------- |
+| `ready_to_test.enabled` | boolean | `true`  | Mark a tab whose last turn changed files. See [Ready to test](../guide/ready-to-test.md). |
+
 The first prompt goes to the tab's own assistant as one more model request. Turn this off if prompts
 must not leave the interactive session.
 
@@ -218,6 +224,7 @@ left out.
 | ---------------------------------------- | -------------------------------- | ---------------------------------- |
 | `activate-settings-row`                  |                                  | Change, or type a value, Change    |
 | `adjust-settings-row`                    | `integer`                        | Increase, Decrease                 |
+| `approve-turn`                          |                                  | Approve                            |
 | `back-to-project-picker`                 |                                  | Cancel                             |
 | `back-to-snippet-picker`                 |                                  | Cancel                             |
 | `cancel-edit-custom-command`             |                                  | Cancel                             |
@@ -229,6 +236,7 @@ left out.
 | `close-settings-modal`                   |                                  | Close, Cancel                      |
 | `close-tab`                              |                                  | Close tab, Close                   |
 | `collapse-git-selection`                 |                                  | Collapse folder                    |
+| `comment-turn`                          |                                  | Comment to the prompt              |
 | `commit-git-file-filter`                 |                                  | Apply filter                       |
 | `confirm-create-project`                 |                                  | Confirm                            |
 | `confirm-create-workspace`               |                                  | Create                             |
@@ -305,6 +313,7 @@ left out.
 | `open-server`                            |                                  | Open the workspace's server        |
 | `open-settings-search`                   |                                  | Search settings                    |
 | `open-snippet-editor`                    |                                  |                                    |
+| `open-turn-diff`                        |                                  | Diff                               |
 | `open-workspace-move`                    |                                  | Move workspace                     |
 | `paste-selected-snippet`                 |                                  |                                    |
 | `paste-snippet-to-group`                 |                                  |                                    |
@@ -327,6 +336,7 @@ left out.
 | `resize-widget`                          | `text` `number`                  |                                    |
 | `restart-tab`                            |                                  | Restart tab, Restore               |
 | `restore-theme`                          |                                  | Cancel                             |
+| `review-turn`                           |                                  | Review the last turn               |
 | `save-custom-command`                    |                                  | Save                               |
 | `save-snippet-editor`                    |                                  | Save                               |
 | `scroll-git-diff`                        | `integer`                        | Page down, Page up, Scroll down    |

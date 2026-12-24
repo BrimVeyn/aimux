@@ -107,6 +107,7 @@ fn Ui.do_setting(mut u: Ui, r: aimux.settings.Row, act: aimux.settings.Act) need
             try { aimux.settings.apply(mut u.config, r, value)? } catch {
                 std.sys.IoError { kind, .. } => u.toast(.Error, "could not save: ${aimux.files.why(kind)}"),
             }
+            u.consult("settings", "{}")
             // It went to disk on its own; the preferences held here must not undo it with their next save.
             let kept = aimux.json.get(aimux.catalog.load_prefs().raw, "settings")
             aimux.json.set(mut u.prefs.raw, "settings", kept)

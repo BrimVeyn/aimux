@@ -89,6 +89,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .CloseStats => u.app.focus = .Navigation,
         .Quotas => u.run("quotas-modal"),
         .Setup { action } => u.setup(action),
+        .Review { tab } => u.review(tab),
         .Server { address } => u.follow(aimux.input.aim_of(address), false),
         .Servers { workspace } => u.open_menu(m.x, m.y, u.servers_menu(workspace)),
         .Link { url } => if url != "" { u.follow(aimux.input.aim_of(url), false) },
@@ -106,7 +107,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .PageFold { run } => u.open_page_fold(run),
         .Restart { tab, choice } => u.answer_restart(tab, choice),
         .Pane { tab } => u.press_pane(m, tab),
-        .Blocked | .SettingPage | .StatsBody | .LogList | .LogFiles | .Diff | .GitFiles | .AutoCommit | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } => {}
+        .Blocked | .SettingPage | .StatsBody | .LogList | .LogFiles | .Diff | .GitFiles | .AutoCommit | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } | .Picture { .. } => {}
     }
 }
 
@@ -138,6 +139,8 @@ priv fn Ui.press_modal(mut u: Ui, spot: Spot) needs { Local } {
             .SnippetPicker => { u.app.select(index); u.run("edit-selected-snippet") }
             _ => {}
         },
+        .Server { address } => u.follow(aimux.input.aim_of(address), false),
+        .Picture { path } => u.follow(.File { host: "", places: [aimux.input.Place { path: path.clone() }] }, false),
         .DropOption { index } => {
             u.app.select(index)
             match kind {

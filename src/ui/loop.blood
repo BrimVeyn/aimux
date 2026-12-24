@@ -594,6 +594,7 @@ priv fn Ui.tell_daemon(mut u: Ui, mut wire: Wire, request: aimux.ipc.Request) ne
         return
     }
     let .Some(c) = wire.client.take() else { return }
+    if request is .Consult { .. } && !c.has("reports") { wire.client = .Some(move c); return }
     let id = c.send(request)
     if request is .CreateTab { tab } { wire.creating.push((id, tab.tab.clone())) }
     wire.client = .Some(move c)

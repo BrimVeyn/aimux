@@ -29,6 +29,8 @@ snippets, themes, and fully configurable keymaps.
   squash-move a workspace's work into another
 - the [git log](docs/guide/git-mode.md#git-log) of the repository you work in, full
   screen, one key from the diff of any commit
+- a mark on the tab when a turn [changed files](docs/guide/ready-to-test.md), with the diff, the
+  server and a reply one key away
 - the [dev servers](docs/guide/servers.md) your tabs run, listed under their workspace, one click
   from the browser
 - built-in help generated from the resolved keymap

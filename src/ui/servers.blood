@@ -8,6 +8,7 @@ const MOST_SERVERS: u64 = 4
 pub fn Ui.hear_report(mut u: Ui, name: str, payload: str) {
     match name {
         "servers" => u.servers = aimux.servers.read_servers(payload),
+        "ready" => u.ready = aimux.ready.read_cards(payload),
         _ => {}
     }
 }

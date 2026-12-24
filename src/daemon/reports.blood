@@ -1,4 +1,4 @@
-/// What the daemon finds out about the work in the tabs and reports to the UIs: the servers they run.
+/// What the daemon finds out about the work in the tabs and reports to the UIs: the servers they run, and the turns to look at.
 namespace aimux.daemon
 
 /// How long a question about the servers may wait for one that is slow to say what it speaks.
@@ -18,16 +18,31 @@ fn Server.consult(mut s: Server, i: u64, id: str, verb: str, payload: str) needs
             s.board_asked.push((me, id.clone(), now + PATIENCE_NS))
             s.settle_board(now)
         }
+        "ready" => s.answer(me, id, .Result { json: "{\"ready\":${s.turns_said}}" })
+        "ready:dismiss" => {
+            s.turns.dismiss(aimux.json.get_text(std.json.Value.parse(payload) ?? .Null, "tabId") ?? "")
+            s.follow_turns()
+            s.answer(me, id, .Ok)
+        }
+        // The settings were changed: those that are the daemon's to follow are read again.
+        "settings" => {
+            s.read_settings()
+            s.answer(me, id, .Ok)
+        }
         _ => deny("this daemon does not know about: $verb")?
     }
 }
 
 /// Tells a UI that just attached what there is to know.
-fn Server.brief(mut s: Server, client: u64) {
+fn Server.brief(mut s: Server, client: u64) needs { Serving } {
     let .Some(i) = s.client(client) else { return }
     if s.clients[i].thin { return }
-    let event: aimux.ipc.Event = .Report { name: "servers", payload: s.board_said.clone() }
-    aimux.protocol.push_frame(mut s.clients[i].outbox, event.to_json())
+    // It started with the configuration as it is now.
+    s.read_settings()
+    for (name, payload) in [("servers", s.board_said.clone()), ("ready", s.turns_said.clone())] {
+        let event: aimux.ipc.Event = .Report { name: name.clone(), payload: payload.clone() }
+        aimux.protocol.push_frame(mut s.clients[i].outbox, event.to_json())
+    }
 }
 
 // Servers ---------------------------------------------------------------------------------------
@@ -87,4 +102,37 @@ priv fn Server.settle_board(mut s: Server, now: u64) needs { Serving } {
         s.answer(client, request, .Result { json: "{\"servers\":$json}" })
         s.serve_client(client)
     }
+}
+
+// Turns -----------------------------------------------------------------------------------------
+
+fn Server.read_settings(mut s: Server) needs { Serving } {
+    let c = aimux.config.load()
+    s.turns.set_enabled(c.flag("readyToTest.enabled"))
+    s.follow_turns()
+}
+
+/// An assistant starts working; `told` when it says so itself.
+fn Server.turn_begins(mut s: Server, tab: str, told: bool) needs { Serving } {
+    if !s.turns.enabled { return }
+    let .Some(at) = s.registry.find(tab) else { return }
+    if s.registry.tabs[at].assistant == "terminal" { return }
+    if s.turns.is_open(tab) && !told { return }
+    let project = s.registry.tabs[at].project.clone()
+    let workspace = s.registry.tabs[at].workspace_id.clone()
+    for p in aimux.catalog.load_projects().projects {
+        if p.id != project { continue }
+        let path = if p.workspace(workspace.clone() ?? "") is .Some(w) { w.path.clone() } else { p.project_path.clone() ?? "" }
+        s.turns.begin(tab, project, workspace, path, told)
+        return
+    }
+}
+
+/// Takes in what the turns changed, and tells the UIs.
+fn Server.follow_turns(mut s: Server) needs { Serving } {
+    s.turns.tick()
+    let json = aimux.ipc.json_list([c.to_json() for c in s.turns.cards])
+    if json == s.turns_said { return }
+    s.turns_said = json.clone()
+    s.tell(.Uis, .Report { name: "ready", payload: json })
 }

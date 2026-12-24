@@ -17,6 +17,9 @@ pub struct HookEvent {
     pub from_subagent: bool,
     /// What the user asked, in a `UserPromptSubmit`.
     pub prompt: Option<str>,
+    /// The tool it used, in a `PostToolUse`, and the file it edited with it.
+    pub tool: str = "",
+    pub file: Option<str> = .None,
 }
 
 priv struct Caller {
@@ -195,5 +198,11 @@ pub fn read_hook(body: str) -> Result<HookEvent, str> {
     let name = aimux.json.get_text(v, "hook_event_name") ?? ""
     if tab.len() == 0 || name.len() == 0 { return .Err("Missing aimuxPaneId or hook_event_name") }
     let prompt: Option<str> = if name == "UserPromptSubmit" { aimux.json.get_text(v, "prompt") } else { .None }
-    .Ok(HookEvent { tab, name, from_subagent: (aimux.json.get_text(v, "parent_tool_use_id") ?? "").len() > 0, prompt })
+    let tool = if name == "PostToolUse" { aimux.json.get_text(v, "tool_name") ?? "" } else { "" }
+    let file: Option<str> = .None
+    if tool == "Edit" || tool == "Write" || tool == "MultiEdit" || tool == "NotebookEdit" {
+        let input = aimux.json.get(v, "tool_input")
+        file = aimux.json.get_text(input, if tool == "NotebookEdit" { "notebook_path" } else { "file_path" })
+    }
+    .Ok(HookEvent { tool, file, tab, name, from_subagent: (aimux.json.get_text(v, "parent_tool_use_id") ?? "").len() > 0, prompt })
 }

@@ -31,6 +31,9 @@ Or flip **Claude Code hooks** on the settings screen. Turning it off stops aimux
 from _re-installing_ the entries; those already installed stay until you remove
 them (see [Opting Out](#opting-out)).
 
+The hooks also tell aimux which files Claude edits, which
+[Ready to test](ready-to-test.md) uses when several assistants share a workspace.
+
 ## What aimux Installs
 
 On first launch the app idempotently patches `~/.claude/settings.json`,

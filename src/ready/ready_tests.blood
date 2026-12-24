@@ -1,0 +1,94 @@
+namespace aimux.ready
+
+priv fn sh(dir: str, script: str) -> str needs { std.sys.Process, std.sys.Env } {
+    aimux.proc.run(["/bin/sh", "-ec", script.clone()], dir).stdout
+}
+
+priv fn settle(mut t: Turns) needs { std.sys.Process, std.sys.Env } {
+    // Each pass gives a job up to a tenth of a second.
+    for _ in 0..200u64 {
+        if t.owners.len() == 0 { return }
+        t.jobs[0].wait_ms(100)
+        t.tick()
+    }
+}
+
+const REPO: str = "git init -q . && git config user.email a@a && git config user.name a && printf '1\\n2\\n' > kept && echo old > edited && echo gone > gone && echo shots > .gitignore && git add -A && git commit -qm x && echo mine >> kept"
+
+test "a turn's card holds what changed during it, and nothing of the repository moved" {
+    provide { std.sys.Host } {
+        let base = sh("/tmp", "mktemp -d /tmp/aimux-ready.XXXXXX").trim()
+        defer { let _ = sh("/tmp", "rm -rf '$base'") }
+        let repo = "$base/my repo"
+        let _ = sh(base, "mkdir 'my repo'")
+        let _ = sh(repo, REPO)
+        let state = "git status --porcelain; shasum .git/index; find .git -type f | sort | shasum"
+        let t = Turns.new("$base/turns", true)
+        t.begin("a", "p", .Some("w"), repo, false)
+        settle(mut t)
+        assert t.is_open("a")
+        // `kept` was already changed before the turn, and says nothing of it.
+        let _ = sh(repo, "sleep 0.05; echo new >> edited; printf 'x\\ny\\n' > 'a é.txt'; rm gone; mkdir shots; printf '\\0\\1' > shots/s.png")
+        let before = sh(repo, state)
+        t.end("a")
+        settle(mut t)
+        assert sh(repo, state) == before
+        assert t.cards.len() == 1
+        let c = t.cards[0].clone()
+        assert [f.path.clone() for f in c.files] == ["a é.txt", "edited", "gone"]
+        assert c.added == 3 && c.removed == 1 && !c.shared && c.workspace == .Some("w")
+        assert c.images.len() == 1 && c.images[0].ends_with("/my repo/shots/s.png")
+        assert read_cards("[${c.to_json()}]") == [c.clone()]
+        // The next turn changes nothing: the card stays until it is dismissed.
+        t.begin("a", "p", .Some("w"), repo, false)
+        t.end("a")
+        settle(mut t)
+        assert t.cards.len() == 1 && !t.is_open("a")
+        t.dismiss("a")
+        assert t.cards.len() == 0
+        assert sh(base, "ls turns").trim() == ""
+        Turns.close(move t)
+        assert sh(base, "ls") == "my repo\n"
+    }
+}
+
+test "two assistants in one workspace: each file goes to who said it, the rest is marked" {
+    provide { std.sys.Host } {
+        let base = sh("/tmp", "mktemp -d /tmp/aimux-ready.XXXXXX").trim()
+        defer { let _ = sh("/tmp", "rm -rf '$base'") }
+        let _ = sh(base, REPO)
+        let t = Turns.new("$base.turns", true)
+        for tab in ["a", "b", "c"] { t.begin(tab, "p", .None, base, true) }
+        settle(mut t)
+        let _ = sh(base, "echo 1 >> edited; echo 2 > ofb; echo 3 > unknown")
+        t.on_tool("a", "Edit", .Some("$base/edited"))
+        t.on_tool("b", "Write", .Some("$base/ofb"))
+        t.on_tool("c", "Read", .None)
+        for tab in ["a", "b", "c"] { t.end(tab) }
+        settle(mut t)
+        // The one that only read has nothing to show.
+        assert t.cards.len() == 2
+        for c in t.cards {
+            assert c.shared
+            assert [f.path.clone() for f in c.files] == [if c.tab == "a" { "edited" } else { "ofb" }, "unknown"]
+            assert c.files[0].sure && !c.files[1].sure
+        }
+        Turns.close(move t)
+    }
+}
+
+test "no repository, no card; turned off, no work" {
+    provide { std.sys.Host } {
+        let base = sh("/tmp", "mktemp -d /tmp/aimux-ready.XXXXXX").trim()
+        defer { let _ = sh("/tmp", "rm -rf '$base'") }
+        let t = Turns.new("$base/turns", true)
+        t.begin("a", "p", .None, base, false)
+        t.end("a")
+        settle(mut t)
+        assert !t.is_open("a") && t.cards.len() == 0
+        t.set_enabled(false)
+        t.begin("a", "p", .None, base, false)
+        assert !t.is_open("a")
+        Turns.close(move t)
+    }
+}

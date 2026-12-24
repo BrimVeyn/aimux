@@ -1,0 +1,329 @@
+/// What each turn of an assistant changed. The files of a workspace are noted when a turn begins and
+/// when it ends, as git trees of our own: the user's index, objects and hooks are left alone. What
+/// differs is the turn's, as far as can be told when several assistants share the files.
+namespace aimux.ready
+
+/// How often the running commands are looked after, and how long one may take.
+const POLL_NS: u64 = 50000000
+const TIMEOUT_MS: u64 = 30000
+/// More files than this are counted, not named.
+const MOST_FILES: u64 = 200
+const MOST_IMAGES: u64 = 20
+
+/// Notes the files of `$2` as a tree, working in `$1`. `begin` also leaves a mark in time, against
+/// which `end TREE` finds new pictures, ignored ones too: that is where test runs put them.
+const SCRIPT: str = """
+    d=$$1 what=$$3 before=$$4
+    cd "$$2" 2>/dev/null || exit 3
+    top=$$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$$top" ] || exit 3
+    index=$$(git rev-parse --git-path index) || exit 3
+    common=$$(cd "$$(git rev-parse --git-common-dir)" && pwd) || exit 3
+    if [ "$$what" = begin ]; then
+        mkdir -p "$$d/objects" && : > "$$d/mark" || exit 4
+        if [ -f "$$index" ]; then cp "$$index" "$$d/index" || exit 4; fi
+    fi
+    export GIT_INDEX_FILE="$$d/index" GIT_OBJECT_DIRECTORY="$$d/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$$common/objects"
+    export GIT_OPTIONAL_LOCKS=0
+    g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.looseCompression=0 -c advice.addEmbeddedRepo=false -c core.safecrlf=false "$$@"; }
+    g -C "$$top" add -A . 2>/dev/null || exit 5
+    tree=$$(g write-tree) || exit 5
+    printf '%s\\0%s\\0' "$$top" "$$tree"
+    [ "$$what" = end ] || exit 0
+    g -C "$$top" diff --numstat -z --no-renames --no-ext-diff --no-textconv "$$before" "$$tree" -- || exit 5
+    printf '\\0'
+    find "$$top" -maxdepth 6 \\( -name .git -o -name node_modules -o -name .venv -o -name target -o -name Pods -o -name DerivedData -o -name .next -o -name .gradle \\) -prune -o -type f \\( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' -o -iname '*.gif' \\) -newer "$$d/mark" -print0 2>/dev/null
+    exit 0
+    """
+
+@derive(Eq, Show)
+pub struct Changed {
+    /// From the top of the repository.
+    pub path: str,
+    /// Lines; -1 in both for a file that is not text.
+    pub added: i64 = 0,
+    pub removed: i64 = 0,
+    /// The assistant said it edited this file.
+    pub sure: bool = false,
+}
+
+/// A turn that changed files, for the user to look at.
+@derive(Eq, Show)
+pub struct Card {
+    pub tab: str,
+    pub project: str = "",
+    pub workspace: Option<str> = .None,
+    pub files: Vec<Changed> = [],
+    /// Files beyond those named.
+    pub more: u64 = 0,
+    pub added: i64 = 0,
+    pub removed: i64 = 0,
+    /// Whole paths.
+    pub images: Vec<str> = [],
+    /// Another assistant was at work in the same files, so what is not `sure` may be its.
+    pub shared: bool = false,
+}
+
+pub fn Card.to_json(c: Card) -> str {
+    let files: Vec<str> = []
+    for f in c.files {
+        let o = aimux.ipc.Obj.new()
+        o.text("path", f.path)
+        o.number("added", f.added)
+        o.number("removed", f.removed)
+        o.flag("sure", f.sure)
+        files.push(o.finish())
+    }
+    let o = aimux.ipc.Obj.new()
+    o.text("tabId", c.tab)
+    o.text("projectId", c.project)
+    o.opt_text("workspaceId", c.workspace)
+    o.raw("files", aimux.ipc.json_list(files))
+    o.number("more", c.more.to_i64())
+    o.number("added", c.added)
+    o.number("removed", c.removed)
+    o.texts("images", c.images)
+    o.flag("shared", c.shared)
+    o.finish()
+}
+
+priv fn whole(v: std.json.Value, key: str) -> i64 { (aimux.json.get_num(v, key) ?? 0.0).to_i64() }
+
+/// Reads what `to_json` wrote, in a list.
+pub fn read_cards(json: str) -> Vec<Card> {
+    let out: Vec<Card> = []
+    let all = std.json.Value.parse(json) ?? { return out }
+    for v in aimux.json.items(all) {
+        let files: Vec<Changed> = []
+        for f in aimux.json.items(aimux.json.get(v, "files")) {
+            files.push(Changed {
+                path: aimux.json.get_text(f, "path") ?? "", added: whole(f, "added"), removed: whole(f, "removed"),
+                sure: aimux.json.get(f, "sure").as_bool() ?? false,
+            })
+        }
+        out.push(Card {
+            tab: aimux.json.get_text(v, "tabId") ?? "", project: aimux.json.get_text(v, "projectId") ?? "",
+            workspace: aimux.json.get_text(v, "workspaceId"), files, more: whole(v, "more").to_u64(),
+            added: whole(v, "added"), removed: whole(v, "removed"),
+            images: [aimux.json.shown_text(i) for i in aimux.json.items(aimux.json.get(v, "images"))],
+            shared: aimux.json.get(v, "shared").as_bool() ?? false,
+        })
+    }
+    out
+}
+
+/// Where a turn is: its files being noted, under way, or being compared.
+@derive(Copy, Eq, Show)
+enum Stage { Noting, Open, Comparing }
+
+struct Turn {
+    tab: str,
+    project: str,
+    workspace: Option<str>,
+    /// The folder it works in.
+    path: str,
+    /// Ours, for the index and the objects.
+    dir: str,
+    stage: Stage,
+    /// It ended before its files were noted.
+    over: bool = false,
+    before: str = "",
+    /// The assistant told us of this turn itself, and so of all it does in it.
+    told: bool,
+    /// It used a tool that can change files.
+    acted: bool = false,
+    /// Files it said it edited.
+    mine: Vec<str> = [],
+    /// Files others in the same folder said they edited meanwhile.
+    theirs: Vec<str> = [],
+    shared: bool = false,
+}
+
+pub struct Turns {
+    pub enabled: bool = true,
+    /// Where the turns keep their files.
+    pub root: str,
+    pub cards: Vec<Card> = [],
+    turns: Vec<Turn> = [],
+    jobs: Vec<aimux.proc.Job>,
+    /// The folder of the turn each of `jobs` is for.
+    owners: Vec<str> = [],
+    count: u64 = 0,
+}
+
+/// `root` is a folder of ours alone: what an earlier run left there goes.
+pub fn Turns.new(root: str, enabled: bool) -> Turns needs { std.sys.Process, std.sys.Env } {
+    clear(root)
+    Turns { root: root.clone(), enabled, jobs: Vec.new_linear() }
+}
+
+priv fn clear(root: str) needs { std.sys.Process, std.sys.Env } {
+    if root.len() > 1 { let _ = aimux.proc.run(["/bin/rm", "-rf", root.clone()], "") }
+}
+
+/// Removes the folder of a turn, in the background: it may hold copies of large files.
+priv fn Turns.discard(mut t: Turns, dir: str) needs { std.sys.Process, std.sys.Env } {
+    if !dir.starts_with("${t.root}/") { return }
+    t.jobs.push_linear(aimux.proc.Job.start(aimux.proc.Spec { argv: ["/bin/rm", "-rf", dir.clone()], timeout_ms: TIMEOUT_MS }))
+    t.owners.push("")
+}
+
+/// Tools that only look.
+priv fn only_looks(tool: str) -> bool {
+    match tool {
+        "Read" | "Grep" | "Glob" | "LS" | "WebFetch" | "WebSearch" | "TodoWrite" | "AskUserQuestion" | "ExitPlanMode" | "NotebookRead" => true,
+        _ => false,
+    }
+}
+
+/// The turn of a tab that has not ended.
+priv fn Turns.open(t: Turns, tab: str) -> Option<u64> { t.turns.find_index { x => x.tab == tab && !x.over && !(x.stage is .Comparing) } }
+
+pub fn Turns.is_open(t: Turns, tab: str) -> bool { t.open(tab) is .Some(_) }
+
+/// A tab starts working. `told` when the assistant itself says so.
+pub fn Turns.begin(mut t: Turns, tab: str, project: str, workspace: Option<str>, path: str, told: bool) needs { std.sys.Process, std.sys.Env } {
+    if !t.enabled || path == "" { return }
+    if t.open(tab) is .Some(i) { if told { t.turns[i].told = true }; return }
+    t.count += 1
+    let turn = Turn { tab: tab.clone(), project: project.clone(), workspace: workspace.clone(), path: path.clone(), dir: "${t.root}/${t.count}", stage: .Noting, told }
+    for other in mut t.turns {
+        if other.path != path || other.tab == tab || other.stage is .Comparing || other.over { continue }
+        other.shared = true
+        turn.shared = true
+    }
+    t.start([turn.dir.clone(), path.clone(), "begin", ""], turn.dir)
+    t.turns.push(move turn)
+}
+
+priv fn Turns.start(mut t: Turns, args: Vec<str>, owner: str) needs { std.sys.Process, std.sys.Env } {
+    let argv: Vec<str> = ["/bin/sh", "-c", SCRIPT, "aimux"]
+    for a in args { argv.push(a.clone()) }
+    t.jobs.push_linear(aimux.proc.Job.start(aimux.proc.Spec { argv, timeout_ms: TIMEOUT_MS }))
+    t.owners.push(owner.clone())
+}
+
+/// A tool an assistant used, and the file it edited with it.
+pub fn Turns.on_tool(mut t: Turns, tab: str, tool: str, file: Option<str>) {
+    let .Some(i) = t.open(tab) else { return }
+    if !only_looks(tool) { t.turns[i].acted = true }
+    let .Some(path) = file else { return }
+    let folder = t.turns[i].path.clone()
+    if !t.turns[i].mine.contains(path) { t.turns[i].mine.push(path.clone()) }
+    for other in mut t.turns { if other.path == folder && other.tab != tab && !other.theirs.contains(path) { other.theirs.push(path.clone()) } }
+}
+
+/// The turn of a tab is over: what did it change?
+pub fn Turns.end(mut t: Turns, tab: str) needs { std.sys.Process, std.sys.Env } {
+    let .Some(i) = t.open(tab) else { return }
+    if t.turns[i].stage is .Noting { t.turns[i].over = true; return }
+    t.compare(i)
+}
+
+priv fn Turns.compare(mut t: Turns, i: u64) needs { std.sys.Process, std.sys.Env } {
+    t.turns[i].stage = .Comparing
+    let args: Vec<str> = [t.turns[i].dir.clone(), t.turns[i].path.clone(), "end", t.turns[i].before.clone()]
+    let dir = t.turns[i].dir.clone()
+    t.start(args, dir)
+}
+
+pub fn Turns.dismiss(mut t: Turns, tab: str) { t.cards.retain { c => c.tab != tab } }
+
+/// A tab has gone, with its turn and its card.
+pub fn Turns.forget(mut t: Turns, tab: str) needs { std.sys.Process, std.sys.Env } {
+    t.dismiss(tab)
+    t.drop(tab)
+}
+
+pub fn Turns.set_enabled(mut t: Turns, on: bool) needs { std.sys.Process, std.sys.Env } {
+    t.enabled = on
+    if on { return }
+    t.cards.clear()
+    t.drop("")
+}
+
+/// Forgets the turns of a tab, or all of them. A command under way is left to end: its answer then
+/// finds no turn, and its folder goes.
+priv fn Turns.drop(mut t: Turns, tab: str) needs { std.sys.Process, std.sys.Env } {
+    let i: u64 = 0
+    while i < t.turns.len() {
+        if tab != "" && t.turns[i].tab != tab { i += 1; continue }
+        let dir = t.turns[i].dir.clone()
+        let _ = t.turns.try_remove(i)
+        if !t.owners.contains(dir) { t.discard(dir) }
+    }
+}
+
+pub fn Turns.next_due(t: Turns, now: u64) -> Option<u64> { if t.owners.len() > 0 { .Some(now + POLL_NS) } else { .None } }
+
+/// Takes in the commands that have ended.
+pub fn Turns.tick(mut t: Turns) needs { std.sys.Process, std.sys.Env } {
+    let i: u64 = 0
+    while i < t.owners.len() {
+        if !t.jobs[i].poll() { i += 1; continue }
+        let dir = t.owners.try_remove(i) ?? ""
+        let said = match move t.jobs.try_remove(i) { .Some(j) => aimux.proc.Job.finish(move j), .None => aimux.proc.Captured { code: 1 } }
+        if dir == "" { continue }
+        let .Some(at) = t.turns.find_index { x => x.dir == dir } else { t.discard(dir); continue }
+        let parts = said.stdout.split("\0")
+        if !said.ok() || parts.len() < 2 {
+            // No repository, or more than can be noted in time: this turn gets no card.
+            let _ = t.turns.try_remove(at)
+            t.discard(dir)
+            continue
+        }
+        if t.turns[at].stage is .Noting {
+            t.turns[at].before = parts[1].clone()
+            t.turns[at].stage = .Open
+            if t.turns[at].over { t.compare(at) }
+            continue
+        }
+        let turn = t.turns.try_remove(at)
+        t.discard(dir)
+        if move turn is .Some(one) && card_of(one, parts) is .Some(card) {
+            t.dismiss(card.tab)
+            t.cards.push(card.clone())
+        }
+    }
+}
+
+pub fn Turns.close(move t: Turns) needs { std.sys.Process, std.sys.Env } {
+    let Turns { jobs, root, .. } = move t
+    for j in move jobs { aimux.proc.Job.cancel(move j) }
+    clear(root)
+}
+
+/// The path from the top of the repository, for a file named in full.
+priv fn below(top: str, path: str, file: str) -> str {
+    for root in [top.clone(), path.clone(), "/private$path"] { if file.starts_with("$root/") { return file[root.len() + 1..file.len()].clone() } }
+    file.clone()
+}
+
+/// What to show of a turn, from the answer of `SCRIPT`: the top, the tree, a record per file, an empty
+/// one, and the pictures. `None` when nothing is the turn's.
+priv fn card_of(turn: Turn, parts: Vec<str>) -> Option<Card> {
+    let top = parts[0].clone()
+    let mine: Vec<str> = [below(top, turn.path, f) for f in turn.mine]
+    let theirs: Vec<str> = [below(top, turn.path, f) for f in turn.theirs]
+    // It told us all it did, and that was only looking: what changed is not its doing.
+    let idle = turn.told && !turn.acted
+    let card = Card { tab: turn.tab.clone(), project: turn.project.clone(), workspace: turn.workspace.clone(), shared: turn.shared }
+    let at: u64 = 2
+    while at < parts.len() && parts[at] != "" {
+        let bits = parts[at].split("\t")
+        at += 1
+        if bits.len() < 3 { continue }
+        // A name may hold a tab.
+        let path = std.text.join([bits[i].clone() for i in 2..bits.len()], "\t")
+        let sure = mine.contains(path)
+        if !sure && (idle || theirs.contains(path)) { continue }
+        let one = Changed { path, added: std.num.parse_i64(bits[0]) ?? -1, removed: std.num.parse_i64(bits[1]) ?? -1, sure }
+        card.added += std.num.max(0, one.added)
+        card.removed += std.num.max(0, one.removed)
+        if card.files.len() < MOST_FILES { card.files.push(move one) } else { card.more += 1 }
+    }
+    if card.files.len() == 0 { return .None }
+    // Its own first: the others are only likely.
+    card.files.sort_by { a, b => if a.sure != b.sure { if a.sure { std.Ordering.Less } else { std.Ordering.Greater } } else { std.text.cmp(a.path, b.path) } }
+    for i in at + 1..parts.len() { if parts[i] != "" && card.images.len() < MOST_IMAGES { card.images.push(parts[i].clone()) } }
+    .Some(card)
+}
