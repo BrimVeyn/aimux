@@ -20,6 +20,7 @@ New here? Start with [Getting started](getting-started.md). Coming from 1.x? Rea
 - [Settings](guide/settings.md): the settings screen, and which file each one lands in
 - [Projects](guide/projects.md): the picker, the project bar, what is saved
 - [Workspaces](guide/workspaces.md): a git worktree per task, reviewed against its base
+- [Sharing images](guide/sharing-images.md): screenshots and recordings into the prompt
 - [Git mode](guide/git-mode.md): review, stage, commit, push
 - [Links](guide/links.md): open the addresses and files a program prints
 - [Ready to test](guide/ready-to-test.md): what an assistant's last turn changed, and your answer

@@ -7,6 +7,8 @@ pub enum Source {
     /// The contents, in base64.
     Data { text: str, page: u64 },
     File { path: str },
+    /// Brought down to what a thumbnail needs. Of a recording, its first picture.
+    Small { path: str, film: bool },
 }
 
 /// What came of it. `data` is a PNG in base64.
@@ -120,6 +122,7 @@ fn draw_source(s: Source) -> Drawing needs { std.sys.Fs, std.sys.Env, std.sys.Pr
             for b in bytes.view_of() { all.push(b) }
             as_png(all)
         }
+        .Small { path, film } => small(path, film),
         .Data { text, page } => {
             let read: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard)
             let bytes = read ?? { return .Refused { reason: "cannot be read" } }
@@ -127,6 +130,45 @@ fn draw_source(s: Source) -> Drawing needs { std.sys.Fs, std.sys.Env, std.sys.Pr
             pdf_page(bytes, page) ?? .Refused { reason: "could not render this PDF (install poppler)" }
         }
     }
+}
+
+const SMALL_SIDE: u64 = 640
+const LARGEST_CAPTURE: u64 = 134217728
+
+priv fn whole_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_regular_bounded(path, LARGEST_CAPTURE)?.view_of().to_vec()) } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn small(path: str, film: bool) -> Drawing needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !film {
+        let bytes = whole_file(path) ?? { return .Refused { reason: "cannot be read" } }
+        let made: Option<Drawing> = try scaled(bytes)
+        if made is .Some(d) { return d }
+    }
+    // A recording, or a format only the system's tools know.
+    let dir = "${aimux.env.get("TMPDIR") ?? "/tmp"}/${aimux.ids.prefixed("aimux-small")}".replace("//", "/")
+    let there: Option<()> = try std.sys.Fs.create_dir(dir)
+    if there is .None { return .Refused { reason: "cannot be read" } }
+    let out: Drawing = .Refused { reason: if film && std.sys.which("ffmpeg", .BinaryOnly) is .None { "a preview takes ffmpeg" } else { "no preview" } }
+    if aimux.captures.as_png(path, "$dir/out.png", SMALL_SIDE) {
+        if whole_file("$dir/out.png") is .Some(b) { out = as_png(b) }
+    }
+    std.sys.Fs.remove_tree(dir) ?? ()
+    out
+}
+
+priv fn scaled(bytes: Vec<u8>) -> Drawing fails { image.Error } {
+    let picture = image.decode(bytes.view_of(), image.Caps { max_pixels: 100000000 })?
+    let long = std.num.max(picture.w, picture.h)
+    let side = SMALL_SIDE.to_u32()
+    if long <= side { return png_of(picture)? }
+    let (w, h) = (std.num.max(1, picture.w.to_u64() * SMALL_SIDE / long.to_u64()).to_u32(), std.num.max(1, picture.h.to_u64() * SMALL_SIDE / long.to_u64()).to_u32())
+    png_of(image.resize_with_cap(picture, w, h, 100000000)?)?
+}
+
+priv fn png_of(picture: image.Image) -> Drawing fails { image.Error } {
+    let png = image.png_encode(picture)?
+    .Ready { data: std.enc.base64_str(png.view_of(), .Standard), width: picture.w.to_i64(), height: picture.h.to_i64() }
 }
 
 /// Runs `then` on a file with those contents, in a directory of its own that goes away after.
@@ -330,7 +372,7 @@ fn Media.changes(mut m: Media, hidden: bool) -> str {
         if m.pictures[i].id == 0 {
             m.pictures[i].id = next
             m.sent += 1
-            if m.pictures[i].drawing is .Some(d) && d is .Ready { data, .. } { upload(mut out, data, next, tmux) }
+            if m.pictures[i].drawing is .Some(d) && d is .Ready { data, .. } { upload(mut out, data, next, "f=100", tmux) }
         }
         out.push_str("\u{1b}7\u{1b}[${r.y + 1};${r.x + 1}H")
         out.push_str(wrapped(tmux, "\u{1b}_Ga=p,i=${m.pictures[i].id},p=1,c=${r.w},r=${r.h},C=1,q=2;\u{1b}\\"))
@@ -351,14 +393,14 @@ priv fn wrapped(tmux: bool, seq: str) -> str {
     "\u{1b}Ptmux;${seq.replace("\u{1b}", "\u{1b}\u{1b}")}\u{1b}\\"
 }
 
-/// Sends a PNG in pieces. The id is emptied first: pictures outlive the program that sent them.
-fn upload(mut out: std.text.Builder, data: str, id: u64, tmux: bool) {
+/// Sends a picture in pieces; `format` is `f=100` for a PNG. The id is emptied first: pictures outlive the program that sent them.
+fn upload(mut out: std.text.Builder, data: str, id: u64, format: str, tmux: bool) {
     out.push_str(wrapped(tmux, "\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\"))
     let at: u64 = 0
     while at < data.len() {
         let end = std.num.min(at + CHUNK, data.len())
         let more: u64 = if end < data.len() { 1 } else { 0 }
-        let head = if at == 0 { "q=2,a=t,t=d,f=100,i=$id,m=$more" } else { "m=$more,q=2" }
+        let head = if at == 0 { "q=2,a=t,t=d,$format,i=$id,m=$more" } else { "m=$more,q=2" }
         out.push_str(wrapped(tmux, "\u{1b}_G$head;${data[at..end]}\u{1b}\\"))
         at = end
     }

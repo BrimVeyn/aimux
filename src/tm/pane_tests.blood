@@ -4,7 +4,9 @@ priv fn replies(input: str, colors: str) -> str {
     let t = new_terminal(80, 24)
     let tracker = aimux.tracker.Tracker.new()
     let out = std.bytes.Bytes.new()
-    feed(mut t, mut tracker, input[0..input.len()], aimux.replies.HostColors.parse(colors), mut out)
+    provide { std.sys.Fs.Empty } {
+        feed(mut t, mut tracker, input[0..input.len()], Around { colors: aimux.replies.HostColors.parse(colors) }, mut out)
+    }
     out.to_str() ?? "?"
 }
 
@@ -12,6 +14,7 @@ test "programs hear only what the pane can deliver" {
     assert replies("\x1b[c", "") == "\x1b[?1;2c"
     assert replies("\x1b[?u\x1b[14t\x1b[>q", "") == ""
     assert replies("\x1b[?2048$$p", "") == "\x1b[?2048;0$$y"
+    assert replies("\x1b[?1016$$p", "") == "\x1b[?1016;0$$y"
 }
 
 test "the cursor is reported from where it was when asked" {

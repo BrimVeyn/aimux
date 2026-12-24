@@ -24,6 +24,8 @@ pub fn Request.kind(r: Request) -> str {
         .CloseTab { .. } => "closeTab",
         .DisposeAll => "disposeAll",
         .Ping => "ping",
+        .SetPictures { .. } => "setPictures",
+        .GetPicture { .. } => "getPicture",
         .CreateProject { .. } => "createProject",
         .SwitchProject { .. } => "switchProject",
         .CloseProject { .. } => "closeProject",
@@ -89,6 +91,16 @@ pub fn Request.to_json(r: Request, id: str) -> str {
         .ScrollToBottom { tab } | .CloseTab { tab } => p.text("tabId", tab)
         .SetActiveTab { tab } => p.text_or_null("tabId", tab)
         .DisposeAll | .Ping => {}
+        .SetPictures { host } => {
+            p.flag("draws", host.draws)
+            p.number("cellWidth", host.cell_w.to_i64())
+            p.number("cellHeight", host.cell_h.to_i64())
+        }
+        .GetPicture { tab, name, offset } => {
+            p.text("tabId", tab)
+            p.number("picture", name.to_i64())
+            p.number("offset", offset.to_i64())
+        }
         .CreateProject { name, path, switch_to } => {
             p.text("name", name)
             p.opt_text("projectPath", path)
@@ -240,6 +252,12 @@ priv fn read_request(body: Body) -> Request fails { Bad } {
         "closeTab" => .CloseTab { tab: f.text("tabId")? }
         "disposeAll" => .DisposeAll
         "ping" => .Ping
+        "setPictures" => .SetPictures {
+            host: aimux.pictures.Host {
+                draws: f.opt_flag("draws")? ?? false, cell_w: f.count("cellWidth")?, cell_h: f.count("cellHeight")?,
+            },
+        }
+        "getPicture" => .GetPicture { tab: f.text("tabId")?, name: f.count("picture")?, offset: f.count("offset")? }
         "createProject" => .CreateProject {
             name: f.filled("name")?,
             path: f.opt_text("projectPath")?,

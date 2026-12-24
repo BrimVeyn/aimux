@@ -27,6 +27,8 @@ test "requests survive the wire" {
         .ResizeTab { tab: "t", cols: 1, rows: 2 },
         .Scroll { tab: "t", lines: -5 },
         .ScrollToBottom { tab: "t" },
+        .SetPictures { host: aimux.pictures.Host { draws: true, cell_w: 9, cell_h: 18 } },
+        .GetPicture { tab: "t", name: 1800000000000123, offset: 196608 },
         .SetActiveTab { tab: .None },
         .SetActiveTab { tab: .Some("t") },
         .CloseTab { tab: "t" },
@@ -102,6 +104,18 @@ test "requests are refused with the field at fault" {
 test "a workspace record is recognised" {
     let json = "{\"id\":\"w\",\"name\":\"n\",\"path\":\"/p\",\"repoRoot\":\"/p\",\"source\":\"primary\",\"createdByAimux\":false,\"createdAt\":\"a\",\"updatedAt\":\"b\",\"extra\":[1]}"
     assert is_workspace(std.json.Cursor.new(json[0..json.len()]))
+}
+
+test "the pictures of a screen survive the wire" {
+    let all: Vec<aimux.pictures.Shown> = [
+        aimux.pictures.Shown { name: 1800000000000123, row: -2, col: 4, rows: 3, cols: 5, width: 90, height: 80, part: .Pixels { x: 1, y: 2, w: 3, h: 4, z: -7 } },
+        aimux.pictures.Shown { name: 2, row: 0, col: 0, rows: 1, cols: 5, width: 9, height: 8, part: .Cells { row: 1, col: 2, rows: 3, cols: 7 } },
+    ]
+    let json = std.bytes.Bytes.new()
+    json.push_str("{\"lines\":[],\"pictures\":")
+    aimux.pictures.push_list(mut json, all)
+    json.push_str("}")
+    assert parse_screen(json.view_of())?.pictures == all
 }
 
 test "a screen is read with its colours" {

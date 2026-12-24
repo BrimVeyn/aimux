@@ -144,6 +144,7 @@ pub fn Ui.draw_screen(mut u: Ui, i: u64, r: aimux.state.Rect, typing: bool) {
             }
         }
     }
+    if u.app.tabs[i].status is .Running { u.draw_pictures(u.app.tabs[i].id.clone(), screen, r) }
 }
 
 /// Redraws cells already there in one style.

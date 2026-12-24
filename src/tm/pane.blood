@@ -25,11 +25,21 @@ pub fn resize_terminal(mut t: vt.Terminal, cols: u64, rows: u64) {
 }
 
 pub fn new_terminal(cols: u64, rows: u64) -> vt.Terminal {
-    vt.Terminal.with_config(vt.Config {
+    let t = vt.Terminal.with_config(vt.Config {
         size: vt.GridSize.new(rows, cols),
         scrollback: .Bytes(history_bytes(cols, rows)),
         color_scheme: .Dark,
     })
+    t.sink.kitty.max_bytes = aimux.pictures.PER_TAB
+    t
+}
+
+/// What a pane answers with, beyond what the emulator knows.
+pub struct Around {
+    pub colors: aimux.replies.HostColors = aimux.replies.HostColors {},
+    pub host: aimux.pictures.Host = aimux.pictures.Host {},
+    /// Where a program may leave pictures in files.
+    pub dirs: Vec<str> = [],
 }
 
 /// Feeds program output to the emulator and appends what the program should hear back to `replies`.
@@ -37,23 +47,43 @@ pub fn feed(
     mut t: vt.Terminal,
     mut tracker: aimux.tracker.Tracker,
     data: [u8],
-    colors: aimux.replies.HostColors,
+    around: Around,
     mut replies: std.bytes.Bytes,
-) {
+) needs { std.sys.Fs } {
     let at: u64 = 0
     while at < data.len {
+        if tracker.swallows { at = tracker.swallow(data, at) }
         let (stop, asked) = tracker.scan(data, at)
-        t.feed(data[at..stop])
+        while at < stop {
+            let step = t.feed_until_kitty_transfer(data[at..stop])
+            at += step.consumed
+            if step.request is .Some(r) {
+                t.complete_kitty_transfer(if around.host.draws { aimux.pictures.load(r, around.dirs) } else { .Err(.Unsupported) })
+            } else if step.consumed == 0 {
+                break
+            }
+        }
         let events: Vec<vt.Event> = []
         t.drain_events(mut events)
         for ev in events {
             if ev is .Reply(bytes) {
-                replies.push_str(aimux.replies.admit(bytes.to_str() ?? "", colors))
+                replies.push_str(aimux.replies.admit(bytes.to_str() ?? "", around.colors, around.host.draws))
             }
         }
-        if asked {
-            let cursor = t.cursor()
-            replies.push_str("\x1b[?${cursor.row + 1};${cursor.col + 1}R")
+        let (w, h) = (around.host.cell_w, around.host.cell_h)
+        match asked {
+            .Nothing => {}
+            .Bomb => {
+                // CAN drops what the emulator has of it.
+                t.feed(b"\x18")
+                tracker.swallows = true
+            }
+            .Cursor => {
+                let cursor = t.cursor()
+                replies.push_str("\x1b[?${cursor.row + 1};${cursor.col + 1}R")
+            }
+            .PixelsOfText => if w > 0 && h > 0 { replies.push_str("\x1b[4;${h * t.rows()};${w * t.cols()}t") }
+            .PixelsOfCell => if w > 0 && h > 0 { replies.push_str("\x1b[6;$h;${w}t") }
         }
         at = stop
     }
@@ -76,7 +106,10 @@ pub struct Pane {
     pub fd: i32,
     priv term: vt.Terminal,
     priv tracker: aimux.tracker.Tracker,
-    priv colors: aimux.replies.HostColors,
+    priv around: Around,
+    priv names: aimux.pictures.Names,
+    /// Bytes of pictures it keeps, as last looked at.
+    pub picture_bytes: u64 = 0,
     /// Bytes for the program that the PTY has not accepted yet.
     priv outbox: std.bytes.Bytes,
     /// When to project the screen next, on the monotonic clock.
@@ -92,7 +125,7 @@ pub struct Pane {
 @derive(Copy, Eq)
 pub enum Output { Nothing, Some, Ended }
 
-pub fn Pane.spawn(project: str, tab: str, launch: Launch) -> Pane needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+pub fn Pane.spawn(project: str, tab: str, launch: Launch, host: aimux.pictures.Host, dirs: Vec<str>, now_ms: u64) -> Pane needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let cols = std.num.clamp(launch.cols, 1, 65535)
     let rows = std.num.clamp(launch.rows, 1, 65535)
     let colors = aimux.replies.HostColors {}
@@ -102,7 +135,7 @@ pub fn Pane.spawn(project: str, tab: str, launch: Launch) -> Pane needs { pty.Pt
     let handle = pty.Pty.spawn(launch.command, launch.args, pty.SpawnOptions {
         cwd: launch.cwd.clone(),
         env: .Overlay(launch.env.clone()),
-        size: pty.WinSize.new(rows.to_u16(), cols.to_u16()),
+        size: window(cols, rows, host),
     })?
     let fd = handle.wait_handle().as_raw_fd() ?? -1
     let refused: Option<std.sys.IoError> = try {
@@ -115,21 +148,24 @@ pub fn Pane.spawn(project: str, tab: str, launch: Launch) -> Pane needs { pty.Pt
         let _ = handle.kill_and_close()
         fail err
     }
+    let term = new_terminal(cols, rows)
+    term.pixel_size = pixels(cols, rows, host)
     Pane {
         project: project.clone(),
         tab: tab.clone(),
         pty: move handle,
         fd,
-        term: new_terminal(cols, rows),
+        term: move term,
         tracker: aimux.tracker.Tracker.new(),
-        colors: move colors,
         cwd: launch.cwd.clone(),
+        around: Around { colors: move colors, host, dirs: dirs.clone() },
+        names: aimux.pictures.Names.new(now_ms),
         outbox: std.bytes.Bytes.new(),
     }
 }
 
 /// Reads what is waiting, up to a budget, and answers the queries in it.
-pub fn Pane.read(mut p: Pane) -> Output needs { pty.PtySys, std.os.Libc } {
+pub fn Pane.read(mut p: Pane) -> Output needs { pty.PtySys, std.os.Libc, std.sys.Fs } {
     let chunk = std.bytes.Bytes.new()
     let ended = false
     while chunk.len() < READ_BUDGET {
@@ -144,7 +180,8 @@ pub fn Pane.read(mut p: Pane) -> Output needs { pty.PtySys, std.os.Libc } {
         if !more { break }
     }
     if chunk.len() > 0 {
-        feed(mut p.term, mut p.tracker, chunk.view_of(), p.colors, mut p.outbox)
+        feed(mut p.term, mut p.tracker, chunk.view_of(), p.around, mut p.outbox)
+        p.picture_bytes = p.term.kitty_used_bytes()
         p.flush()
     }
     if ended || p.pty.is_eof() { .Ended } else if chunk.len() > 0 { .Some } else { .Nothing }
@@ -181,11 +218,44 @@ pub fn Pane.resize(mut p: Pane, cols: u64, rows: u64) needs { pty.PtySys } {
     let height = std.num.clamp(rows, MIN_ROWS, 65535)
     let offset = p.term.viewport_offset()
     let top = p.term.scrollback_len() - offset
-    p.pty.resize(pty.WinSize.new(height.to_u16(), width.to_u16())) ?? ()
+    p.pty.resize(window(width, height, p.around.host)) ?? ()
+    p.term.pixel_size = pixels(width, height, p.around.host)
     resize_terminal(mut p.term, width, height)
     p.term.scroll(.Bottom)
     let base = p.term.scrollback_len()
     if offset > 0 && top < base { p.term.scroll(.Delta((base - top).to_i64())) }
+}
+
+/// Takes in that the terminal around aimux is another one, or that its cells changed.
+pub fn Pane.set_host(mut p: Pane, host: aimux.pictures.Host) needs { pty.PtySys } {
+    let before = p.around.host
+    p.around.host = host
+    if before.cell_w == host.cell_w && before.cell_h == host.cell_h { return }
+    let (cols, rows) = (p.term.cols(), p.term.rows())
+    p.term.pixel_size = pixels(cols, rows, host)
+    p.pty.resize(window(cols, rows, host)) ?? ()
+}
+
+pub fn Pane.picture(p: Pane, name: u64, offset: u64) -> Option<str> { aimux.pictures.part(p.term, p.names, name, offset) }
+
+/// Drops its oldest picture; whether there was one.
+pub fn Pane.drop_picture(mut p: Pane) -> bool {
+    let dropped = aimux.pictures.drop_oldest(mut p.term)
+    p.picture_bytes = p.term.kitty_used_bytes()
+    dropped
+}
+
+/// The window as the program sees it, with its size in pixels when that is known.
+priv fn window(cols: u64, rows: u64, host: aimux.pictures.Host) -> pty.WinSize {
+    pty.WinSize {
+        rows: rows.to_u16(), cols: cols.to_u16(),
+        xpixel: std.num.min(cols * host.cell_w, 65535).to_u16(), ypixel: std.num.min(rows * host.cell_h, 65535).to_u16(),
+    }
+}
+
+priv fn pixels(cols: u64, rows: u64, host: aimux.pictures.Host) -> Option<vt.PixelSize> {
+    if host.cell_w == 0 || host.cell_h == 0 { return .None }
+    .Some(vt.PixelSize.new((cols * host.cell_w).to_u32(), (rows * host.cell_h).to_u32()))
 }
 
 /// Scrolls by `lines`, positive towards the newest output.
@@ -206,7 +276,10 @@ pub fn Pane.find_cwd(mut p: Pane) needs { aimux.paths.Posix, std.sys.Fs } {
 pub fn Pane.project_screen(mut p: Pane) -> bool {
     p.render_at = .None
     let shot = std.bytes.Bytes.new()
-    aimux.snapshot.push_snapshot(mut shot, mut p.term, p.tracker.cursor)
+    let pictures = std.bytes.Bytes.new()
+    let shown = aimux.pictures.shown(p.term, mut p.names)
+    if shown.len() > 0 { aimux.pictures.push_list(mut pictures, shown) }
+    aimux.snapshot.push_snapshot(mut shot, mut p.term, p.tracker.cursor, pictures.view_of())
     let head = std.bytes.Bytes.new()
     head.push_str("{\"cwd\":")
     std.json.push_str(mut head, p.cwd)

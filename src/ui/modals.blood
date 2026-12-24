@@ -46,10 +46,12 @@ priv fn Ui.heading(u: Ui, title: str, under: str, width: i64) -> Vec<Line> {
 
 pub fn Ui.draw_modal(mut u: Ui) {
     if !u.app.modal.is_open() || u.app.modal.kind is .FlashJump | .GitFilter { return }
+    if u.app.modal.kind is .Captures { u.draw_captures(); return }
+    if u.app.modal.kind is .Recording { u.draw_recording(); return }
     let screen = area(0, 0, u.canvas.cols(), u.canvas.rows())
     let wide = std.f64.round(screen.w.to_f64() * 0.6).to_i64()
     let (width, lines) = match u.app.modal.kind {
-        .None | .FlashJump | .GitFilter => return,
+        .None | .FlashJump | .GitFilter | .Captures | .Recording => return,
         .GitCommit => (wide, u.commit_lines(wide)),
         .SettingSearch => (wide, u.setting_search_lines(wide)),
         .SettingText => (MEDIUM, u.name_lines(u.app.modal.reason)),

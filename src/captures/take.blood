@@ -1,0 +1,77 @@
+/// Taking a picture of the screen, with the system's own tool.
+namespace aimux.captures
+
+@derive(Eq, Show)
+pub enum Taken {
+    Got { path: str },
+    /// The user changed their mind.
+    Cancelled,
+    Refused { why: str },
+}
+
+/// The programs that let the user draw an area, and how each is asked. `grim` draws nothing itself: it
+/// takes what `slurp` answers.
+@derive(Copy, Eq, Show)
+pub enum Tool { Mac, Grim, Maim, Gnome, Spectacle }
+
+pub fn tool_for(mac: bool, wayland: bool, has: (str) -> bool) -> Option<Tool> {
+    if mac { return .Some(.Mac) }
+    if wayland && has("grim") && has("slurp") { return .Some(.Grim) }
+    if !wayland && has("maim") { return .Some(.Maim) }
+    if has("gnome-screenshot") { return .Some(.Gnome) }
+    if has("spectacle") { return .Some(.Spectacle) }
+    .None
+}
+
+pub fn take_args(t: Tool, area: str, to: str) -> Vec<str> {
+    match t {
+        .Mac => ["screencapture", "-i", to.clone()],
+        .Grim => ["grim", "-g", area.clone(), to.clone()],
+        .Maim => ["maim", "-s", to.clone()],
+        .Gnome => ["gnome-screenshot", "-a", "-f", to.clone()],
+        .Spectacle => ["spectacle", "-r", "-b", "-n", "-o", to.clone()],
+    }
+}
+
+/// What macOS says of the terminal's right to see the screen. It asks nobody and takes nothing.
+priv const MAY_LOOK: str = "ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $$.CGPreflightScreenCaptureAccess()"
+
+/// Whether macOS keeps the screen from the terminal: a capture then has the wallpaper alone, or nothing.
+pub fn is_kept_out() -> bool needs { std.sys.Process, std.sys.Env } {
+    if !std.os.macos() { return false }
+    aimux.proc.run_spec(aimux.proc.Spec { argv: ["osascript", "-l", "JavaScript", "-e", MAY_LOOK], timeout_ms: 5000 }).stdout.trim() == "false"
+}
+
+pub fn no_permission(terminal: str) -> str {
+    "macOS does not let $terminal see the screen. Allow it in System Settings › Privacy & Security › Screen & System Audio Recording, then restart $terminal."
+}
+
+const NO_TOOL: str = "Nothing here can take a picture of the screen. Install grim and slurp on Wayland, maim on X11."
+
+/// Has the user pick an area, or a window, and waits for it.
+pub fn take(terminal: str) -> Taken needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix } {
+    let wayland = (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") != ""
+    let there: Vec<str> = []
+    for name in ["grim", "slurp", "maim", "gnome-screenshot", "spectacle"] { if std.sys.which(name, .BinaryOnly) is .Some(_) { there.push(name.clone()) } }
+    let tool = tool_for(std.os.macos(), wayland, { name => there.contains(name) }) ?? { return .Refused { why: NO_TOOL } }
+    let area = ""
+    if tool is .Grim {
+        let said = aimux.proc.run(["slurp"], "")
+        area = said.stdout.trim()
+        // It has one exit code for both.
+        if !said.ok() { return if said.stderr == "" || said.stderr.contains("cancel") { .Cancelled } else { .Refused { why: "slurp: ${said.reason()}" } } }
+    }
+    let path = new_path("capture", ".png")
+    let said = aimux.proc.run(take_args(tool, area, path), "")
+    if aimux.files.exists(path) {
+        aimux.paths.chmod(path, 384)
+        prune(aimux.ids.now_ms())
+        return .Got { path }
+    }
+    if tool is .Mac {
+        if said.stderr.contains("could not create image") || is_kept_out() { return .Refused { why: no_permission(terminal) } }
+        return if said.code == 127 { .Refused { why: said.stderr } } else { .Cancelled }
+    }
+    // Giving up is an error like another to these; one that could not start is not.
+    if said.code == 127 { .Refused { why: said.stderr } } else { .Cancelled }
+}

@@ -88,6 +88,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .StatsColor { name } => u.stats.color = name.clone(),
         .CloseStats => u.app.focus = .Navigation,
         .Quotas => u.run("quotas-modal"),
+        .TakeOffer => u.take_offer(),
         .Setup { action } => u.setup(action),
         .Review { tab } => u.review(tab),
         .Server { address } => u.follow(aimux.input.aim_of(address), false),
@@ -107,6 +108,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .PageFold { run } => u.open_page_fold(run),
         .Restart { tab, choice } => u.answer_restart(tab, choice),
         .Pane { tab } => u.press_pane(m, tab),
+        .SendCaptures | .RecordingNote => {}
         .Blocked | .SettingPage | .StatsBody | .LogList | .LogFiles | .Diff | .GitFiles | .AutoCommit | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } | .Picture { .. } => {}
     }
 }
@@ -134,6 +136,8 @@ priv fn Ui.press_modal(mut u: Ui, spot: Spot) needs { Local } {
     let kind = u.app.modal.kind
     match spot {
         .AutoCommit => u.press_auto_commit(),
+        .SendCaptures => u.send_captures(),
+        .RecordingNote => u.app.modal.stage = "note",
         .EditOption { index } => match kind {
             .NewTab => u.edit_command(index),
             .SnippetPicker => { u.app.select(index); u.run("edit-selected-snippet") }
@@ -152,6 +156,7 @@ priv fn Ui.press_modal(mut u: Ui, spot: Spot) needs { Local } {
         .Option { index } => {
             u.app.select(index)
             match kind {
+                .Captures | .Recording => { u.app.modal.stage = ""; u.toggle_capture(index) }
                 .NewTab => u.launch_selected(),
                 .SplitPicker => u.confirm_split(),
                 .ProjectPicker => u.pick_project(),
@@ -358,6 +363,7 @@ priv fn Ui.hover(mut u: Ui, x: i64, y: i64) {
             u.app.select(index)
             // The row is already under the pointer, so the list stays put.
             u.list_scroll.seen = u.list_key()
+            if u.app.modal.kind is .Captures | .Recording { return }
             if u.app.modal.kind is .ThemePicker { u.preview_theme() }
         }
         _ => {}
@@ -367,6 +373,7 @@ priv fn Ui.hover(mut u: Ui, x: i64, y: i64) {
 priv fn Ui.wheel(mut u: Ui, m: aimux.input.Mouse) {
     let by = if m.kind is .WheelUp { 0 - WHEEL } else { WHEEL }
     if u.menu is .Some(_) { return }
+    if u.app.modal.kind is .Captures | .Recording { u.wheel_captures(by); return }
     if u.app.modal.is_open() { u.list_scroll.top += by; return }
     let .Some(hit) = u.canvas.under(m.x, m.y) else { return }
     match hit.spot {

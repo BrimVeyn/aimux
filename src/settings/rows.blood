@@ -79,7 +79,7 @@ struct Told {
     restart: bool = false,
 }
 
-const TOLD: [Told; 33] = [
+const TOLD: [Told; 36] = [
     Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
     Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
     Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
@@ -91,6 +91,7 @@ const TOLD: [Told; 33] = [
     Told { id: "notifications.sound", label: "Sound" },
     Told { id: "notifications.volume", label: "Volume", description: "Percent of the file's own level. Ignored by `aplay` and by Windows, which play at the system volume.", step: 5 },
     Told { id: "readyToTest.enabled", label: "Ready to test", description: "Mark a tab whose assistant changed files in its last turn, with what there is to look at." },
+    Told { id: "panes.pictures", label: "Pictures in panes", description: "Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, not tmux. Claude notices when it starts." },
     Told { id: "git.diffCount", label: "Diff counts", description: "Added and removed line counts next to each file." },
     Told { id: "git.icons", label: "File icons", description: "A Nerd Font glyph by file type. Turn off when the font has none." },
     Told { id: "git.prefetchRadius", label: "Diff prefetch", description: "Load this many diffs either side of the cursor ahead of time. 0 disables it." },
@@ -101,6 +102,8 @@ const TOLD: [Told; 33] = [
     Told { id: "git.worktreeCopyFiles", label: "Seed new workspaces with", description: "Untracked files copied into each new workspace. Globs from the repo root: **/.env for nested ones.", placeholder: "nothing" },
     Told { id: "multiRepo.enabled", label: "Multi-repo", description: "Aggregate the status of git repos nested under the project." },
     Told { id: "multiRepo.maxDepth", label: "Multi-repo depth", description: "How far below the project to look for them. 1 = its direct children." },
+    Told { id: "captures.offer", label: "Offer new captures", description: "Says when a screenshot or a recording was saved, and attaches it to the assistant in front on a key." },
+    Told { id: "captures.folder", label: "Captures folder", description: "Where to look for them. All pictures and recordings in a folder named here count.", placeholder: "where the system saves them" },
     Told { id: "snippets.triggerChar", label: "Snippet trigger", description: "Type this, then a trigger, to expand a snippet. One character." },
     Told { id: "autoCommit.models.claude", label: "Auto-commit model (claude)", description: "Model that writes the commit message when claude is the active tab.", placeholder: "the built-in default" },
     Told { id: "autoCommit.models.codex", label: "Auto-commit model (codex)", description: "Model that writes the commit message when codex is the active tab.", placeholder: "the built-in default" },
@@ -235,6 +238,7 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
             Row { id: "appearance.theme", label: "Theme", description: "Filters as you type, and previews as you move.", kind: .Action, value: "${live.theme} ›" },
             Row { id: "appearance.mode", label: "Mode", kind: .Select, options: ["dark", "light"], value: if live.is_dark { "dark" } else { "light" } },
             toggle("appearance.transparent", "Transparent background", "Let the host terminal's own background show through.", live.is_transparent),
+            stored(c, "panes.pictures"),
         ] },
         Section { id: "layout", label: "Layout", glyph: "▦", rows: [
             toggle("layout.projectBar", "Tab bar", "The tab strip above the terminal.", live.tab_bar),
@@ -254,6 +258,7 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
         Section { id: "setup", label: "Setup", glyph: "✦", rows: setup },
         Section { id: "workspace", label: "Workspaces", glyph: "⌂", rows: bases },
         Section { id: "git", label: "Git", glyph: "⎇", rows: git },
+        Section { id: "captures", label: "Captures", glyph: "▣", rows: all_stored(c, ["captures.offer", "captures.folder"]) },
         Section { id: "commands", label: "Commands", glyph: "❯", rows: commands },
         Section { id: "editor", label: "Editor", glyph: "✎", rows: all_stored(c, ["externalEditor.command", "externalEditor.kind"]) },
         Section { id: "statusBar", label: "Status bar", glyph: "▬", rows: all_stored(c, ["statusBar.separator", "statusBar.hints", "statusBar.aiUsage.enabled", "statusBar.aiUsage.pollSeconds"]) },

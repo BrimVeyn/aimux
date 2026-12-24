@@ -132,6 +132,13 @@ pub fn Fields.integer(f: Fields, key: str) -> i64 fails { Bad } {
     std.f64.trunc(std.num.clamp(f.number(key)?, -9000000000000.0, 9000000000000.0)).to_i64()
 }
 
+/// A whole number that is no less than 0, as large as a number in JSON is exact.
+pub fn Fields.count(f: Fields, key: str) -> u64 fails { Bad } {
+    let n = f.number(key)?
+    if n < 0.0 || n > 9007199254740991.0 { bad("${f.kind}.$key is out of range")? }
+    n.to_u64()
+}
+
 /// A width or height: 0 asks for "whatever the project has", and no window is wider than 65535.
 pub fn Fields.cells(f: Fields, key: str) -> u64 fails { Bad } {
     std.num.clamp(f.integer(key)?, 0, 65535).to_u64()

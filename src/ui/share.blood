@@ -1,0 +1,328 @@
+/// Showing the screen to an assistant: taking a picture, offering the ones the system just saved, and
+/// putting what was chosen in a prompt. Nothing here ever presses Enter.
+namespace aimux.ui
+
+pub struct Share {
+    /// The system's own tool is open, and the tab the picture is for.
+    pub taking: Option<str> = .None,
+    pub place: Option<aimux.captures.Place> = .None,
+    /// The setting `place` came from.
+    pub setting: str = "",
+    /// The folder is looked at next then; one look at a time.
+    pub look_at: i64 = 0,
+    pub looking: bool = false,
+    pub stamp: i64 = 0,
+    /// What was there before, so not new. `None` until the first look.
+    pub known: Option<Vec<str>> = .None,
+    /// New ones that may still be being written, and their size at the last look.
+    pub growing: Vec<(str, u64)> = [],
+    /// Offered until then.
+    pub offer: Vec<aimux.captures.Capture> = [],
+    pub offer_until: i64 = 0,
+    /// Why the folder cannot be read.
+    pub trouble: str = "",
+    pub handing: Vec<Handing> = [],
+    pub gallery: Gallery = Gallery {},
+    pub movie: Option<Movie> = .None,
+    /// Counts the recordings read: the worker stops when its own number is called.
+    pub movies: u64 = 0,
+    /// The frames are on their way to a prompt, so closing leaves them.
+    pub handing_movie: bool = false,
+}
+
+/// Something to paste once the one before it has been taken in.
+pub struct Handing {
+    pub tab: str,
+    pub text: str,
+    pub at: i64,
+    /// Paste it then, even if the program does not say it takes pastes.
+    pub until: i64,
+}
+
+const LOOK_MS: i64 = 2000
+const GROW_MS: i64 = 600
+const OFFER_MS: i64 = 15000
+/// A file older than this was moved there, not taken now.
+const FRESH_MS: i64 = 300000
+const REFUSED: str = "captureFolderRefused"
+
+// Who gets it --------------------------------------------------------------------------------------
+
+/// Whether the program reads a pasted path of a picture as the picture. Tried with each: Claude Code
+/// 2.1, Codex 0.179 and OpenCode 1.18 all put an image in the prompt, one path per paste.
+priv fn reads_paths(assistant: str) -> bool { assistant == "claude" || assistant == "codex" || assistant == "opencode" }
+
+/// Commands whose program runs on another machine, which does not have the file.
+priv fn is_elsewhere(command: str) -> bool {
+    let words = aimux.assistants.shell_split(command)
+    let name = std.path.file_name(words.get_cloned(0) ?? "") ?? ""
+    name == "ssh" || name == "mosh" || name == "et" || name == "docker" || name == "kubectl"
+}
+
+pub fn Ui.tab_label(u: Ui, tab: str) -> str {
+    let .Some(i) = u.app.tab_index(tab) else { return "" }
+    for a in aimux.state.assistants(u.app.shell, u.app.custom_commands) { if a.id == u.app.tabs[i].assistant { return a.label.clone() } }
+    u.app.tabs[i].assistant.clone()
+}
+
+/// Why that tab cannot take a picture now, if it cannot.
+fn Ui.no_taker(u: Ui, tab: Option<str>) -> Option<str> {
+    let at: Option<u64> = if tab is .Some(id) { u.app.tab_index(id) } else { .None }
+    let .Some(i) = at else { return .Some("no assistant is open") }
+    cannot_take(u.app.tabs[i], u.tab_label(u.app.tabs[i].id))
+}
+
+priv fn cannot_take(t: aimux.state.Tab, name: str) -> Option<str> {
+    if t.asleep || t.restart is .Some(_) || !(t.status is .Running | .Starting) { return .Some("$name has ended") }
+    if is_elsewhere(t.command) { return .Some("$name runs on another machine, which does not have the file") }
+    if t.screen is .Some(s) {
+        // The program's own screen, wherever the view is.
+        let lines: Vec<str> = if s.tail is .Some(tail) { [l.text() for l in tail] } else { [l.text() for l in s.lines] }
+        let last = if lines.len() > 0 { lines[lines.len() - 1].trim_start() } else { "" }
+        let look = aimux.status.Look { lines, last_line: .Some(last) }
+        // An answer to a question is typed too: a path must not become one.
+        if aimux.status.classify(t.assistant, t.command, look, 0, 1000000000000) is .WaitingInput { return .Some("$name is asking something; answer it first") }
+    }
+    .None
+}
+
+/// Puts pictures, then a text, in the prompt of a tab.
+fn Ui.hand_over(mut u: Ui, tab: str, pictures: Vec<str>, text: str) {
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    let who = u.app.tabs[i].assistant.clone()
+    u.share.queue(tab, who, pictures, text, u.now)
+    if who == "terminal" { u.toast(.Info, "A plain terminal gets the path") }
+    if u.app.active == .Some(tab.clone()) && !u.app.modal.is_open() && !u.app.focus.is_view() { u.app.focus = .Insert }
+    u.hand_out()
+}
+
+fn Share.queue(mut s: Share, tab: str, who: str, pictures: Vec<str>, text: str, now: i64) {
+    let at = now
+    for h in s.handing { at = std.num.max(at, h.at) }
+    let until = at + 10000
+    for p in pictures {
+        // Those that only see a path get it as it is, a shell as it would have to be typed.
+        let words = if reads_paths(who) { aimux.captures.escaped(p) } else if who == "terminal" { "${aimux.captures.escaped(p)} " } else { "$p " }
+        s.handing.push(Handing { tab: tab.clone(), text: words, at, until })
+        at += 40
+    }
+    // A sentence is nothing to a shell.
+    if text == "" || who == "terminal" { return }
+    // OpenCode reads the file before the picture is in the prompt; a text sent at once would come first.
+    s.handing.push(Handing { tab: tab.clone(), text: if reads_paths(who) { " $text" } else { text.clone() }, at: at + if who == "opencode" { 800 } else { 100 }, until })
+}
+
+/// Pastes what is due.
+fn Ui.hand_out(mut u: Ui) {
+    while u.share.handing.len() > 0 && u.share.handing[0].at <= u.now {
+        let tab = u.share.handing[0].tab.clone()
+        let .Some(i) = u.app.tab_index(tab) else { u.share.handing.try_remove(0); continue }
+        let ready = u.app.tabs[i].modes.bracketed_paste || u.app.tabs[i].assistant == "terminal"
+        if !ready && u.now < u.share.handing[0].until { u.share.handing[0].at = u.now + 100; return }
+        let text = u.share.handing[0].text.clone()
+        u.share.handing.try_remove(0)
+        u.paste_into(tab, text)
+    }
+}
+
+/// Has pictures made ready, then hands them to the assistant in front; says why when that cannot be.
+fn Ui.attach_pictures(mut u: Ui, pictures: Vec<str>, text: str) {
+    let tab = u.app.active.clone()
+    if u.no_taker(tab) is .Some(why) { u.toast(.Warning, "Not attached: $why"); return }
+    u.start(.Ready { tab: tab ?? "", pictures: pictures.clone(), text: text.clone() })
+}
+
+fn Ui.hear_ready(mut u: Ui, tab: str, pictures: Vec<str>, text: str, problems: Vec<str>) {
+    for p in problems { u.toast(.Error, p) }
+    if pictures.len() == 0 { return }
+    // It may have asked something, or ended, since.
+    if u.no_taker(.Some(tab.clone())) is .Some(why) { u.toast(.Warning, "Not attached: $why"); return }
+    u.hand_over(tab, pictures, text)
+}
+
+// Taking -------------------------------------------------------------------------------------------
+
+/// The terminal's name, for a sentence.
+priv fn Ui.terminal_name(u: Ui) -> str {
+    match u.media.called {
+        "ghostty" => "Ghostty",
+        "iTerm.app" => "iTerm2",
+        "Apple_Terminal" => "Terminal",
+        "tmux" | "unknown terminal" => "your terminal",
+        _ => u.media.called.clone(),
+    }
+}
+
+fn Ui.take_capture(mut u: Ui) {
+    if u.share.taking is .Some(_) { return }
+    u.share.taking = .Some(u.app.active.clone() ?? "")
+    u.start(.TakeCapture { terminal: u.terminal_name() })
+}
+
+fn Ui.hear_taken(mut u: Ui, taken: aimux.captures.Taken) {
+    let tab = u.share.taking.take() ?? ""
+    match taken {
+        .Cancelled => {}
+        .Refused { why } => u.toasts.push(Toast { tone: .Error, text: why.clone(), since: u.now, stay: 15000 }),
+        .Got { path } => {
+            if u.no_taker(if tab == "" { .None } else { .Some(tab.clone()) }) is .Some(why) {
+                u.toast(.Info, "Kept among the captures: $why")
+            } else { u.hand_over(tab, [path.clone()], "") }
+        }
+    }
+}
+
+// Offering -----------------------------------------------------------------------------------------
+
+/// Looks at the folder now and then, in a worker: the first look may wait for the user to let the
+/// terminal in, and a folder can be on a slow disk.
+fn Ui.look_for_captures(mut u: Ui) {
+    if u.share.offer.len() > 0 && u.now >= u.share.offer_until { u.share.offer = [] }
+    if u.share.looking || u.now < u.share.look_at || !u.config.flag("captures.offer") { return }
+    let setting = u.config.text("captures.folder")
+    if u.share.setting != setting { u.share.setting = setting.clone(); u.share.place = .None; u.share.known = .None; u.share.stamp = 0; u.share.growing = []; u.share.trouble = "" }
+    // What is still being written does not move the folder's date.
+    let stamp = if u.share.growing.len() > 0 { 0 } else { u.share.stamp }
+    u.share.looking = true
+    u.start(.LookForCaptures { setting, place: u.share.place.clone(), stamp })
+}
+
+/// When the loop has to come back for any of this.
+fn Ui.share_due(u: Ui) -> i64 {
+    let due = FAR
+    if u.config.flag("captures.offer") && !u.share.looking { due = u.share.look_at }
+    if u.share.offer.len() > 0 { due = std.num.min(due, u.share.offer_until) }
+    if u.share.handing.len() > 0 { due = std.num.min(due, u.share.handing[0].at) }
+    due
+}
+
+fn Ui.hear_captures(mut u: Ui, setting: str, seen: Seen) {
+    u.share.looking = false
+    if setting != u.config.text("captures.folder") { u.share.look_at = u.now; return }
+    u.share.place = .Some(seen.place.clone())
+    u.share.stamp = seen.stamp
+    u.share.look_at = u.now + LOOK_MS
+    match seen.found {
+        .None => {}
+        .Some(.Err(why)) => {
+            u.share.look_at = u.now + LOOK_MS * 15
+            if why is .Refused { u.folder_refused(seen.place.folder) }
+            u.share.trouble = u.trouble_with(seen.place.folder, why)
+        }
+        .Some(.Ok(all)) => { 
+            u.share.trouble = ""
+            u.forget_refusal()
+            if u.share.see(all, u.now) { u.offer_toast() }
+        }
+    }
+}
+
+/// Tells the new from the known, and offers those that have stopped growing. Whether there are any.
+fn Share.see(mut s: Share, all: Vec<aimux.captures.Capture>, now: i64) -> bool {
+    let names: Vec<str> = [c.path.clone() for c in all]
+    let .Some(known) = s.known.clone() else { s.known = .Some(names); return false }
+    let growing: Vec<(str, u64)> = []
+    let ready: Vec<aimux.captures.Capture> = []
+    for c in all {
+        if known.contains(c.path) || now - c.at > FRESH_MS { continue }
+        if c.size > 0 && (s.growing.any { g => g.0 == c.path && g.1 == c.size }) { ready.push(c.clone()) } else { growing.push((c.path.clone(), c.size)) }
+    }
+    s.known = .Some([n.clone() for n in names if !(growing.any { g => g.0 == n })])
+    if growing.len() > 0 { s.look_at = now + GROW_MS }
+    s.growing = growing
+    if ready.len() == 0 { return false }
+    // Taken in a row, they are offered together.
+    for c in ready { s.offer.push(c.clone()) }
+    s.offer_until = now + OFFER_MS
+    true
+}
+
+fn Ui.trouble_with(u: Ui, folder: str, why: aimux.captures.Trouble) -> str {
+    let name = u.short_path(folder)
+    match why {
+        .Refused => if std.os.macos() { "macOS keeps ${u.terminal_name()} out of $name: System Settings › Privacy & Security › Files and Folders" } else { "$name may not be read" },
+        .Missing => "$name does not exist",
+        .Other => "$name cannot be read",
+    }
+}
+
+/// Said once for a folder, and again only if it was readable in between.
+priv fn Ui.folder_refused(mut u: Ui, folder: str) {
+    if aimux.json.get_text(u.prefs.raw, REFUSED) == .Some(folder.clone()) { return }
+    aimux.json.set_text(mut u.prefs.raw, REFUSED, folder)
+    u.save()
+    u.toasts.push(Toast {
+        tone: .Info, title: "New screenshots are not offered", since: u.now, stay: 15000,
+        text: "macOS keeps ${u.terminal_name()} out of ${u.short_path(folder)}. Allow it in System Settings › Privacy & Security › Files and Folders, or name another folder in the settings.",
+    })
+}
+
+priv fn Ui.forget_refusal(mut u: Ui) {
+    if !aimux.json.has(u.prefs.raw, REFUSED) { return }
+    aimux.json.remove(mut u.prefs.raw, REFUSED)
+    u.save()
+}
+
+/// The keys of an action where the user is now; empty when it has none.
+fn Ui.keys_of(u: Ui, action: str) -> str {
+    let .Some(m) = u.config.keymaps.mode(u.focus_mode()) else { return "" }
+    // Whoever has to press them now wants the leader as the key it is.
+    for b in m.bindings { if b.action == action { return aimux.input.show_keys(u.config.keymaps.chords(b), "") } }
+    ""
+}
+
+priv fn Ui.offer_toast(mut u: Ui) {
+    u.toasts.retain { t => !t.offer }
+    let n = u.share.offer.len()
+    let title = if n > 1 { "$n new captures" } else if u.share.offer[0].kind is .Recording { "New screen recording" } else { "New screenshot" }
+    let keys = u.keys_of("attach-capture")
+    let tab = u.app.active.clone() ?? ""
+    let to = if tab == "" { "" } else { " to ${u.tab_label(tab)}" }
+    u.toasts.push(Toast { tone: .Info, title, text: "${if keys == "" { "Click" } else { keys }} attaches ${if n > 1 { "them" } else { "it" }}$to", since: u.now, stay: OFFER_MS, offer: true })
+}
+
+fn Ui.take_offer(mut u: Ui) {
+    let all = u.share.offer.clone()
+    if all.len() == 0 {
+        let keys = u.keys_of("open-captures")
+        u.toast(.Info, "No new capture${if keys == "" { "" } else { "; $keys has the earlier ones" }}")
+        return
+    }
+    if u.no_taker(u.app.active) is .Some(why) { u.toast(.Warning, "Not attached: $why"); return }
+    u.share.offer = []
+    u.toasts.retain { t => !t.offer }
+    u.send_captures_of(all)
+}
+
+/// Attaches pictures, or goes on to the frames of a recording.
+fn Ui.send_captures_of(mut u: Ui, all: Vec<aimux.captures.Capture>) {
+    let films = all.filter { c => c.kind is .Recording }
+    let pictures: Vec<str> = [c.path.clone() for c in all if c.kind is .Picture]
+    if films.len() > 1 || films.len() == 1 && pictures.len() > 0 {
+        u.toast(.Info, "A recording is attached on its own: its frames are chosen first")
+        if pictures.len() == 0 { return }
+    }
+    if pictures.len() == 0 { if films.len() == 1 { u.open_movie(films[0]) }; return }
+    if u.app.modal.kind is .Captures { u.close_captures() }
+    u.attach_pictures(pictures, "")
+}
+
+// The work -----------------------------------------------------------------------------------------
+
+/// What a look at the folder found: nothing when it had not changed.
+pub struct Seen {
+    pub place: aimux.captures.Place,
+    pub stamp: i64,
+    pub found: Option<Result<Vec<aimux.captures.Capture>, aimux.captures.Trouble>> = .None,
+}
+
+fn look_for_captures(setting: str, place: Option<aimux.captures.Place>, stamp: i64) -> Seen needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let p = place.clone() ?? aimux.captures.place(setting)
+    // Read before the list: what comes in between is then seen by the next look.
+    let now = aimux.captures.stamp_of(p.folder)
+    let same = now == stamp && now != 0
+    let found: Option<Result<Vec<aimux.captures.Capture>, aimux.captures.Trouble>> = if same { .None } else { .Some(aimux.captures.list(p, false)) }
+    // A folder that could not be read is worth another try with the same date.
+    let read = !(found is .Some(.Err(_)))
+    Seen { place: p, stamp: if read { now } else { 0 }, found }
+}
