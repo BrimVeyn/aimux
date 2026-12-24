@@ -69,7 +69,7 @@ pub fn main() -> u8 {
         let term = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(rows, cols), scrollback: .Disabled, color_scheme: .Dark })
         term.pixel_size = .Some(vt.PixelSize.new(cols.to_u32() * CELL_W, rows.to_u32() * CELL_H))
         // As a terminal does: it never waits for a program that is itself waiting to be read.
-        if program.wait_handle() is .PosixFd(fd) { dont_wait(fd) }
+        if program.wait_handle() is .PosixFd(fd) { let _ = dont_wait(fd) }
         let o = Outer { term: move term, program: move program, deaf, name }
         let script = std.sys.Stdio.read_all_bytes(1048576) ?? std.bytes.Bytes.new()
         let code: u8 = 0
@@ -83,11 +83,13 @@ pub fn main() -> u8 {
     }
 }
 
-fn dont_wait(fd: i32) needs { std.os.Libc } {
+/// Without it a full PTY only makes the program and us wait for each other.
+fn dont_wait(fd: i32) -> bool needs { std.os.Libc } {
     try {
         let flags = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)?
         let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK)?
-    } catch { std.os.Errno { .. } => {} }
+        true
+    } catch { std.os.Errno { .. } => false }
 }
 
 fn window(cols: u64, rows: u64) -> pty.WinSize {

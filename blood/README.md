@@ -85,3 +85,23 @@ What Claude Code 2.1.358 does, observed in a PTY with `tools/outer.blood` and tr
   `CLAUDE_CODE_IMAGE_THUMBNAILS=0` turns thumbnails off, and so does `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
 - It sends a PNG already scaled down to the cells it takes (`a=T,U=1,q=2,f=100,p=1`), drawn by Unicode placeholders,
   so a thumbnail is no source for a full-size view: that is in the transcript (`~/.claude/projects`).
+
+### How aimux draws them
+
+- The UI asks its terminal, once at start, whether it draws Kitty graphics, and tells the daemon
+  (`setPictures`), which tells the terminal manager. Until then, and with `panes.pictures = false`,
+  programs get no answer to their question. Inside tmux and the like it is not asked.
+- The terminal manager keeps the pictures: 32 MiB a tab (and as much of one still arriving), 192 MiB in
+  all, oldest dropped first. Its screens list them under names never used twice; the UI fetches each once,
+  in parts (`getPicture`). Older UIs and managers ignore all this and show blanks.
+- Files are read only when absolute, regular and not reached by a link in a temporary directory, or a PNG
+  elsewhere. Only files in a temporary directory named `tty-graphics-protocol` are deleted. Shared memory
+  is refused.
+- Pictures drawn by placeholders are drawn so again. Others are placed in the pieces nothing covers.
+- Sixel works too, as `vt` turns it into the same pictures. iTerm2's images do not, and of an animation
+  only the first frame shows.
+- For the UI, in `ui/pictures.blood`: `picture_at(u, x, y)`, and `hold_picture`, `pin_picture`,
+  `unpin_pictures`, `release_picture`. A pin counts lines as `Screen.viewport_y` does, which stops growing
+  once the scrollback is full: pin again when the screen changes.
+
+`sh blood/tools/pictures.sh AIMUX OUTER` checks it in a simulated terminal.

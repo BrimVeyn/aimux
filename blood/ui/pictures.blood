@@ -6,7 +6,8 @@
 /// It is placed over the pane in as many pieces as there are left of it once the frame is drawn.
 ///
 /// For the rest of the interface: `picture_at` says what lies under a cell; `hold_picture`, `pin_picture`,
-/// `unpin_pictures` and `release_picture` show a picture of aimux's own.
+/// `unpin_pictures` and `release_picture` show a picture of aimux's own. They are free functions, so that the other
+/// files here can call them while they are private.
 namespace aimux.ui
 
 /// Ids of ours follow those of `media.blood`.
@@ -177,13 +178,13 @@ priv fn Pictures.find(p: Pictures, key: str) -> Option<u64> { p.held.find_index 
 // Aimux's own ------------------------------------------------------------------------------------
 
 /// Keeps a PNG, in base64, under `key`, to be pinned to panes.
-pub fn Ui.hold_picture(mut u: Ui, key: str, png: str, width: u32, height: u32) {
-    u.release_picture(key)
+priv fn hold_picture(mut u: Ui, key: str, png: str, width: u32, height: u32) {
+    release_picture(mut u, key)
     if aimux.pictures.too_large(width, height) { return }
     u.pictures.own.push(Own { key: key.clone(), data: png.clone(), width, height })
 }
 
-pub fn Ui.release_picture(mut u: Ui, key: str) {
+priv fn release_picture(mut u: Ui, key: str) {
     u.pictures.own.retain { o => o.key != key }
     u.pictures.pins.retain { p => p.key != key }
     u.pictures.drop_where { h => h.tab == "" && h.key.starts_with("$key|") }
@@ -191,15 +192,15 @@ pub fn Ui.release_picture(mut u: Ui, key: str) {
 
 /// Shows a held picture over `rows` by `cols` cells of a tab, fitted in them and moving with the text. `line` counts
 /// as `Screen.viewport_y` does: the first row on the screen is line `viewport_y`.
-pub fn Ui.pin_picture(mut u: Ui, tab: str, key: str, line: i64, col: i64, rows: u64, cols: u64) {
+priv fn pin_picture(mut u: Ui, tab: str, key: str, line: i64, col: i64, rows: u64, cols: u64) {
     u.pictures.pins.push(Pin { tab: tab.clone(), key: key.clone(), line, col, rows, cols })
 }
 
-pub fn Ui.unpin_pictures(mut u: Ui, tab: str) { u.pictures.pins.retain { p => p.tab != tab } }
+priv fn unpin_pictures(mut u: Ui, tab: str) { u.pictures.pins.retain { p => p.tab != tab } }
 
 /// The topmost picture of a pane at a cell of the screen. A modal or a menu over it is not looked at: `Canvas.under`
 /// tells whether the pane is what the pointer is on.
-pub fn Ui.picture_at(u: Ui, x: i64, y: i64) -> Option<Found> {
+priv fn picture_at(u: Ui, x: i64, y: i64) -> Option<Found> {
     let i = u.pictures.lying.len()
     while i > 0 {
         i -= 1
@@ -283,7 +284,7 @@ priv fn scalar(c: Option<u32>) -> str {
     out.to_str() ?? ""
 }
 
-priv fn overlap(a: aimux.state.Rect, b: aimux.state.Rect) -> aimux.state.Rect {
+fn overlap(a: aimux.state.Rect, b: aimux.state.Rect) -> aimux.state.Rect {
     let (x, y) = (std.num.max(a.x, b.x), std.num.max(a.y, b.y))
     area(x, y, std.num.max(0, std.num.min(a.x + a.w, b.x + b.w) - x), std.num.max(0, std.num.min(a.y + a.h, b.y + b.h) - y))
 }
@@ -297,7 +298,7 @@ priv fn Pictures.name(mut p: Pictures, i: u64) {
 }
 
 /// Marks the blank cells and remembers the others.
-priv fn Canvas.veil(mut c: Canvas, r: aimux.state.Rect) -> Vec<Under> {
+fn Canvas.veil(mut c: Canvas, r: aimux.state.Rect) -> Vec<Under> {
     let out: Vec<Under> = []
     for y in r.y.to_u64()..(r.y + r.h).to_u64() {
         for x in r.x.to_u64()..(r.x + r.w).to_u64() {
@@ -371,7 +372,7 @@ fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
 }
 
 /// The part of the picture that belongs on the cells `a`.
-priv fn piece(l: Spread, id: u64, a: aimux.state.Rect) -> Piece {
+fn piece(l: Spread, id: u64, a: aimux.state.Rect) -> Piece {
     let out = Piece { id, area: a, x: 0, y: 0, w: 1, h: 1, z: 0 }
     if l.shown.part is .Pixels { x, y, w, h, z } {
         let (left, wide) = pixel_range(w, a.x - l.whole.x, a.w, l.whole.w)
@@ -394,7 +395,7 @@ fn pixel_range(size: u32, from: i64, count: i64, cells: i64) -> (u32, u32) {
 }
 
 /// The cells of a picture nothing was drawn over, as rectangles.
-priv fn Canvas.left_of(c: Canvas, l: Spread) -> Vec<aimux.state.Rect> {
+fn Canvas.left_of(c: Canvas, l: Spread) -> Vec<aimux.state.Rect> {
     let done: Vec<aimux.state.Rect> = []
     let open: Vec<aimux.state.Rect> = []
     let t: u64 = 0
