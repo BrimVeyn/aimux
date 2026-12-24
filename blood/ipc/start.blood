@@ -144,8 +144,10 @@ pub fn replace() -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Process, std
     start_daemon()?
 }
 
-/// The process listening on `path`, as `lsof` tells it.
-pub fn socket_owner(path: str) -> Option<u64> needs { std.sys.Process } {
+/// The process listening on `path`: as the kernel tells it on Linux, where `lsof` is often missing,
+/// and as `lsof` tells it on macOS.
+pub fn socket_owner(path: str) -> Option<u64> needs { std.sys.Process, std.sys.Unix, std.sys.Net } {
+    if std.os.target_os() == 0 { return peer_of(path) }
     let c = std.sys.command("lsof")
     c.args = ["-t", path.clone()]
     let .Some(out) = (try std.sys.Process.run_status(c)).ok() else { return .None }
@@ -155,9 +157,20 @@ pub fn socket_owner(path: str) -> Option<u64> needs { std.sys.Process } {
     if pid > 1 { .Some(pid) } else { .None }
 }
 
+/// Who a connection to `path` reaches. The kernel notes it when they start listening, so a process
+/// too stuck to accept is found as well.
+priv fn peer_of(path: str) -> Option<u64> needs { std.sys.Unix, std.sys.Net } {
+    try {
+        let fd = std.sys.Unix.connect(path)?
+        defer { std.sys.Net.close_quiet(move fd) }
+        let pid = std.sys.Unix.peer(fd)?.pid() ?? 0
+        if pid > 1 { .Some(pid.to_u64()) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
 /// Ends the process listening on `path`, by force after three seconds, and removes the socket.
 /// Returns its pid, or `None` when nobody was listening.
-pub fn stop_owner(path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn stop_owner(path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net } {
     let owner = socket_owner(path)
     if owner is .Some(pid) {
         std.sys.Process.kill(pid, 15) ?? ()
