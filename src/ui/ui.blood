@@ -197,6 +197,8 @@ pub struct Ui {
     pub servers: Vec<aimux.servers.Server> = [],
     /// The turns to look at, one at most for a tab.
     pub ready: Vec<aimux.ready.Card> = [],
+    /// Elements of web pages on their way to a prompt.
+    pub arriving: Vec<Arriving> = [],
     /// What the assistants last said of their quotas, and how many times they did.
     pub snapshots: Vec<aimux.usage.Snapshot> = [],
     pub snapshots_seen: u64 = 0,

@@ -586,6 +586,17 @@ several agents at work, `5173` may be another branch's.
 Without `--all-projects`, only the target project's servers. With it, those of every project the
 daemon has open.
 
+### `aimux picker`
+
+```
+aimux picker pair [--renew]
+-> { listening, code, extension? }
+```
+
+What the [web element picker](../guide/web-picker.md) needs: the pairing `code` to paste in the browser
+extension, and the folder of the `extension` to load. `--renew` ends the pairings there are. Fails while
+`web_picker.enabled` is off. The code is a secret.
+
 ### `aimux profile`
 
 ```

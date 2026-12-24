@@ -24,6 +24,11 @@ fn Server.consult(mut s: Server, i: u64, id: str, verb: str, payload: str) needs
             s.follow_turns()
             s.answer(me, id, .Ok)
         }
+        "picker" => s.answer(me, id, .Result { json: s.picker_status() })
+        "picker:renew" => {
+            s.renew_pairing()
+            s.answer(me, id, .Result { json: s.picker_status() })
+        }
         // The settings were changed: those that are the daemon's to follow are read again.
         "settings" => {
             s.read_settings()
@@ -109,6 +114,7 @@ priv fn Server.settle_board(mut s: Server, now: u64) needs { Serving } {
 fn Server.read_settings(mut s: Server) needs { Serving } {
     let c = aimux.config.load()
     s.turns.set_enabled(c.flag("readyToTest.enabled"))
+    s.set_picker(c.flag("webPicker.enabled"))
     s.follow_turns()
 }
 

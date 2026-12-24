@@ -107,7 +107,8 @@ main() {
   chmod 755 "$new"
   version=$("$new" version 2>"$work/why") || die "the build does not run on this machine. Nothing was installed." \
     "$(head -n 3 "$work/why")" "On Linux it needs glibc 2.34 or newer, so not Alpine; on macOS, version 15 or newer."
-  rm -rf "$prefix/share/aimux/skills" "$prefix/share/aimux/sounds" "$prefix/share/aimux/sprites"
+  rm -rf "$prefix/share/aimux/skills" "$prefix/share/aimux/sounds" "$prefix/share/aimux/sprites" \
+    "$prefix/share/aimux/extension"
   cp -R "$work/unpacked/share/aimux/." "$prefix/share/aimux/" || die "cannot write in $prefix/share/aimux."
   mv -f "$new" "$prefix/bin/aimux" || die "cannot replace $prefix/bin/aimux."
   new=

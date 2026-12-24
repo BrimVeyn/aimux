@@ -1,0 +1,132 @@
+/// The browser extension's requests: which assistants there are, and an element for one of them.
+namespace aimux.daemon
+
+/// Lets the extension in, or closes the door to it.
+fn Server.set_picker(mut s: Server, on: bool) needs { Serving } {
+    if on == s.picker.is_open() { return }
+    let closed: Vec<i32> = []
+    s.picker.close(mut closed)
+    for fd in closed { let _ = s.watched.remove(fd) }
+    s.picker_trouble = ""
+    if !on { return }
+    try { s.picker = aimux.picker.Door.open()? } catch {
+        std.sys.IoError { kind, .. } => s.picker_trouble = "its port cannot be had (${aimux.files.why(kind)}); renew the pairing for another",
+    }
+}
+
+/// Another port and another secret: the browsers paired until now are out.
+fn Server.renew_pairing(mut s: Server) needs { Serving } {
+    s.set_picker(false)
+    std.sys.Fs.remove(aimux.picker.pairing_path()) ?? ()
+    s.read_settings()
+}
+
+fn Server.picker_status(s: Server) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.flag("listening", s.picker.is_open())
+    if s.picker.pairing is .Some(p) { o.text("code", p.code()) }
+    if s.picker_trouble != "" { o.text("problem", s.picker_trouble) }
+    o.finish()
+}
+
+/// `false` when `fd` is no matter of the extension's.
+fn Server.hear_picker(mut s: Server, fd: i32) -> bool needs { Serving } {
+    let closed: Vec<i32> = []
+    let ours = s.picker.on_ready(fd, std.sys.Clock.now(), mut closed)
+    for ask in std.mem.take(mut s.picker.asks) {
+        let (code, json) = s.answer_extension(ask)
+        s.picker.answer(ask.call, code, json, mut closed)
+    }
+    for one in closed { let _ = s.watched.remove(one) }
+    ours
+}
+
+priv fn refusal(why: str) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.text("error", why)
+    o.finish()
+}
+
+priv fn Server.answer_extension(mut s: Server, ask: aimux.picker.Ask) -> (u64, str) needs { Serving } {
+    let v = std.json.Value.parse(ask.body) ?? { return (400, refusal("not JSON")) }
+    if !v.is_object() { return (400, refusal("not an object")) }
+    match ask.path {
+        "/v1/targets" => (200, s.targets(aimux.json.get_text(v, "url") ?? ""))
+        "/v1/elements" => s.take_element(v)
+        _ => (404, refusal("no such path"))
+    }
+}
+
+/// The assistants an element can go to. `near` are those of the workspace whose server the page is
+/// from; with a single one of these there is nothing to ask.
+priv fn Server.targets(mut s: Server, url: str) -> str needs { Serving } {
+    let near: Vec<str> = []
+    if aimux.picker.local_port(url) is .Some((host, port)) {
+        s.look_at_board(std.sys.Clock.now())
+        let serving = s.board.servers.filter { x => x.port == port }
+        // Two on one port: the exact address tells which.
+        if serving.len() > 1 && host.starts_with("127.") { serving = serving.filter { x => x.hosts.contains("127.0.0.1") } }
+        if serving.len() > 1 && host == "[::1]" { serving = serving.filter { x => x.hosts.contains("[::1]") } }
+        for x in serving {
+            let .Some(at) = s.registry.find(x.tab) else { continue }
+            let project = s.registry.tabs[at].project.clone()
+            let workspace = s.registry.tabs[at].workspace_id.clone() ?? ""
+            for id in s.registry.in_workspace(project, workspace) { if !near.contains(id) { near.push(id.clone()) } }
+        }
+    }
+    let projects = aimux.catalog.load_projects().projects
+    let out: Vec<str> = []
+    for t in s.registry.tabs {
+        if t.assistant == "terminal" { continue }
+        let o = aimux.ipc.Obj.new()
+        o.text("tabId", t.id)
+        o.text("title", t.title.clone() ?? "")
+        o.text("assistant", t.assistant)
+        o.flag("near", near.contains(t.id))
+        for p in projects {
+            if p.id != t.project { continue }
+            o.text("project", p.name)
+            if workspace_of(p, t) is .Some(w) { o.text("branch", w.branch.clone() ?? w.name) }
+        }
+        out.push(o.finish())
+    }
+    "{\"targets\":${aimux.ipc.json_list(out)}}"
+}
+
+/// Passes an element on to the interface, which puts it in the prompt as it does any picture.
+priv fn Server.take_element(mut s: Server, v: std.json.Value) -> (u64, str) needs { Serving } {
+    let tab = aimux.json.get_text(v, "tabId") ?? ""
+    let .Some(at) = s.registry.find(tab) else { return (409, refusal("That tab is closed")) }
+    if s.registry.tabs[at].assistant == "terminal" { return (409, refusal("That tab has no assistant")) }
+    if s.watch.status_of(tab) is .Some(.WaitingInput) { return (409, refusal("The assistant is asking something; answer it first")) }
+    let project = s.registry.tabs[at].project.clone()
+    // One window takes it: the one on that project, else any.
+    let ui: Option<u64> = .None
+    for i in 0..s.clients.len() {
+        if s.clients[i].thin || s.clients[i].project is .None { continue }
+        if ui is .None || s.clients[i].project == .Some(project.clone()) { ui = .Some(i) }
+    }
+    let .Some(i) = ui else { return (409, refusal("aimux is not open in a terminal")) }
+    let path = ""
+    let image = aimux.json.get_text(v, "image") ?? ""
+    if image != "" {
+        let bytes = aimux.picker.picture(image) ?? { return (400, refusal("not a picture")) }
+        path = aimux.captures.new_path("element", ".png")
+        std.sys.Fs.write(path, bytes) ?? { return (409, refusal("the picture could not be written")) }
+        aimux.paths.chmod(path, 384)
+        aimux.captures.prune(aimux.ids.now_ms())
+    }
+    let o = aimux.ipc.Obj.new()
+    o.text("tabId", tab)
+    o.text("projectId", project)
+    o.opt_text("workspaceId", s.registry.tabs[at].workspace_id)
+    o.text("picture", path)
+    o.text("text", aimux.picker.describe(aimux.json.get(v, "page"), aimux.json.get_text(v, "remark") ?? "", path != ""))
+    let event: aimux.ipc.Event = .Report { name: "element", payload: o.finish() }
+    aimux.protocol.push_frame(mut s.clients[i].outbox, event.to_json())
+    (200, "{\"sent\":true}")
+}
+
+priv fn workspace_of(p: aimux.catalog.ProjectRecord, t: Entry) -> Option<aimux.catalog.WorkspaceRecord> {
+    if t.workspace_id is .Some(id) { p.workspace(id) } else { .None }
+}

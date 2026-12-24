@@ -452,6 +452,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     if u.waits.len() > 0 { u.look_at_waits() }
     u.look_at_git()
     u.look_for_captures()
+    u.bring_elements()
     u.hand_out()
     if u.suggest_at is .Some(t) && now >= t { u.suggest_at = .None; u.suggest(false) }
     u.scroll_edge()
@@ -482,6 +483,7 @@ priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
     if u.save_at is .Some(t) { due = std.num.min(due, t) }
     if u.suggest_at is .Some(t) { due = std.num.min(due, t) }
     due = std.num.min(due, std.num.min(u.git_due(), u.share_due()))
+    if u.arriving.len() > 0 { due = std.num.min(due, u.now + 100) }
     for w in u.waits { due = std.num.min(due, w.at) }
     if u.edge_scroll != 0 && !u.edge_busy { due = std.num.min(due, u.edge_at) }
     due

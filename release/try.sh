@@ -33,6 +33,8 @@ mv -f "$dir/bin/.new" "$binary"
 for part in sounds sprites; do
   if [ -d "$here/assets/$part" ]; then cp -R "$here/assets/$part" "$dir/share/aimux/"; fi
 done
+rm -rf "$dir/share/aimux/extension"
+cp -R "$here/extension" "$dir/share/aimux/extension"
 
 unset AIMUX_RUNTIME_PROFILE AIMUX_HOOK_URL AIMUX_HOOK_URL_FILE AIMUX_PANE_ID AIMUX_TERM_COLORS
 export AIMUX_PROFILE=try AIMUX_NO_COMPLETION_INSTALL=1 PATH="$dir/bin:$PATH"

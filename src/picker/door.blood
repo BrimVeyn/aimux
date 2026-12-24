@@ -1,0 +1,241 @@
+/// The door the browser extension knocks at: HTTP on the loopback address, part of the daemon's loop,
+/// and there only while the setting is on. Any program and any web page can reach a loopback port, so
+/// nothing is answered without the token of the pairing, from our extension and to our own name.
+namespace aimux.picker
+
+/// The extension's id, which follows from the `key` in its manifest.
+pub const EXTENSION: str = "eelbcleddolcibdaodekohaeclnkhlak"
+const MAX_HEAD: u64 = 16384
+const MAX_BODY: u64 = 8000000
+const READ_CHUNK: u64 = 65536
+const MOST_CALLERS: u64 = 8
+/// How long a caller may take to say everything.
+const PATIENCE_NS: u64 = 10000000000
+
+/// What the extension and we know, and nobody else.
+@derive(Eq, Show)
+pub struct Pairing {
+    pub port: u16,
+    pub token: str,
+}
+
+/// Beside our captures and not in the configuration, which people keep in public repositories.
+pub fn pairing_path() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "."}/.local/state/aimux-${aimux.paths.profile()}/web-picker.json" }
+
+/// What the user pastes in the extension.
+pub fn Pairing.code(p: Pairing) -> str { "aimux:${p.port}:${p.token}" }
+
+pub fn read_pairing() -> Option<Pairing> needs { std.sys.Env, std.sys.Fs } {
+    let v = std.json.Value.parse(aimux.files.read(pairing_path()) ?? "") ?? { return .None }
+    let port = (aimux.json.get_num(v, "port") ?? 0.0).to_i64()
+    let token = aimux.json.get_text(v, "token") ?? ""
+    if port < 1024 || port > 65535 || token.len() != 64 { return .None }
+    .Some(Pairing { port: port.to_u16(), token })
+}
+
+/// Makes a new secret, which ends the pairings there were.
+pub fn write_pairing(port: u16) -> Option<Pairing> needs { std.sys.Env, std.sys.Fs, std.sys.Random, aimux.paths.Posix } {
+    let bytes = std.sys.Random.bytes(32) ?? { return .None }
+    let p = Pairing { port, token: std.text.to_hex(bytes) }
+    let path = pairing_path()
+    aimux.paths.ensure_private_dir(std.path.parent(path) ?? ".")
+    // Readable by nobody else before the secret is in it.
+    aimux.files.write(path, "") ?? { return .None }
+    aimux.paths.chmod(path, 384)
+    aimux.files.write(path, "{\"port\":${p.port},\"token\":\"${p.token}\"}\n") ?? { return .None }
+    aimux.paths.chmod(path, 384)
+    .Some(p)
+}
+
+/// A request that may be here.
+@derive(Eq, Show)
+pub struct Ask {
+    pub call: u64,
+    pub path: str,
+    pub body: str,
+}
+
+struct Caller {
+    fd: i32,
+    call: u64,
+    input: std.bytes.Bytes,
+    output: std.bytes.Bytes,
+    /// Its request was passed on, or refused.
+    heard: bool,
+    answered: bool,
+    since: u64,
+}
+
+pub struct Door {
+    pub listener: i32 = -1,
+    pub pairing: Option<Pairing> = .None,
+    callers: Vec<Caller> = [],
+    calls: u64 = 0,
+    /// The requests that came in since these were last taken, each to be answered with `answer`.
+    pub asks: Vec<Ask> = [],
+}
+
+/// Opens it on the port of the pairing, or on any for a first one.
+pub fn Door.open() -> Door needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Random, aimux.paths.Posix } fails { std.sys.IoError } {
+    let known = read_pairing()
+    let port: u16 = if known is .Some(p) { p.port } else { 0 }
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }, std.sys.ListenOptions {})?
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let pairing: Option<Pairing> = if known is .Some(p) { .Some(p.clone()) } else { write_pairing(std.sys.Net.local_port(fd) ?? 0) }
+    Door { listener: std.os.into_raw(move fd), pairing }
+}
+
+pub fn Door.is_open(d: Door) -> bool { d.listener >= 0 }
+
+pub fn Door.close(mut d: Door, mut closed: Vec<i32>) needs { std.sys.Net } {
+    for c in d.callers { closed.push(c.fd); std.sys.Net.close_quiet(move std.os.from_raw(c.fd)) }
+    if d.listener >= 0 { closed.push(d.listener); std.sys.Net.close_quiet(move std.os.from_raw(d.listener)) }
+    d.callers = []
+    d.asks = []
+    d.listener = -1
+    d.pairing = .None
+}
+
+pub fn Door.watched(d: Door) -> Vec<(i32, bool)> {
+    let out: Vec<(i32, bool)> = []
+    if d.listener >= 0 { out.push((d.listener, false)) }
+    for c in d.callers { out.push((c.fd, c.output.len() > 0)) }
+    out
+}
+
+/// When the slowest caller has had its time.
+pub fn Door.next_due(d: Door) -> Option<u64> { if d.callers.len() > 0 { .Some(d.callers[0].since + PATIENCE_NS) } else { .None } }
+
+/// Moves a connection along. `false` when `fd` is none of ours; `closed` gets the connections that ended.
+pub fn Door.on_ready(mut d: Door, fd: i32, now: u64, mut closed: Vec<i32>) -> bool needs { std.sys.Net } {
+    if d.listener >= 0 && fd == d.listener {
+        while aimux.hooks.accept_one(d.listener) is .Some(one) {
+            if d.callers.len() >= MOST_CALLERS { std.sys.Net.close_quiet(move std.os.from_raw(one)); continue }
+            d.calls += 1
+            d.callers.push(Caller { fd: one, call: d.calls, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), heard: false, answered: false, since: now })
+        }
+        return true
+    }
+    let .Some(i) = d.callers.find_index { c => c.fd == fd } else { return false }
+    if !d.serve(i) { d.hang_up(i, mut closed) }
+    true
+}
+
+priv fn Door.hang_up(mut d: Door, i: u64, mut closed: Vec<i32>) needs { std.sys.Net } {
+    let .Some(c) = d.callers.try_remove(i) else { return }
+    closed.push(c.fd)
+    std.sys.Net.close_quiet(move std.os.from_raw(c.fd))
+}
+
+pub fn Door.expire(mut d: Door, now: u64, mut closed: Vec<i32>) needs { std.sys.Net } {
+    while d.callers.len() > 0 && now >= d.callers[0].since + PATIENCE_NS { d.hang_up(0, mut closed) }
+}
+
+/// `false` once the connection is over.
+priv fn Door.serve(mut d: Door, i: u64) -> bool needs { std.sys.Net } {
+    let fd = d.callers[i].fd
+    let open = true
+    while open {
+        match aimux.ipc.read_some(fd, mut d.callers[i].input, READ_CHUNK) {
+            .Some => {}
+            .Nothing => break
+            .Ended => open = false
+        }
+        if d.callers[i].input.len() > MAX_HEAD + MAX_BODY { return false }
+    }
+    if !d.callers[i].heard {
+        match d.judge(d.callers[i].input.view_of()) {
+            .Partial => if !open { return false },
+            .Refused { code, trusted } => {
+                d.callers[i].heard = true
+                d.callers[i].answered = true
+                d.callers[i].output.push_str(reply(code, "{\"error\":\"refused\"}", trusted))
+            }
+            .Preflight => {
+                d.callers[i].heard = true
+                d.callers[i].answered = true
+                d.callers[i].output.push_str(reply(204, "", true))
+            }
+            .Good { path, from } => {
+                d.callers[i].heard = true
+                let body = d.callers[i].input.view_of()
+                let text = std.text.from_utf8_lossy(body[from..body.len()])
+                d.asks.push(Ask { call: d.callers[i].call, path, body: text })
+                d.callers[i].input = std.bytes.Bytes.new()
+            }
+        }
+    }
+    if !aimux.ipc.write_some(fd, mut d.callers[i].output) { return false }
+    if !open && !d.callers[i].answered { return false }
+    !d.callers[i].answered || d.callers[i].output.len() > 0
+}
+
+/// Answers a request and sends what can be sent at once.
+pub fn Door.answer(mut d: Door, call: u64, code: u64, json: str, mut closed: Vec<i32>) needs { std.sys.Net } {
+    let .Some(i) = d.callers.find_index { c => c.call == call } else { return }
+    d.callers[i].answered = true
+    d.callers[i].output.push_str(reply(code, json, true))
+    if !d.serve(i) { d.hang_up(i, mut closed) }
+}
+
+/// `trusted` when the request came from our extension, which alone may read the answer.
+priv fn reply(code: u64, json: str, trusted: bool) -> str {
+    let reason = match code { 200 => "OK", 204 => "No Content", 403 => "Forbidden", 404 => "Not Found", 409 => "Conflict", 413 => "Content Too Large", _ => "Bad Request" }
+    let cors = if trusted { "Access-Control-Allow-Origin: chrome-extension://$EXTENSION\r\nAccess-Control-Allow-Headers: authorization, content-type\r\nAccess-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Private-Network: true\r\nVary: Origin\r\n" } else { "" }
+    "HTTP/1.1 $code $reason\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n${cors}Content-Length: ${json.len()}\r\nConnection: close\r\n\r\n$json"
+}
+
+@derive(Eq, Show)
+pub enum Judged {
+    Partial,
+    Refused { code: u64, trusted: bool },
+    /// The browser asks whether the extension may ask. It sends no token with that.
+    Preflight,
+    /// The body begins at `from`.
+    Good { path: str, from: u64 },
+}
+
+/// Whether two secrets are the same, in a time that does not tell how much of them is.
+pub fn same_secret(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let differ: u8 = 0
+    for i in 0..a.len() { differ = differ | (a.byte(i) ^ b.byte(i)) }
+    differ == 0
+}
+
+pub fn Door.judge(d: Door, input: [u8]) -> Judged {
+    let .Some(p) = d.pairing else { return .Refused { code: 403, trusted: false } }
+    let end: u64 = 0
+    for i in 3..std.num.min(input.len, MAX_HEAD) {
+        if input[i] == '\n' && input[i - 1] == '\r' && input[i - 2] == '\n' && input[i - 3] == '\r' { end = i + 1; break }
+    }
+    if end == 0 { return if input.len >= MAX_HEAD { .Refused { code: 400, trusted: false } } else { .Partial } }
+    let lines = std.text.from_utf8_lossy(input[0..end - 4]).split("\r\n")
+    let words = lines[0].split(" ")
+    if words.len() != 3 { return .Refused { code: 400, trusted: false } }
+    let (host, origin, token, length) = ("", "", "", "")
+    for i in 1..lines.len() {
+        let at = std.text.find(lines[i], ":") ?? { return .Refused { code: 400, trusted: false } }
+        let value = lines[i][at + 1..lines[i].len()].trim().clone()
+        let name = std.text.ascii_lower_str(lines[i][0..at].clone())
+        // Said twice, it is unclear which counts.
+        match name {
+            "host" => { if host != "" { return .Refused { code: 400, trusted: false } }; host = value }
+            "origin" => { if origin != "" { return .Refused { code: 400, trusted: false } }; origin = value }
+            "authorization" => token = value,
+            "content-length" => { if length != "" { return .Refused { code: 400, trusted: false } }; length = value }
+            "transfer-encoding" => return .Refused { code: 400, trusted: false },
+            _ => {}
+        }
+    }
+    // Another name for this address is a page that had its own name point here.
+    if host != "127.0.0.1:${p.port}" || origin != "chrome-extension://$EXTENSION" { return .Refused { code: 403, trusted: false } }
+    if words[0] == "OPTIONS" { return .Preflight }
+    if !token.starts_with("Bearer ") || !same_secret(token["Bearer ".len()..token.len()], p.token) { return .Refused { code: 403, trusted: true } }
+    if words[0] != "POST" { return .Refused { code: 400, trusted: true } }
+    let size = std.num.parse_u64(length) ?? { return .Refused { code: 400, trusted: true } }
+    if size > MAX_BODY { return .Refused { code: 413, trusted: true } }
+    if input.len - end < size { return .Partial }
+    if input.len - end > size { return .Refused { code: 400, trusted: true } }
+    .Good { path: words[1].clone(), from: end }
+}

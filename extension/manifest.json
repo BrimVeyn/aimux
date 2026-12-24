@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "aimux element picker",
+  "version": "1.0.0",
+  "description": "Point at an element of a page and hand it to an assistant running in aimux on this machine.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArk9Cy+4dfo4XN1vrq2vaTupyKY6CNc+ONNHZy1nMmtAdwWvNansA8A2x/TFTCURhSiCKMCy1k+pXv6oo6CQ33zvBbMpDkRSrmbA5d5zMe6fe+3GoGcJJHZG6db7D+wOSj6RNujdGu+mIRa+oaBKt9YH4oGyAhUN5Q6g2O0UCMXmW20REbizd3F2N/MqiMf9LhNhqB7O8gNU4QODpsXPSK+5PKGP2GK7IDk52Q0yQjHRfov1HYTxbrTk75qGnN5aYom75xxFtZRCWYM5StkpXg1UVXYe6cniW5eJimarBDIkifQWp28QiOlB4ebTuRoDfgjCvmFpH4o129+9oM28WVQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Pick an element for aimux" },
+  "commands": { "_execute_action": { "suggested_key": { "default": "Alt+Shift+A" } } },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src http://127.0.0.1:*"
+  }
+}

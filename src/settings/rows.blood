@@ -79,7 +79,7 @@ struct Told {
     restart: bool = false,
 }
 
-const TOLD: [Told; 36] = [
+const TOLD: [Told; 37] = [
     Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
     Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
     Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
@@ -92,6 +92,7 @@ const TOLD: [Told; 36] = [
     Told { id: "notifications.volume", label: "Volume", description: "Percent of the file's own level. Ignored by `aplay` and by Windows, which play at the system volume.", step: 5 },
     Told { id: "readyToTest.enabled", label: "Ready to test", description: "Mark a tab whose assistant changed files in its last turn, with what there is to look at." },
     Told { id: "panes.pictures", label: "Pictures in panes", description: "Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, not tmux. Claude notices when it starts." },
+    Told { id: "webPicker.enabled", label: "Web element picker", description: "Let the browser extension send the element you point at to an assistant. Nothing listens while this is off." },
     Told { id: "git.diffCount", label: "Diff counts", description: "Added and removed line counts next to each file." },
     Told { id: "git.icons", label: "File icons", description: "A Nerd Font glyph by file type. Turn off when the font has none." },
     Told { id: "git.prefetchRadius", label: "Diff prefetch", description: "Load this many diffs either side of the cursor ahead of time. 0 disables it." },
@@ -231,6 +232,10 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
     }
     let experimental = all_stored(c, ["theme.beta.experimentalSyntaxHighlight", "theme.beta.experimentalActivitySprites"])
     experimental.push(info("experimental.spriteFolder", "Sprite folder", "Drop a `<state>.gif` here — states: idle, working, waiting, done.", "$dir/sprites"))
+    let integrations = all_stored(c, ["integrations.claudeHooks", "webPicker.enabled"])
+    if c.flag("webPicker.enabled") {
+        integrations.push(Row { id: "webPicker.pair", label: "Copy the pairing code", description: "Paste it in the options of the browser extension. Whoever has it can put text in your prompts.", kind: .Action })
+    }
     let declared: u64 = 0
     for d in c.declared { if aimux.config.row(d.0) is .Some(_) { declared += 1 } }
     [
@@ -262,7 +267,7 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
         Section { id: "commands", label: "Commands", glyph: "❯", rows: commands },
         Section { id: "editor", label: "Editor", glyph: "✎", rows: all_stored(c, ["externalEditor.command", "externalEditor.kind"]) },
         Section { id: "statusBar", label: "Status bar", glyph: "▬", rows: all_stored(c, ["statusBar.separator", "statusBar.hints", "statusBar.aiUsage.enabled", "statusBar.aiUsage.pollSeconds"]) },
-        Section { id: "integrations", label: "Integrations", glyph: "⇄", rows: all_stored(c, ["integrations.claudeHooks"]) },
+        Section { id: "integrations", label: "Integrations", glyph: "⇄", rows: integrations.clone() },
         Section { id: "experimental", label: "Experimental", glyph: "✧", description: "Unfinished. These can change behaviour, or go away, in any release.", rows: experimental },
         Section { id: "about", label: "About", glyph: "§", rows: [
             info("about.version", "Version", "", live.version),

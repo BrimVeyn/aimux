@@ -1,0 +1,25 @@
+/// `aimux picker pair`: what the browser extension needs to reach this aimux.
+namespace aimux.cli
+
+pub fn picker_pair(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    if !aimux.config.load().flag("webPicker.enabled") {
+        fail broken("the web picker is off — set `enabled = true` under [web_picker] in aimux.toml, or turn it on in the settings")
+    }
+    let d = connect()?
+    need(d, ["reports"], "the running daemon predates the web picker — restart aimux to pick up the new daemon")?
+    // The configuration may have changed since the daemon read it.
+    d.expect_ok(.Consult { verb: "settings", payload: "{}" })?
+    let answer = d.request(.Consult { verb: if a.on("renew") { "picker:renew" } else { "picker" }, payload: "{}" })?
+    let .Result { json } = answer else { fail broken("unexpected daemon response") }
+    let v = std.json.Value.parse(json) ?? .Null
+    if aimux.json.get_text(v, "problem") is .Some(why) { fail broken("the extension cannot connect: $why") }
+    let own = aimux.proc.own_path()
+    let bin = std.path.parent(own) ?? "."
+    for dir in ["$bin/../share/aimux/extension", "$bin/extension", "$bin/../extension"] {
+        if !aimux.files.is_dir(dir) { continue }
+        aimux.json.set_text(mut v, "extension", std.path.normalize(dir))
+        break
+    }
+    say(v.encode())
+    OK
+}

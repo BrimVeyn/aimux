@@ -31,6 +31,8 @@ snippets, themes, and fully configurable keymaps.
   screen, one key from the diff of any commit
 - a mark on the tab when a turn [changed files](docs/guide/ready-to-test.md), with the diff, the
   server and a reply one key away
+- a Chrome extension to [point at an element](docs/guide/web-picker.md) of your app and hand it to the
+  assistant working on it
 - the [dev servers](docs/guide/servers.md) your tabs run, listed under their workspace, one click
   from the browser
 - [sharing images](docs/guide/sharing-images.md): a screenshot, or the frames of a screen

@@ -191,6 +191,12 @@ What opens a file from the git pane, the snippet picker and the setup widget.
 | --------------------------- | ------- | ------- | -------------------------------------------------------------------------------------------------- |
 | `integrations.claude_hooks` | boolean | `false` | Learn what Claude Code is doing from its hooks. See [Claude Code](../guide/claude-integration.md). |
 
+## `web_picker`
+
+| Key                  | Type    | Default |                                                                                                     |
+| -------------------- | ------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `web_picker.enabled` | boolean | `false` | Let the paired browser extension in. See [Web element picker](../guide/web-picker.md). |
+
 ## `snippet_trigger_char` and `snippets`
 
 `snippet_trigger_char` is one character, `":"` by default. Each `[[snippets]]` is a snippet you can

@@ -3,7 +3,7 @@
 namespace aimux.cli
 
 /// Group, verb and summary, in the order help lists them.
-pub const COMMANDS: [(str, str, str); 34] = [
+pub const COMMANDS: [(str, str, str); 35] = [
     ("tab", "list", "List tabs in the active project"),
     ("tab", "create", "Create a new tab in the active workspace"),
     ("tab", "send", "Write text or a key chord to a tab"),
@@ -30,6 +30,7 @@ pub const COMMANDS: [(str, str, str); 34] = [
     ("worker", "stop", "Stop a named worker and optionally clean up its workspace"),
     ("worker", "doctor", "Check worker prerequisites, versions, assistants, and project"),
     ("server", "list", "List the ports the tabs' programs listen on, with their address, tab and branch"),
+    ("picker", "pair", "Show the code that lets the browser extension in, and where the extension is"),
     ("skill", "list", "List the skills this aimux ships, and where they are"),
     ("skill", "path", "Print the directory of one shipped skill"),
     ("profile", "list", "Profiles on this machine, which are running, and which one commands use"),
@@ -70,7 +71,7 @@ pub const ARGS: [(str, str, bool, str); 24] = [
 
 /// Command, name, kind (`string`, `number`, `boolean`, `optional-string`), what completes its value,
 /// and description. Completion is `none`, `file`, words separated by `|`, or a live source: `@tab`.
-pub const FLAGS: [(str, str, str, str, str); 72] = [
+pub const FLAGS: [(str, str, str, str, str); 73] = [
     ("tab list", "verbose", "boolean", "", "include each tab's last non-blank rendered line"),
     ("tab create", "assistant", "string", "@assistant", "assistant id (claude, codex, opencode, grok, kimi, terminal, ...)"),
     ("tab create", "title", "string", "none", "tab title (defaults to assistant label)"),
@@ -138,6 +139,7 @@ pub const FLAGS: [(str, str, str, str, str); 72] = [
     ("worker stop", "force", "boolean", "", "force removal of a dirty workspace"),
     ("server list", "workspace", "string", "@workspace", "only the servers of this workspace id"),
     ("server list", "all-projects", "boolean", "", "every project the daemon has open, not just the target one"),
+    ("picker pair", "renew", "boolean", "", "end the pairings there are and make a new code"),
     ("profile list", "running", "boolean", "", "Only the profiles with a live daemon"),
     ("keymap resolve", "mode", "string", "none", "Mode to look in; defaults to the mode the keyboard is in"),
     ("events follow", "filter", "string", "none", "only events matching this name; a trailing * matches a prefix (tab:*)"),

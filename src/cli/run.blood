@@ -123,6 +123,7 @@ priv fn outcome(group: str, verb: str, a: Args) -> u8 needs { System } {
             "workspace" => workspace_command(verb, a)?
             "worker" => worker_command(verb, a)?
             "server" => server_list(a)?
+            "picker" => picker_pair(a)?
             "skill" => skill_command(verb, a)?
             "profile" => profile_list(a)
             "events" => events_follow(a)?

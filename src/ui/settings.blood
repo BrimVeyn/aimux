@@ -124,6 +124,7 @@ priv fn Ui.run_setting(mut u: Ui, id: str) needs { Local } {
             .Some(path) => u.start(.Play { path, volume: u.config.number("notifications.volume") }),
             .None => u.toast(.Info, "The sound is off"),
         },
+        "webPicker.pair" => u.copy_pairing(),
         _ => if id.starts_with("setup.script.") {
             u.edit_setup(id["setup.script.".len()..id.len()])
         },

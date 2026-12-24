@@ -98,6 +98,10 @@ struct Server {
     turns: aimux.ready.Turns,
     /// The turns to look at as the UIs were last told.
     turns_said: str,
+    /// Where the browser extension knocks, while it is let in.
+    picker: aimux.picker.Door,
+    /// Why it cannot.
+    picker_trouble: str,
 }
 
 /// Runs until told to stop. Returns 1 when another daemon already serves this profile.
@@ -172,6 +176,8 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
         board_asked: [],
         turns: aimux.ready.Turns.new("${aimux.paths.runtime_dir()}/turns", aimux.config.load().flag("readyToTest.enabled")),
         turns_said: "[]",
+        picker: aimux.picker.Door {},
+        picker_trouble: "",
     }
     s.watch_fd(s.listener, false)
     if signal_fd >= 0 { s.watch_fd(signal_fd, false) }
@@ -182,11 +188,12 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
     } catch {
         err => .Some(err),
     }
-    let Server { poll, clients, link, renamer, door, board, turns, .. } = move s
+    let Server { poll, clients, link, renamer, door, board, turns, picker, .. } = move s
     renamer.shut_down()
     link.close()
     door.close()
     board.close()
+    picker.close(mut [])
     turns.close()
     for c in clients { close_fd(c.fd) }
     std.sys.Poll.close(mut poll) ?? ()
@@ -233,6 +240,7 @@ priv fn Server.timeout(s: Server, now: u64) -> Option<u64> {
     if s.asked.len() > 0 { due = std.num.min(due, s.asked[0].deadline) }
     if s.renamer.next_due(now) is .Some(at) { due = std.num.min(due, at) }
     if s.door.is_busy() { due = std.num.min(due, now + TICK_NS) }
+    if s.picker.next_due() is .Some(at) { due = std.num.min(due, at) }
     if s.turns.next_due(now) is .Some(at) { due = std.num.min(due, at) }
     if s.board_is_wanted() { due = std.num.min(due, s.board.next_due()) }
     if due == std.u64.MAX { return .None }
@@ -252,7 +260,7 @@ priv fn Server.loop_until_told(mut s: Server) needs { aimux.paths.Posix, std.sys
                 while aimux.hooks.accept_one(s.listener) is .Some(new) { s.welcome(new) }
             } else if fd == s.link.fd {
                 s.hear_manager()
-            } else if !s.hear_door(fd) && !s.hear_probe(fd) {
+            } else if !s.hear_door(fd) && !s.hear_probe(fd) && !s.hear_picker(fd) {
                 s.hear_client(fd)
             }
         }
@@ -285,6 +293,7 @@ priv fn Server.settle_watches(mut s: Server) needs { std.sys.Poll, std.sys.Net }
         s.watch_fd(s.link.fd, s.link.wants_write())
     }
     for c in s.door.watched() { s.watch_fd(c.0, c.1) }
+    for c in s.picker.watched() { s.watch_fd(c.0, c.1) }
     for c in s.board.watched() { s.watch_fd(c.0, c.1) }
 }
 
@@ -969,6 +978,7 @@ priv fn Server.expire(mut s: Server, now: u64) needs { aimux.paths.Posix, std.sy
     }
     let closed: Vec<i32> = []
     s.door.expire(now, mut closed)
+    s.picker.expire(now, mut closed)
     for fd in closed { let _ = s.watched.remove(fd) }
 }
 
