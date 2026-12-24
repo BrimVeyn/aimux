@@ -26,6 +26,7 @@ pub struct Host {
     pub cell_h: u64 = 0,
 }
 
+@derive(Copy)
 priv struct Name { image: u32, gen: u64, name: u64 }
 
 /// The names given in one tab, for as long as the pictures are there.
@@ -79,7 +80,7 @@ pub fn shown(t: vt.Terminal, mut names: Names) -> Vec<Shown> {
     names.given.retain { g => t.sink.kitty.images.any({ im => im.id == g.image && im.root_gen == g.gen }) }
     let alt = t.is_alt_screen()
     let placed = t.kitty_placements_sorted(alt)
-    let top = (if alt { t.alt.viewport_abs_row(0) } else { t.primary.viewport_abs_row(0) }).to_i64()
+    let top = (if alt { t.alt.viewport_abs_row(0) } else { t.primary.evicted_rows + t.primary.viewport_abs_row(0) }).to_i64()
     for p in placed {
         if p.anchor is .Virtual { continue }
         let .Some((abs, col)) = position(placed, p, 0) else { continue }

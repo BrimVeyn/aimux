@@ -55,6 +55,27 @@ test "a placed picture follows its line, and a new one gets a new name" {
     }
 }
 
+test "a picture shows after the screen and its history were cleared" {
+    provide { std.sys.Fs.Empty } {
+        for wipe in ["\x1b[H\x1b[J", "\x1b[H\x1b[2J", "\x1b[3J\x1b[H\x1b[2J", "\x1b[H\x1b[2J\x1b[3J"] {
+            let b = bench(DRAWS)
+            b.feed(red("a=T,i=7,c=4,r=2,q=2"))
+            for i in 0..30u64 { b.feed("$i\r\n") }
+            b.feed(wipe)
+            b.feed("ab\r\n${red("a=T,i=7,c=4,r=2,q=2")}")
+            let all = b.list()
+            assert all.len() == 1 && all[0].row == 1
+        }
+        // More lines than are kept.
+        let b = bench(DRAWS)
+        for i in 0..30000u64 { b.feed("$i\r\n") }
+        b.feed("${red("a=T,i=7,c=4,r=2,q=2")}\r\n\n\n")
+        let row = b.list()[0].row
+        b.feed("\n\n")
+        assert row > 0 && b.list()[0].row == row - 2
+    }
+}
+
 test "the two screens keep their pictures apart" {
     provide { std.sys.Fs.Empty } {
         let b = bench(DRAWS)

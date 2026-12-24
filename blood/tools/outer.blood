@@ -7,6 +7,7 @@
 ///     until MS TEXT       waits for TEXT on the screen; ends with 1 when it does not come
 ///     type TEXT           sends TEXT; \r \n \t \e \xHH are understood
 ///     size COLS ROWS      resizes the window
+///     say TEXT            prints TEXT, to tell the outputs apart
 ///     text                prints the rows
 ///     look                prints a character per cell: `.` where there is no picture, else its colour there
 ///     pictures            prints what is stored and what is placed
