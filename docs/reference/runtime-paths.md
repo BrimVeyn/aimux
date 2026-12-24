@@ -66,8 +66,9 @@ Keyed by project id rather than name, so renaming a project keeps its data. See
 | ----------------------------- | -------------------------------------------- |
 | `~/.local/bin/aimux`          | the program: interface, daemon and CLI       |
 | `~/.local/share/aimux/skills` | the skills `aimux skill list` shows          |
+| `~/.local/share/aimux/sounds` | the shipped notification sounds              |
 
-`aimux update` replaces both. With another `AIMUX_PREFIX` at installation they are
+`aimux update` replaces them. With another `AIMUX_PREFIX` at installation they are
 in its `bin/` and `share/`.
 
 ## Runtime Directory

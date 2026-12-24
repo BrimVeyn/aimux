@@ -133,8 +133,8 @@ priv fn latest() -> Option<Build> needs { System } {
     .Some(b)
 }
 
-/// Fetches a build, checks it, and puts its binary in the place of this one and its skills where
-/// `skill_path` finds them. The archive holds `bin/aimux` and `share/aimux/skills`.
+/// Fetches a build, checks it, and puts its binary in the place of this one, and its skills and
+/// sounds beside it. The archive holds `bin/aimux`, `share/aimux/skills` and `share/aimux/sounds`.
 priv fn put_in_place(b: Build, url: str) needs { System } fails { Fail } {
     let here = try { std.sys.Process.self_path()? } catch { _ => fail broken("cannot tell where aimux is installed") }
     here = std.sys.Fs.resolve(here) ?? here
@@ -159,12 +159,13 @@ priv fn put_in_place(b: Build, url: str) needs { System } fails { Fail } {
     let fresh = "$staging/bin/aimux"
     let works = aimux.proc.run([fresh.clone(), "version"], "")
     if !works.ok() { fail broken("the new version does not run here: ${works.reason()}") }
-    let skills = "$staging/share/aimux/skills"
-    if aimux.files.is_dir(skills) {
-        let share = "${std.path.parent(dir) ?? "."}/share/aimux"
+    let share = "${std.path.parent(dir) ?? "."}/share/aimux"
+    for part in ["skills", "sounds"] {
+        let new = "$staging/share/aimux/$part"
+        if !aimux.files.is_dir(new) { continue }
         std.sys.Fs.make_dir_all(share) ?? ()
-        std.sys.Fs.remove_tree("$share/skills") ?? ()
-        std.sys.Fs.rename(skills, "$share/skills") ?? ()
+        std.sys.Fs.remove_tree("$share/$part") ?? ()
+        std.sys.Fs.rename(new, "$share/$part") ?? ()
     }
     try { std.sys.Fs.rename(fresh, here)? } catch {
         std.sys.IoError { kind, .. } => fail broken("cannot replace $here: ${aimux.files.why(kind)}")
