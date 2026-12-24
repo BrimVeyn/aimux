@@ -25,6 +25,12 @@ pub struct Order {
 }
 
 pub enum Job {
+    /// Reaches the daemon, starting it if need be; `replace` ends the one that runs first.
+    Connect { replace: bool },
+    /// What a start of aimux leaves on the machine: its shell completion and, when asked for, Claude's hooks.
+    Settle { claude_hooks: bool },
+    /// Plays a sound with whichever player there is.
+    Play { path: str, volume: f64 },
     Measure { of: Vec<Measure> },
     /// The branches a workspace can start from.
     Bases { project: str, path: str },
@@ -45,6 +51,10 @@ pub enum Job {
 }
 
 pub enum Answer {
+    Connected { client: aimux.ipc.Client },
+    /// The daemon that runs is not one this version can use.
+    Outdated,
+    Unreachable { message: str, replacing: bool },
     Measured { asked: Vec<str>, drift: Vec<(str, Drift)> },
     Bases { project: str, branches: Vec<str>, preferred: Option<str> },
     Steps { steps: Vec<str> },
@@ -67,8 +77,25 @@ pub enum Answer {
 /// Whether it changes a repository. Those run one at a time, in order.
 pub fn Job.changes_git(j: Job) -> bool { j is .Create { .. } | .Remove { .. } | .Move { .. } | .PruneBranches { .. } }
 
-pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
     match job {
+        // The dialler has it; see `dial`.
+        .Connect { .. } => .Nothing,
+        .Settle { claude_hooks } => {
+            aimux.cli.install_completion_once()
+            if claude_hooks && !aimux.hooks.install_claude_hooks() {
+                return .Failed { message: "could not add the hooks to Claude's settings.json" }
+            }
+            .Nothing
+        }
+        .Play { path, volume } => {
+            for name in PLAYERS {
+                let .Some(bin) = std.sys.which(name, .BinaryOnly) else { continue }
+                let _ = aimux.proc.run(player_args(bin, path, volume), "")
+                break
+            }
+            .Nothing
+        }
         .Measure { of } => {
             let drift: Vec<(str, Drift)> = []
             let asked: Vec<str> = []
@@ -162,6 +189,37 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
             let line = said.stderr.trim().split("\n").get_cloned(0) ?? ""
             .Failed { message: "$about: ${if line == "" { "exit ${said.code}" } else { line }}" }
         }
+    }
+}
+
+/// Reaches the daemon beside the screen: starting it takes a moment, and one that hangs takes longer.
+pub fn dial(replace: bool) -> Answer
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    try {
+        if replace { return .Connected { client: aimux.ipc.replace()? } }
+        match move aimux.ipc.open()? {
+            .Ready { client } => .Connected { client: move client },
+            .Outdated { .. } => .Outdated,
+        }
+    } catch {
+        why => .Unreachable { message: why.message(), replacing: replace },
+    }
+}
+
+/// `afplay` is the Mac's; elsewhere the first of the others that is installed.
+const PLAYERS: [str; 5] = ["afplay", "paplay", "aplay", "ffplay", "mpv"]
+
+/// How to play `path` at `volume` percent. `aplay` cannot be told how loud.
+pub fn player_args(bin: str, path: str, volume: f64) -> Vec<str> {
+    let percent = std.f64.floor(std.num.clamp(volume, 0.0, 100.0) + 0.5)
+    let file = path.clone()
+    match std.path.file_name(bin) ?? bin {
+        "afplay" => [bin.clone(), "-v", "${percent / 100.0}", file],
+        "paplay" => [bin.clone(), "--volume=${std.f64.floor(percent / 100.0 * 65536.0 + 0.5).to_i64()}", file],
+        "ffplay" => [bin.clone(), "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", "${percent.to_i64()}", file],
+        "mpv" => [bin.clone(), "--no-video", "--really-quiet", "--volume=${percent.to_i64()}", file],
+        _ => [bin.clone(), file],
     }
 }
 

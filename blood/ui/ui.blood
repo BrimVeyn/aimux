@@ -186,6 +186,8 @@ pub struct Ui {
     pub edge_at: i64 = 0,
     pub edge_busy: bool = false,
     pub sounded_at: i64 = 0,
+    /// What plugins have to show.
+    pub readouts: Vec<aimux.ipc.Readout> = [],
     /// The daemon could not be reached, and the user was told.
     pub unreachable: bool = false,
     /// When something drawn moves on its own; 0 when nothing does.

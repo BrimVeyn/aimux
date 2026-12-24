@@ -52,6 +52,7 @@ pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
             let outcome = u.answer(verb, payload)
             u.send(.UiReply { call: call.clone(), outcome })
         }
+        .Readouts { all } => u.readouts = all.clone(),
         .TabQuestion { .. } | .ProjectSwitched { .. } | .Daemon { .. } | .Other { .. } => {}
     }
 }
@@ -85,17 +86,17 @@ priv fn Ui.announce(mut u: Ui, n: Option<aimux.state.Notice>) needs { std.sys.En
     if n is .None || u.now - u.sounded_at < 700 { return }
     let .Some(path) = sound_path(u.config.text("notifications.sound")) else { return }
     u.sounded_at = u.now
-    u.start(.Run { argv: ["afplay", "-v", "${u.config.number("notifications.volume") / 100.0}", path], cwd: "", about: "" })
+    u.start(.Play { path, volume: u.config.number("notifications.volume") })
 }
 
 priv const SOUNDS: [str; 7] = ["wav", "m4a", "mp3", "aiff", "aif", "ogg", "flac"]
 
-/// A shipped sound lies beside the program; one of the user's own, in the profile.
+/// A shipped sound lies in `share` beside an installed program, or in this repository; one of the user's own, in the profile.
 pub fn sound_path(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if id == "" || id == "off" { return .None }
     if id == "plane" || id == "bell" || id == "ding" {
         let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
-        for dir in ["$here/assets", "$here/../assets", "$here/../src/assets", "$here/../share/aimux"] {
+        for dir in ["$here/../share/aimux", "$here/assets"] {
             if aimux.files.exists("$dir/sounds/$id.wav") { return .Some("$dir/sounds/$id.wav") }
         }
         return .None
@@ -290,7 +291,7 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
             u.app.open_modal(aimux.state.Modal { kind: .UpdateAvailable, version: u.version.clone(), latest: latest.clone() })
         }
         .Failed { message } => u.toast(.Error, message),
-        .Nothing => {}
+        .Connected { .. } | .Outdated | .Unreachable { .. } | .Nothing => {}
     }
 }
 

@@ -3,6 +3,9 @@
 //   bun blood/tools/compare-ui.ts BINARY [--size 110x32] [--side ts|blood] [--show] [--colors] [scenario...]
 import { Terminal } from '@xterm/headless'
 import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -269,6 +272,29 @@ done
     process.kill(pid, 'SIGTERM')
   }
 
+  /** Leaves a daemon of an older version running, which speaks another protocol. */
+  oldDaemon(): void {
+    const dir = join(this.root, 'r', 'aimux-cmp')
+    mkdirSync(dir, { mode: 0o700, recursive: true })
+    const file = join(this.root, 'old-daemon.ts')
+    writeFileSync(
+      file,
+      `import { chmodSync } from 'node:fs'
+const path = process.argv[2]
+Bun.listen({ unix: path, socket: { data(s, data) {
+  const id = /"id":"([^"]*)"/.exec(data.toString())?.[1]
+  const text = JSON.stringify({ id, payload: { message: 'unsupported protocol' }, type: 'error' })
+  s.write(text.length + '\\n' + text)
+} } })
+chmodSync(path, 0o600)
+`
+    )
+    Bun.spawn([process.execPath, file, join(dir, 'daemon.sock')], {
+      env: this.env(),
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+  }
+
   /** Asks the UI to quit, and waits for it. */
   async quit(): Promise<void> {
     this.keys('\x03')
@@ -449,6 +475,23 @@ const scenarios: Record<
       ['kept', '\r'],
       ['tab', '\x0e'],
       ['tab open', '\r', 'I am claude'],
+    ],
+  },
+  breaking: {
+    steps: [
+      [
+        'started on an old daemon',
+        async (s) => {
+          s.oldDaemon()
+          await Bun.sleep(400)
+          s.start()
+        },
+        'Breaking update',
+      ],
+      ['another key', 'x'],
+      ['restarted', '\r', 'Quit'],
+      ...terminalTab,
+      ['typed', 'echo works\r'],
     ],
   },
   editor: {
@@ -799,6 +842,18 @@ function compare(step: string, a: Side, b: Side): number {
 }
 
 const base = mkdtempSync('/tmp/axu-')
+// Laid out like an install: what aimux finds beside itself has to be found there too.
+const installed = join(base, 'inst', 'bin', 'aimux')
+mkdirSync(join(installed, '..'), { recursive: true })
+copyFileSync(binary, installed)
+chmodSync(installed, 0o755)
+cpSync(
+  join(import.meta.dir, '..', 'assets', 'sounds'),
+  join(base, 'inst', 'share', 'aimux', 'sounds'),
+  {
+    recursive: true,
+  }
+)
 let differences = 0
 let failed = 0
 try {
@@ -807,7 +862,7 @@ try {
     const dir = join(base, name)
     const sides = [
       new Side('ts', [process.execPath, entry], dir),
-      new Side('bl', [binary], dir),
+      new Side('bl', [installed], dir),
     ].filter((x) => only === undefined || (only === 'ts') === (x.name === 'ts'))
     try {
       for (const x of sides) {

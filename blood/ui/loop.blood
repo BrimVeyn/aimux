@@ -20,6 +20,10 @@ struct Wire {
     attaching: Option<(str, str)> = .None,
     /// Tabs being created, by question.
     creating: Vec<(str, str)> = [],
+    /// The dialler is at it.
+    dialling: bool = false,
+    /// Said before there was anybody to say it to. Goes out behind the attach.
+    held: Vec<aimux.ipc.Request> = [],
     /// Try again then.
     retry_at: i64 = 0,
     /// Why the running daemon cannot be used; the user has to agree to replace it.
@@ -118,33 +122,40 @@ pub fn run(version: str) -> u8 needs {
     let serial: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let loose: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let answers: std.sync.Channel<Answer> = std.sync.Channel.new(0)
+    let dials: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let env = std.sys.Env.snapshot()
+    // Its directory in `PATH` and the shell's own files are only read and written, so it need not hold up the first frame.
+    u.start(.Settle { claude_hooks: u.config.flag("integrations.claudeHooks") })
     scope {
         // Changes to repositories one at a time; everything else beside them.
         let first = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(serial, answers, waker) } }
         let a = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker) } }
         let b = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker) } }
         let c = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker) } }
-        let end = turn_until_done(mut u, move h, wake, serial, loose, answers)
+        let d = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve_dials(dials, answers, waker) } }
+        let end = turn_until_done(mut u, move h, wake, serial, loose, dials, answers)
         let code = finish(end)
         // Work still running is not waited for: git leaves a repository whole when it is cut off.
         std.os.exit(code)
         std.sync.Channel.close(serial)
         std.sync.Channel.close(loose)
+        std.sync.Channel.close(dials)
         std.tasks.Task.join_ok(move first)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move b)
         std.tasks.Task.join_ok(move c)
+        std.tasks.Task.join_ok(move d)
     }
     std.sync.Channel.release(move serial)
     std.sync.Channel.release(move loose)
+    std.sync.Channel.release(move dials)
     std.sync.Channel.release(move answers)
     terminal.WakeChannel.close(move wake)
     0
 }
 
 priv fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker)
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, terminal.TermWakeSys }
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net, terminal.TermWakeSys }
 {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
@@ -153,6 +164,16 @@ priv fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, wa
             let _ = waker.wake()
         } }
         let _ = answers.try_send(move last)
+        let _ = waker.wake()
+    }
+}
+
+priv fn serve_dials(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, terminal.TermWakeSys }
+{
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
+        let _ = answers.try_send(dial(job is .Connect { replace: true }))
         let _ = waker.wake()
     }
 }
@@ -185,7 +206,7 @@ priv fn run_here(argv: Vec<str>, cwd: str) -> i64 needs { std.sys.Process } {
 
 priv fn turn_until_done(
     mut u: Ui, move h: terminal.Host, wake: terminal.WakeChannel, serial: std.sync.Channel<Job>, loose: std.sync.Channel<Job>,
-    answers: std.sync.Channel<Answer>,
+    dials: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>,
 ) -> Ending needs { Local, Wires, terminal.TermWakeCtlSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let wire = Wire {}
     let reader = aimux.input.Reader.new()
@@ -225,9 +246,9 @@ priv fn turn_until_done(
             for t in u.take_todo() {
                 match t {
                     .Send { request } => u.tell_daemon(mut wire, request),
-                    .ReplaceDaemon => u.replace_daemon(mut wire),
+                    .ReplaceDaemon => { wire.dialling = true; u.start(.Connect { replace: true }) }
                     .Start { job } => {
-                        let _ = if job.changes_git() { serial.try_send(job.clone()) } else { loose.try_send(job.clone()) }
+                        let _ = if job is .Connect { .. } { dials.try_send(job.clone()) } else if job.changes_git() { serial.try_send(job.clone()) } else { loose.try_send(job.clone()) }
                     }
                     .Host { bytes } => { let _ = h.write(std.bytes.of_str(bytes)) }
                     .Borrow { argv, cwd } => {
@@ -292,7 +313,12 @@ priv fn turn_until_done(
         }
         if ready & terminal.WAIT_EXTRA != 0 && u.hear_daemon(mut wire) { dirty = true }
         if wire.client is .Some(c) && c.wants_write() { wire.flush() }
-        while answers.try_recv() is .Ok(a) { u.take(a); dirty = true }
+        loop {
+            match move answers.try_recv() {
+                .Ok(a) => { u.take_or_connect(mut wire, move a); dirty = true }
+                .Err(_) => break
+            }
+        }
     }
     u.write_out()
     if wire.client.take() is .Some(c) { aimux.ipc.Client.close(move c) }
@@ -472,7 +498,10 @@ fn Ui.take_measures(mut u: Ui, asked: Vec<str>, drift: Vec<(str, Drift)>) {
 priv fn Ui.attach(mut u: Ui, mut wire: Wire) needs { Local, Wires } {
     let .Some(p) = u.app.project_at() else { return }
     if u.now < wire.retry_at { u.attach_at = .Some(wire.retry_at); return }
-    if wire.client is .None && !u.connect(mut wire) { return }
+    if wire.client is .None {
+        if !wire.dialling { wire.dialling = true; u.start(.Connect { replace: false }) }
+        return
+    }
     let size = u.pane_size()
     let snapshot: Option<str> = if u.app.projects[p].snapshot is .Some(s) { .Some(std.json.encode(s)) } else { .None }
     let id = u.app.projects[p].id.clone()
@@ -481,41 +510,51 @@ priv fn Ui.attach(mut u: Ui, mut wire: Wire) needs { Local, Wires } {
         version: c.hello.selected.to_f64(), project: id.clone(), cols: size.0.to_u64(), rows: size.1.to_u64(), snapshot, thin: false,
     })
     wire.attaching = .Some((ask, id))
+    for r in wire.held {
+        let id = c.send(r)
+        if r is .CreateTab { tab } { wire.creating.push((id, tab.tab.clone())) }
+    }
+    wire.held = []
     wire.client = .Some(move c)
 }
 
-priv fn Ui.connect(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
-    try {
-        match aimux.ipc.open()? {
-            .Ready { client } => { wire.client = .Some(move client); true }
-            .Outdated { .. } => {
-                wire.outdated = true
-                u.app.open_modal(aimux.state.Modal { kind: .BreakingUpdate })
-                false
-            }
+/// Takes the dialler's answers itself, as they carry the way to the daemon, and passes on the others.
+priv fn Ui.take_or_connect(mut u: Ui, mut wire: Wire, move a: Answer) needs { Local, Wires } {
+    match move a {
+        .Connected { client } => {
+            wire.dialling = false
+            wire.outdated = false
+            if wire.client.take() is .Some(old) { aimux.ipc.Client.close(move old) }
+            wire.client = .Some(move client)
+            u.attach_at = .Some(u.now)
         }
-    } catch {
-        why => {
-            if !u.unreachable { u.unreachable = true; u.toast(.Error, "Could not reach the daemon: ${why.message()}") }
+        .Outdated => {
+            wire.dialling = false
+            wire.outdated = true
+            u.app.open_modal(aimux.state.Modal { kind: .BreakingUpdate })
+        }
+        .Unreachable { message, replacing } => {
+            wire.dialling = false
+            if replacing {
+                wire.outdated = false
+                u.toast(.Error, "Could not restart the terminal manager: $message")
+            } else if !u.unreachable {
+                u.unreachable = true
+                u.toast(.Error, "Could not reach the daemon: $message")
+            }
             wire.retry_at = u.now + RETRY_MS * 4
             u.attach_at = .Some(wire.retry_at)
-            false
         }
-    }
-}
-
-/// Stops the daemon and the terminal manager and starts this version's. The user agreed to it.
-priv fn Ui.replace_daemon(mut u: Ui, mut wire: Wire) needs { Local, Wires } {
-    try {
-        wire.client = .Some(aimux.ipc.replace()?)
-        wire.outdated = false
-        u.attach_at = .Some(u.now)
-    } catch {
-        why => u.toast(.Error, "Could not restart the terminal manager: ${why.message()}"),
+        other => u.take(other),
     }
 }
 
 priv fn Ui.tell_daemon(mut u: Ui, mut wire: Wire, request: aimux.ipc.Request) needs { Local, Wires } {
+    if wire.client is .None {
+        // An attach says all there is to say about sizes and the tab in front.
+        if request is .CreateTab { .. } { wire.held.push(request.clone()) }
+        return
+    }
     let .Some(c) = wire.client.take() else { return }
     let id = c.send(request)
     if request is .CreateTab { tab } { wire.creating.push((id, tab.tab.clone())) }

@@ -44,3 +44,10 @@ test "an editor gets the line only when there is one" {
     assert editor_args(code, "a", .Some("3")) == ["-g", "a:3"] && editor_args(code, "a", .None) == ["-g", "a"]
     assert editor_args(idea, "a", .Some("3")) == ["--line", "3", "a"] && editor_args(idea, "a", .None) == ["a"]
 }
+
+test "each player is told the volume its own way" {
+    assert player_args("/usr/bin/afplay", "/s/a.wav", 35.0) == ["/usr/bin/afplay", "-v", "0.35", "/s/a.wav"]
+    assert player_args("/usr/bin/paplay", "/s/a.wav", 50.0).contains("--volume=32768")
+    assert player_args("/usr/bin/mpv", "/s/a.wav", 50.0).contains("--volume=50")
+    assert player_args("/usr/bin/aplay", "/s/a.wav", 50.0) == ["/usr/bin/aplay", "/s/a.wav"]
+}

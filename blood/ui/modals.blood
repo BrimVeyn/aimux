@@ -454,7 +454,7 @@ priv fn Ui.breaking_lines(u: Ui) -> Vec<Line> {
     let p = u.palette()
     let out = u.heading("Breaking update", "The terminal manager has to restart. Each tab comes back when you open it.", MEDIUM)
     out.push(blank())
-    for l in item(p, 0, true, ItemText { title: [bit("Restart terminal manager", p.on_primary)] }) { out.push(l.clone()) }
+    out.push(Line { bits: [bit("  Restart terminal manager", p.on_primary)], fill: .Some(p.primary), spot: .Some(.Option { index: 0 }) })
     out.push(blank())
     out.push(line("Enter to restart", p.muted))
     out
