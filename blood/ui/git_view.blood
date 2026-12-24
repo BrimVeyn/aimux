@@ -1,0 +1,384 @@
+/// Git mode: the changed files on the left, the diff of the selected one on the right.
+namespace aimux.ui
+
+/// The colours of a diff, looked up once a frame.
+pub struct DiffInks {
+    pub text: aimux.theme.Ink,
+    pub muted: aimux.theme.Ink,
+    pub primary: aimux.theme.Ink,
+    pub page: aimux.theme.Ink,
+    pub strip: aimux.theme.Ink,
+    pub added: aimux.theme.Ink,
+    pub removed: aimux.theme.Ink,
+    pub added_back: aimux.theme.Ink,
+    pub removed_back: aimux.theme.Ink,
+    keyword: aimux.theme.Ink,
+    string: aimux.theme.Ink,
+    comment: aimux.theme.Ink,
+    number: aimux.theme.Ink,
+    kind: aimux.theme.Ink,
+    function: aimux.theme.Ink,
+    variable: aimux.theme.Ink,
+    operator: aimux.theme.Ink,
+    punctuation: aimux.theme.Ink,
+}
+
+fn Ui.diff_inks(u: Ui) -> DiffInks {
+    let t = u.themes
+    DiffInks {
+        text: t.palette.text, muted: t.palette.muted, primary: t.palette.primary, page: t.palette.background,
+        strip: t.token("diffContextBg"), added: t.token("diffAdded"), removed: t.token("diffRemoved"),
+        added_back: t.token("diffAddedBg"), removed_back: t.token("diffRemovedBg"),
+        keyword: t.token("syntaxKeyword"), string: t.token("syntaxString"), comment: t.token("syntaxComment"),
+        number: t.token("syntaxNumber"), kind: t.token("syntaxType"), function: t.token("syntaxFunction"),
+        variable: t.token("syntaxVariable"), operator: t.token("syntaxOperator"), punctuation: t.token("syntaxPunctuation"),
+    }
+}
+
+fn DiffInks.of(i: DiffInks, tone: syntax.Tone) -> aimux.theme.Ink {
+    match tone {
+        .Keyword => i.keyword,
+        .StringLit => i.string,
+        .Comment => i.comment,
+        .Number | .Constant => i.number,
+        .Type => i.kind,
+        .Function => i.function,
+        .Property | .Parameter | .Variable => i.variable,
+        .Operator => i.operator,
+        .Punctuation => i.punctuation,
+        .Plain | .Space | .Addition | .Deletion | .Info => i.text,
+    }
+}
+
+const LEAST_BAR: i64 = 20
+
+fn Ui.draw_git_view(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let foot: Vec<Line> = []
+    let file = u.git.mode.selected_file()
+    if u.git.mode.pending_delete != "" && file is .Some(f) {
+        let text = if f.section == "untracked" && f.path == u.git.mode.pending_delete { "press d again to delete file" } else { "press d again to discard changes" }
+        foot.push(Line { bits: [Bit { text, ink: p.warning, attr: BOLD }] })
+    } else if u.git.mode.message != "" {
+        for t in u.git.mode.message.split("\n") { for l in wrap_text(t, r.w - 2) { foot.push(line(l, p.primary)) } }
+    }
+    let h = std.num.max(1, r.h - foot.len().to_i64())
+    for i in 0..foot.len() { u.canvas.line(r.x + 1, r.y + h + i.to_i64(), r.w - 2, foot[i]) }
+
+    let bar = std.num.min(r.w, std.num.max(LEAST_BAR, std.f64.floor(r.w.to_f64() * u.git.mode.ratio).to_i64()))
+    let list = area(r.x, r.y, bar, h)
+    terminal.push_clip(mut u.canvas.grid, u.canvas.within(list))
+    u.canvas.spot(list, .GitFiles)
+    let used = u.git_head(list, false)
+    if u.app.modal.kind is .GitFilter || u.git.mode.filter != "" || u.git.mode.hide_reviewed {
+        u.draw_git_filter(area(list.x, list.y + used, list.w, 1))
+        used += 1
+    }
+    u.draw_files(area(list.x, list.y + used, list.w, h - used), true)
+    terminal.pop_clip(mut u.canvas.grid)
+
+    let side = area(r.x + bar, r.y, r.w - bar, h)
+    if side.w <= 0 { return }
+    let button = " Exit diff "
+    let title = if file is .Some(f) { bit(f.path, p.text) } else { bit("Diff", p.muted) }
+    let w = button.len().to_i64()
+    title.text = prefix(title.text, std.num.max(0, side.w - 2 - w))
+    u.canvas.line(side.x + 1, side.y, side.w - 2, Line {
+        bits: [title], right: [Bit { text: button, ink: p.text, attr: BOLD, back: .Some(p.element) }], parts: [(0 - w, w, .ExitGit)],
+    })
+    let stage = area(side.x, side.y + 1, side.w, h - 1)
+    u.canvas.spot(stage, .Diff)
+    terminal.push_clip(mut u.canvas.grid, u.canvas.within(stage))
+    u.draw_stage(stage, file)
+    terminal.pop_clip(mut u.canvas.grid)
+}
+
+priv fn Ui.draw_git_filter(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let m = u.git.mode
+    let marks: Option<Map<str, str>> = if m.hide_reviewed { .Some(m.reviewed.clone()) } else { .None }
+    let count = aimux.diff.filter_files(m.files, m.active_filter(), marks).len()
+    let l = Line { bits: [bit(" ⌕ ", p.primary)], right: [bit(" $count/${m.files.len()} ", p.muted)], fill: .Some(p.element) }
+    if u.app.modal.kind is .GitFilter {
+        for b in entry(p, u.app.modal.fields[0], "Filter files…").bits { l.bits.push(b.clone()) }
+    } else {
+        l.bits.push(bit(m.filter, p.text))
+        if m.hide_reviewed { l.bits.push(bit(if m.filter == "" { "reviewed hidden" } else { " · reviewed hidden" }, p.muted)) }
+    }
+    u.canvas.line(r.x, r.y, r.w, l)
+}
+
+/// `1.5 MB`, as sizes are told everywhere here.
+pub fn show_bytes(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    let units: [str; 3] = ["KB", "MB", "GB"]
+    let size = n.to_f64() / 1024.0
+    let i: u64 = 0
+    while size >= 1024.0 && i + 1 < units.len { size = size / 1024.0; i += 1 }
+    let tenths = std.f64.round(size * 10.0).to_i64()
+    "${tenths / 10}.${tenths % 10} ${units[i]}"
+}
+
+/// What to say of a diff that has no text to show.
+priv fn no_text(d: aimux.git.Diff) -> str {
+    if d.kind == .TooLarge {
+        return "(file too large to diff — ${show_bytes(std.num.max(d.size_before, d.size_after))}, limit ${show_bytes(aimux.git.byte_limit(d.path))})"
+    }
+    if d.kind == .Binary { return "(binary file — ${d.size_before} → ${d.size_after} bytes)" }
+    if d.text.len() > 0 { return "" }
+    match d.kind {
+        .New => "(new file — no diff)",
+        .Deleted => "(deleted — no diff)",
+        _ => "(no changes)",
+    }
+}
+
+priv fn Ui.say(mut u: Ui, r: aimux.state.Rect, text: str) {
+    let ink = u.palette().muted
+    let y = r.y + 1
+    for l in wrap_text(text, r.w - 2) { let _ = u.canvas.text(r.x + 1, y, r.w - 2, l, ink, PLAIN); y += 1 }
+}
+
+priv fn Ui.draw_stage(mut u: Ui, r: aimux.state.Rect, file: Option<aimux.git.FileChange>) {
+    u.git.last = 0
+    let .Some(f) = file else { u.say(r, "Select a file."); return }
+    let key = aimux.diff.key_of(f)
+    let word = ""
+    let from: Option<str> = .None
+    let picture = false
+    let reads = false
+    let .Some(doc) = u.git.mode.docs.get_view_str(key) else { u.say(r, "Loading diff…"); return }
+    picture = doc.diff.kind == .Image || doc.diff.kind == .Pdf
+    if !picture {
+        word = no_text(doc.diff)
+        reads = doc.patch is .Some(_)
+        from = doc.diff.old_path.clone()
+    }
+    if picture { u.draw_media(r, key); return }
+    if word != "" { u.say(r, word); return }
+    if !reads { u.say(r, "(could not parse diff)"); return }
+    let body = r
+    if from is .Some(old) && old != "" {
+        let _ = u.canvas.text(r.x + 1, r.y, r.w - 2, "renamed: $old → ${f.path}", u.palette().muted, PLAIN)
+        body = area(r.x, r.y + 1, r.w, r.h - 1)
+    }
+    if u.git.mode.rendered && aimux.diff.is_markdown(f.path) { u.draw_page(body, key, f.path); return }
+    u.lay_diff(key, body)
+    u.draw_diff(key, body)
+}
+
+/// The columns of the diff: how wide each side is, the bar on the right left out.
+priv fn sides(shape: aimux.diff.Shape, w: i64, bar: bool, gutter: i64) -> (i64, i64, aimux.diff.Widths) {
+    let edge = if bar { 1 } else { 0 }
+    if shape == .Split {
+        let left = (w - edge) / 2
+        let right = std.num.max(0, w - 1 - left - edge)
+        let text = aimux.diff.Widths { left: std.num.max(1, left - gutter - 4).to_u64(), right: std.num.max(1, right - gutter - 4).to_u64() }
+        return (left, right, text)
+    }
+    let whole = std.num.max(0, w - edge)
+    let text = std.num.max(1, whole - gutter * 2 - 5).to_u64()
+    (whole, whole, aimux.diff.Widths { left: text, right: text })
+}
+
+/// Lays the diff out unless the last layout still holds, and brings a new document to its first change.
+priv fn Ui.lay_diff(mut u: Ui, key: str, r: aimux.state.Rect) {
+    let shape = u.git.mode.shape
+    let folds = u.git.mode.folds_of(key)
+    let holds = false
+    if u.git.laid is .Some(l) { holds = l.key == key && l.shape == shape && l.size == (r.w, r.h) && l.folds == folds }
+    if !holds {
+        let gutter: i64 = 2
+        if u.git.mode.docs.get_view_str(key) is .Some(d) { if d.patch is .Some(p) { gutter = p.gutter().to_i64() } }
+        let bar = true
+        let layout = u.git.mode.layout(key, sides(shape, r.w, true, gutter).2) ?? aimux.diff.Layout {}
+        if layout.height.to_i64() <= r.h {
+            bar = false
+            layout = u.git.mode.layout(key, sides(shape, r.w, false, gutter).2) ?? aimux.diff.Layout {}
+        }
+        u.git.laid = .Some(Laid { key: key.clone(), shape, size: (r.w, r.h), folds: move folds, bar, gutter, layout: move layout })
+    }
+    let height: i64 = 0
+    let first: i64 = 0
+    if u.git.laid is .Some(l) {
+        height = l.layout.height.to_i64()
+        first = (l.layout.first_change() ?? 0).to_i64()
+    }
+    u.git.last = std.num.max(0, height - r.h)
+    let name = "$key ${if shape == .Split { "split" } else { "stacked" }}"
+    if u.git.shown != name {
+        u.git.shown = name
+        u.git.top = first
+        u.git.landed = .None
+    }
+    u.git.top = std.num.clamp(u.git.top, 0, u.git.last)
+}
+
+priv fn Ui.draw_diff(mut u: Ui, key: str, r: aimux.state.Rect) {
+    let inks = u.diff_inks()
+    // Taken out while drawing: the canvas changes and the diff does not.
+    let .Some(l) = u.git.laid.take() else { return }
+    let from = l.layout.row_at(std.num.max(0, u.git.top).to_u64())
+    let to = from
+    while to < l.layout.rows.len() && l.layout.rows[to].top.to_i64() < u.git.top + r.h { to += 1 }
+    let top = u.git.top
+    let .Some(at) = u.git.mode.docs.index_of_str_opt(key) else { u.git.laid = .Some(move l); return }
+    let paper = std.mem.replace(mut u.canvas, canvas(1, 1))
+    u.git.mode.docs.with_value_mut(at) { (mut d) -> () => {
+        let .Some(p) = d.patch else { return }
+        d.paint.cover(p, l.layout, from, to)
+        let (left, right, widths) = sides(l.shape, r.w, l.bar, l.gutter)
+        for i in from..to {
+            let row = l.layout.rows[i]
+            let place = Place { y: r.y + row.top.to_i64() - top, first: r.y, end: r.y + r.h }
+            if l.shape == .Split {
+                paper.half(p, d.paint, row, place, r.x, left, widths.left.to_i64(), l.gutter, true, inks)
+                paper.half(p, d.paint, row, place, r.x + left + 1, right, widths.right.to_i64(), l.gutter, false, inks)
+            } else {
+                paper.stacked(p, d.paint, row, place, r.x, left, widths.left.to_i64(), l.gutter, inks)
+            }
+        }
+    } }
+    u.canvas = move paper
+    if l.bar {
+        let pieces = scroll_bar(r.h, l.layout.height.to_i64(), top)
+        for y in 0..pieces.len() { u.canvas.track(r.x + r.w - 1, r.y + y.to_i64(), pieces[y]) }
+    }
+    u.git.laid = .Some(move l)
+}
+
+/// Where a row of several lines goes, and the lines of the screen it may use.
+@derive(Copy)
+pub struct Place { pub y: i64, pub first: i64, pub end: i64 }
+
+fn Place.shows(p: Place, y: i64) -> bool { y >= p.first && y < p.end }
+
+fn Place.rows(p: Place, x: i64, w: i64, h: i64) -> aimux.state.Rect {
+    let from = std.num.clamp(p.y, p.first, p.end)
+    let to = std.num.clamp(p.y + h, from, p.end)
+    area(x, from, w, to - from)
+}
+
+priv fn right_in(n: u64, width: i64) -> str {
+    let text = if n == 0 { "" } else { "$n" }
+    let out = ""
+    for _ in 0..width - text.len().to_i64() { out.push(" ") }
+    out.push(text)
+    out
+}
+
+/// One side of a row, the two next to each other.
+priv fn Canvas.half(
+    mut c: Canvas, p: aimux.diff.Patch, paint: aimux.diff.Paint, row: aimux.diff.Row, at: Place, x: i64, w: i64, text: i64, gutter: i64,
+    old: bool, i: DiffInks,
+) {
+    let h = row.height.to_i64()
+    if row.kind == .Header || row.kind == .Fold { c.strip(p, row, at, x, w, i); return }
+    let line = if old { row.old } else { row.new }
+    if line < 0 { c.fill(at.rows(x, w, h), i.strip); return }
+    let changed = row.kind == .Pair
+    if changed { c.fill(at.rows(x, w, h), if old { i.removed_back } else { i.added_back }) }
+    let (a, b) = p.numbers(row)
+    if at.shows(at.y) {
+        let _ = c.text(x, at.y, w, " ${right_in(if old { a } else { b }, gutter)} ", i.muted, PLAIN)
+        if changed { let _ = c.text(x + gutter + 2, at.y, w - gutter - 2, if old { "-" } else { "+" }, if old { i.removed } else { i.added }, PLAIN) }
+    }
+    let n = line.to_u64()
+    let spans = if old { paint.old_line(n) } else { paint.new_line(n) }
+    c.code(x + gutter + 4, text, at, if old { p.old_line(n) } else { p.new_line(n) }, spans, i)
+}
+
+/// A row of the diff with the two sides one under the other.
+priv fn Canvas.stacked(
+    mut c: Canvas, p: aimux.diff.Patch, paint: aimux.diff.Paint, row: aimux.diff.Row, at: Place, x: i64, w: i64, text: i64, gutter: i64, i: DiffInks,
+) {
+    if row.kind == .Header || row.kind == .Fold { c.strip(p, row, at, x, w, i); return }
+    let old = row.kind == .Removed
+    let changed = row.kind != .Kept
+    if changed { c.fill(at.rows(x, w, row.height.to_i64()), if old { i.removed_back } else { i.added_back }) }
+    let (a, b) = p.numbers(row)
+    if at.shows(at.y) {
+        let _ = c.text(x, at.y, w, " ${right_in(a, gutter)} ${right_in(b, gutter)} ", i.muted, PLAIN)
+        let sign = x + gutter * 2 + 3
+        if changed { let _ = c.text(sign, at.y, w, if old { "-" } else { "+" }, if old { i.removed } else { i.added }, PLAIN) }
+    }
+    let n = (if old { row.old } else { row.new }).to_u64()
+    let spans = if old { paint.old_line(n) } else { paint.new_line(n) }
+    c.code(x + gutter * 2 + 5, text, at, if old { p.old_line(n) } else { p.new_line(n) }, spans, i)
+}
+
+/// The head of a hunk, or the lines hidden in it with what opens them.
+priv fn Canvas.strip(mut c: Canvas, p: aimux.diff.Patch, row: aimux.diff.Row, at: Place, x: i64, w: i64, i: DiffInks) {
+    if !at.shows(at.y) { return }
+    let l = Line { fill: .Some(i.strip) }
+    if row.kind == .Header {
+        let h = p.hunks[row.hunk]
+        l.bits = [bit(" ${h.header()}", i.text)]
+        if h.context != "" { l.bits.push(bit(" ${h.context}", i.muted)) }
+        c.line(x, at.y, w, l)
+        return
+    }
+    l.bits = [bit(" ⋯ ${row.hidden} hidden ", i.muted)]
+    let step = std.num.min(aimux.diff.FOLD_STEP, row.hidden).to_i64()
+    let less_top = std.num.min(aimux.diff.FOLD_STEP, row.shown_top).to_i64()
+    let less_bottom = std.num.min(aimux.diff.FOLD_STEP, row.shown_bottom).to_i64()
+    let buttons: Vec<(str, i64, i64)> = [("↑$step", step, 0), ("↓$step", 0, step), ("⇅ all", row.hidden.to_i64(), 0)]
+    if less_top > 0 { buttons.push(("−↑$less_top", 0 - less_top, 0)) }
+    if less_bottom > 0 { buttons.push(("−↓$less_bottom", 0, 0 - less_bottom)) }
+    let used = width_of(l.bits)
+    for (label, top, bottom) in buttons {
+        let wide = std.text.str_width(label).to_i64() + 2
+        l.bits.push(bit(" $label  ", i.primary))
+        l.parts.push((used, wide, .DiffFold { hunk: row.hunk, part: row.part, top, bottom }))
+        used += wide + 1
+    }
+    c.line(x, at.y, w, l)
+}
+
+/// A line of code cut every `w` columns, its colours from `spans`, tabs drawn as spaces.
+fn Canvas.code(mut c: Canvas, x: i64, w: i64, at: Place, text: str, spans: [syntax.Span], i: DiffInks) {
+    if w <= 0 { return }
+    let y = at.y
+    let col: i64 = 0
+    // What is waiting to be written: where it starts in the text and on the screen.
+    let from: u64 = 0
+    let left: i64 = 0
+    let ink = i.text
+    let k: u64 = 0
+    let n: u64 = 0
+    while n < text.len() && y < at.end {
+        while k < spans.len && spans[k].end <= n { k += 1 }
+        let now = if k < spans.len && spans[k].start <= n { i.of(spans[k].tone) } else { i.text }
+        let tab = text.byte(n) == '\t'
+        let next = if tab { n + 1 } else { grapheme_end(text, n) }
+        let wide = if tab { aimux.diff.TAB.len().to_i64() } else { std.text.grapheme_width(text[n..next]).to_i64() }
+        let full = !tab && col + wide > w && col > 0
+        if now != ink || tab || full {
+            if n > from && at.shows(y) { let _ = c.text(x + left, y, w - left, text[from..n], ink, PLAIN) }
+            from = n
+            left = col
+            ink = now
+        }
+        if full { y += 1; col = 0; left = 0 }
+        if tab {
+            for _ in 0..wide {
+                if col + 1 > w && col > 0 { y += 1; col = 0 }
+                col += 1
+            }
+            from = next
+            left = col
+        } else { col += wide }
+        n = next
+    }
+    if text.len() > from && at.shows(y) { let _ = c.text(x + left, y, w - left, text[from..text.len()], ink, PLAIN) }
+}
+
+/// Opens or closes a fold from its strip.
+pub fn Ui.press_fold(mut u: Ui, hunk: u64, part: u64, top: i64, bottom: i64) {
+    let .Some(f) = u.git.mode.selected_file() else { return }
+    let key = aimux.diff.key_of(f)
+    let folds = u.git.mode.folds_of(key)
+    if top != 0 { folds.adjust(hunk, part, true, top) }
+    if bottom != 0 { folds.adjust(hunk, part, false, bottom) }
+    u.git.mode.set_folds(key, move folds)
+}

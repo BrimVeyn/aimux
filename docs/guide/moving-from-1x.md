@@ -41,18 +41,18 @@ there.
 `aimux.config.ts` is not read any more. Write `aimux.toml` in the same directory. Names are the same,
 in `snake_case`:
 
-| `aimux.config.ts`                                          | `aimux.toml`                                                |
-| ---------------------------------------------------------- | ----------------------------------------------------------- |
-| `projectBar: { initialVisible: true }`                     | `[project_bar]`<br>`initial_visible = true`                 |
-| `gitPane: { initialFileListMode: 'flat' }`                 | `[git_pane]`<br>`initial_file_list_mode = "flat"`           |
-| `autoCommit: { enabled: true }`                            | `[auto_commit]`<br>`enabled = true`                         |
-| `statusBar: { aiUsage: { enabled: true } }`                | `[status_bar.ai_usage]`<br>`enabled = true`                 |
-| `snippetTriggerChar: ';'`                                  | `snippet_trigger_char = ";"`                                |
-| `snippets: [{ name: 'Sig', text: 'Best' }]`                | `[[snippets]]`<br>`name = "Sig"`<br>`text = "Best"`         |
-| `k.leader('<C-a>')`                                        | `[keymaps]`<br>`leader = "<C-a>"`                           |
-| `k.mode('navigation', (m) => m.map('x', actions.closeTab))` | `[keymaps.navigation]`<br>`"x" = "close-tab"`               |
-| `m.unmap('r')`                                             | `"r" = false`                                               |
-| `m.map('+', actions.resizeSidebar(4), 'Wider')`            | `"+" = { action = "resize-sidebar 4", desc = "Wider" }`     |
+| `aimux.config.ts`                                           | `aimux.toml`                                            |
+| ----------------------------------------------------------- | ------------------------------------------------------- |
+| `projectBar: { initialVisible: true }`                      | `[project_bar]`<br>`initial_visible = true`             |
+| `gitPane: { initialFileListMode: 'flat' }`                  | `[git_pane]`<br>`initial_file_list_mode = "flat"`       |
+| `autoCommit: { enabled: true }`                             | `[auto_commit]`<br>`enabled = true`                     |
+| `statusBar: { aiUsage: { enabled: true } }`                 | `[status_bar.ai_usage]`<br>`enabled = true`             |
+| `snippetTriggerChar: ';'`                                   | `snippet_trigger_char = ";"`                            |
+| `snippets: [{ name: 'Sig', text: 'Best' }]`                 | `[[snippets]]`<br>`name = "Sig"`<br>`text = "Best"`     |
+| `k.leader('<C-a>')`                                         | `[keymaps]`<br>`leader = "<C-a>"`                       |
+| `k.mode('navigation', (m) => m.map('x', actions.closeTab))` | `[keymaps.navigation]`<br>`"x" = "close-tab"`           |
+| `m.unmap('r')`                                              | `"r" = false`                                           |
+| `m.map('+', actions.resizeSidebar(4), 'Wider')`             | `"+" = { action = "resize-sidebar 4", desc = "Wider" }` |
 
 Actions are the same names in `kebab-case`; the
 [config reference](../reference/config-reference.md#actions) lists them. `aimux doctor` checks the

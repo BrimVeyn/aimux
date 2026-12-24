@@ -246,7 +246,7 @@ Every field is in the
 
 ## Where Things Live
 
-| Path                                            | What                              |
-| ----------------------------------------------- | --------------------------------- |
-| `~/.config/aimux/<profile>/aimux.toml`          | Your snippets, trigger character  |
-| `~/.config/aimux/<profile>/aimux-snippets.json` | Snippets written in the picker    |
+| Path                                            | What                             |
+| ----------------------------------------------- | -------------------------------- |
+| `~/.config/aimux/<profile>/aimux.toml`          | Your snippets, trigger character |
+| `~/.config/aimux/<profile>/aimux-snippets.json` | Snippets written in the picker   |

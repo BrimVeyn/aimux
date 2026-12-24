@@ -85,7 +85,7 @@ pub fn Watch.poll(mut w: Watch, now: i64) -> bool needs { std.sys.Fs, std.sys.En
             w.learn(c.snapshot)
             changed = true
         } else {
-            let me = std.sys.Process.self_path() ?? "aimux"
+            let me = aimux.proc.own_path()
             w.asking.push_linear(Asking {
                 tool: tool.clone(), job: aimux.proc.Job.start(aimux.proc.Spec { argv: [me, "usage-task", tool.clone()], timeout_ms: 40000 }),
             })

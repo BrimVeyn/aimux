@@ -22,13 +22,13 @@ See `profiles.md` for how `<profile>` is chosen.
 
 ## The Files
 
-| File                    | Written by | Purpose                                             |
-| ----------------------- | ---------- | --------------------------------------------------- |
-| `aimux.toml`            | You        | Configuration, read at every start                  |
-| `aimux.json`            | The app    | Preferences and state of the interface              |
-| `aimux-projects.json`   | The app    | Projects, their workspaces and their saved tabs     |
-| `aimux-snippets.json`   | The app    | Snippets written in the app                         |
-| `aimux-plugins.json`    | The app    | Linked and installed plugins, and their settings    |
+| File                  | Written by | Purpose                                          |
+| --------------------- | ---------- | ------------------------------------------------ |
+| `aimux.toml`          | You        | Configuration, read at every start               |
+| `aimux.json`          | The app    | Preferences and state of the interface           |
+| `aimux-projects.json` | The app    | Projects, their workspaces and their saved tabs  |
+| `aimux-snippets.json` | The app    | Snippets written in the app                      |
+| `aimux-plugins.json`  | The app    | Linked and installed plugins, and their settings |
 
 aimux never writes `aimux.toml`. The others you can read, but change them only
 while aimux is not running.

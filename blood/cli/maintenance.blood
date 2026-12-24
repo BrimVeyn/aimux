@@ -134,6 +134,12 @@ priv fn latest() -> Option<Build> needs { System } {
     .Some(b)
 }
 
+/// The version `update` would bring, when it is a later one and made for this machine.
+pub fn newer_release() -> Option<str> needs { System } {
+    let b = latest()?
+    if b.url is .Some(_) && aimux.plugins.compare_versions(b.version, aimux.VERSION) > 0 { .Some(b.version.clone()) } else { .None }
+}
+
 /// Fetches a build, checks it, and puts its binary in the place of this one, and its skills and
 /// sounds beside it. The archive holds `bin/aimux`, `share/aimux/skills` and `share/aimux/sounds`.
 priv fn put_in_place(b: Build, url: str) needs { System } fails { Fail } {

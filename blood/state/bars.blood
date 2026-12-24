@@ -17,6 +17,8 @@ pub struct Widget {
     pub id: str,
     pub grow: i64 = DEFAULT_GROW,
     pub visible: bool = true,
+    /// A plugin's panel: the plugin is there to fill it.
+    pub filled: bool = false,
 }
 
 @derive(Eq, Show)
@@ -32,9 +34,8 @@ pub struct Bars {
     pub right: Bar,
 }
 
-/// The widgets this build can draw. One a later stage or a plugin adds goes here; an id that is not
-/// here keeps its place in the saved layout and is skipped.
-pub fn is_drawable(id: str) -> bool { id == "projects" || id == "git" || id == "setup" }
+/// A widget that is not drawable keeps its place in the saved layout and is skipped.
+pub fn Widget.is_drawable(w: Widget) -> bool { w.id == "projects" || w.id == "git" || w.id == "setup" || w.filled }
 
 pub fn default_bars() -> Bars {
     Bars {
@@ -47,7 +48,7 @@ pub fn clamp_bar_width(w: i64) -> i64 { std.num.clamp(w, BAR_MIN_WIDTH, BAR_MAX_
 
 pub fn Bar.shown(b: Bar) -> Vec<Widget> {
     let out: Vec<Widget> = []
-    for w in b.widgets { if w.visible && is_drawable(w.id) { out.push(w.clone()) } }
+    for w in b.widgets { if w.visible && w.is_drawable() { out.push(w.clone()) } }
     out
 }
 

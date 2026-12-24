@@ -81,13 +81,13 @@ To show only one tool, name only that one: `tools = ["claude"]`.
 
 ## Fields
 
-| Field                | Default               | Notes                                                                                                |
-| -------------------- | --------------------- | ---------------------------------------------------------------------------------------------------- |
-| `enabled`            | `false`               | Off, nothing is started, no credential is read and no request is made.                               |
-| `tools`              | `["claude", "codex"]` | Which tools to ask and show.                                                                         |
+| Field                | Default               | Notes                                                                                                 |
+| -------------------- | --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `enabled`            | `false`               | Off, nothing is started, no credential is read and no request is made.                                |
+| `tools`              | `["claude", "codex"]` | Which tools to ask and show.                                                                          |
 | `poll_seconds`       | `180`                 | Seconds between two requests, 180 at least: Claude's endpoint refuses more, and the numbers go stale. |
-| `claude_plan`        | `"auto"`              | Reserved. The endpoint gives the true percentage.                                                    |
-| `codex_weekly_limit` | none                  | Reserved.                                                                                            |
+| `claude_plan`        | `"auto"`              | Reserved. The endpoint gives the true percentage.                                                     |
+| `codex_weekly_limit` | none                  | Reserved.                                                                                             |
 
 ## How It Works
 

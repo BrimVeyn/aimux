@@ -1,0 +1,43 @@
+/// `aimux plugin-pane PLUGIN PANE [DIRECTORY]`: what a tab on a plugin's pane runs.
+namespace aimux.plugins
+
+pub fn run_pane(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let id = args.get_cloned(1) ?? ""
+    let name = args.get_cloned(2) ?? ""
+    let .Some(p) = discover(aimux.config.load().plugins).plugin(id) else {
+        std.sys.Stdio.eprintln("no plugin \"$id\"")
+        return 1
+    }
+    if !p.enabled {
+        std.sys.Stdio.eprintln("$id is disabled")
+        return 1
+    }
+    for x in p.manifest.panes {
+        if x.id != name { continue }
+        std.sys.Fs.make_dir_all(state_dir(id)) ?? ()
+        // The program is looked for in the plugin's directory, whatever directory it runs in.
+        let argv = x.argv.clone()
+        if argv.len() > 0 && argv[0].contains("/") && !argv[0].starts_with("/") { argv[0] = "${p.root}/${argv[0]}" }
+        let words: Vec<std.bytes.Bytes> = []
+        for w in argv {
+            let b = std.bytes.Bytes.new()
+            b.push_str(w)
+            words.push(move b)
+        }
+        let cmd = std.sys.RawCommand.new(move words)
+        if args.get_cloned(3) is .Some(dir) { cmd.in_dir(dir) }
+        let env = std.sys.Env.snapshot()
+        for e in environment(p, "{\"pane\":\"$name\"}") { env = (move env).set(e.0, e.1) ?? std.sys.Env.snapshot() }
+        cmd.env = .Some(move env)
+        let how = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+        return try { match std.sys.run_raw_inherit(cmd, how)? {
+            .Code(n) => std.num.clamp(n.to_i64(), 0, 255).to_u8(),
+            _ => 128,
+        } } catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("$id: cannot run ${argv.get_cloned(0) ?? name}")
+            127
+        } }
+    }
+    std.sys.Stdio.eprintln("$id has no pane \"$name\"")
+    1
+}

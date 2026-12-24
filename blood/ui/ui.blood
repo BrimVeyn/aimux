@@ -186,6 +186,25 @@ pub struct Ui {
     pub edge_at: i64 = 0,
     pub edge_busy: bool = false,
     pub sounded_at: i64 = 0,
+    /// What plugins have to show.
+    pub readouts: Vec<aimux.ipc.Readout> = [],
+    pub settings: Settings = Settings {},
+    pub stats: Stats = Stats {},
+    /// What the assistants last said of their quotas, and how many times they did.
+    pub snapshots: Vec<aimux.usage.Snapshot> = [],
+    pub snapshots_seen: u64 = 0,
+    pub zone: aimux.usage.Zone,
+    pub counters: aimux.usage.Counters,
+    pub plugins: Vec<aimux.plugins.Plugin> = [],
+    /// The keymaps without those of plugins.
+    pub own_keymaps: aimux.keymaps.Keymaps,
+    /// When the files plugins are read from last changed.
+    pub plugin_marks: Vec<i64> = [],
+    pub git: Git = Git {},
+    pub media: Media = Media {},
+    pub suggestion: Option<Suggestion> = .None,
+    /// A message for the commit is asked for then.
+    pub suggest_at: Option<i64> = .None,
     /// The daemon could not be reached, and the user was told.
     pub unreachable: bool = false,
     /// When something drawn moves on its own; 0 when nothing does.

@@ -34,7 +34,7 @@ pub struct GitMode {
     /// Joins folders that hold a single folder.
     pub join: bool = true,
     /// The share of the width the list takes.
-    pub ratio: f64 = 0.3,
+    pub ratio: f64 = 0.35,
     pub closed: Set<str> = Set.new(),
     /// The filter in force, and the one being typed while its bar is open.
     pub filter: str = "",

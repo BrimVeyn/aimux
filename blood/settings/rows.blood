@@ -87,7 +87,7 @@ struct Told {
     restart: bool = false,
 }
 
-const TOLD: [Told; 28] = [
+const TOLD: [Told; 29] = [
     Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
     Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
     Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
@@ -112,6 +112,7 @@ const TOLD: [Told; 28] = [
     Told { id: "externalEditor.kind", label: "Window", description: "gui spawns detached, tui hands over the terminal. auto decides from the command." },
     Told { id: "statusBar.separator", label: "Separator", description: "Glyph between sections. All but \"none\" need a nerd font." },
     Told { id: "statusBar.hints", label: "Keybinding hints", description: "The keybinding row under the bar. Off frees a line." },
+    Told { id: "statusBar.aiUsage.enabled", label: "AI usage", description: "How much of Claude's and Codex's quota is used, polled in the background." },
     Told { id: "statusBar.aiUsage.pollSeconds", label: "AI usage refresh", description: "How often the AI usage indicator asks how much quota is left. Claude's endpoint rate-limits anything faster.", step: 60 },
     Told { id: "integrations.claudeHooks", label: "Claude Code hooks", description: "Drive per-tab activity from Claude Code events instead of reading the screen.", restart: true },
     Told { id: "theme.beta.experimentalSyntaxHighlight", label: "Syntax highlight from the theme", description: "Turn off Claude's own highlighting and re-colour diffs from the aimux theme.", restart: true },
@@ -298,7 +299,7 @@ pub fn sections(c: aimux.config.Config, live: Live, unfolded: bool) -> Vec<Secti
         Section { id: "git", label: "Git", glyph: "⎇", rows: git },
         Section { id: "commands", label: "Commands", glyph: "❯", rows: commands },
         Section { id: "editor", label: "Editor", glyph: "✎", rows: all_stored(c, ["externalEditor.command", "externalEditor.kind"]) },
-        Section { id: "statusBar", label: "Status bar", glyph: "▬", rows: all_stored(c, ["statusBar.separator", "statusBar.hints", "statusBar.aiUsage.pollSeconds"]) },
+        Section { id: "statusBar", label: "Status bar", glyph: "▬", rows: all_stored(c, ["statusBar.separator", "statusBar.hints", "statusBar.aiUsage.enabled", "statusBar.aiUsage.pollSeconds"]) },
         Section { id: "integrations", label: "Integrations", glyph: "⇄", rows: all_stored(c, ["integrations.claudeHooks"]) },
         Section { id: "experimental", label: "Experimental", glyph: "✧", description: "Unfinished. These can change behaviour, or go away, in any release.", rows: experimental },
         Section { id: "plugins", label: "Plugins", glyph: "⧉", description: "Switch one off to find out whether it is the problem.", rows: plugins },

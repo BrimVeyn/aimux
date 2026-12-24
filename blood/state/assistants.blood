@@ -84,28 +84,6 @@ pub fn split_command(line: str) -> Vec<str> {
 
 pub fn quote_word(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
-priv fn is_session_flag(word: str) -> bool { word == "-r" || word == "--resume" || word == "--session-id" }
-
-/// The user already says which conversation to open, so aimux must not.
-priv fn picks_session(command: str) -> bool {
-    for word in split_command(command) {
-        if is_session_flag(word) || word == "--continue" || word == "-c" { return true }
-    }
-    false
-}
-
-priv fn is_uuid(s: str) -> bool {
-    if s.len() != 36 { return false }
-    for i in 0..36 {
-        let b = s.byte(i)
-        let dash = i == 8 || i == 13 || i == 18 || i == 23
-        if dash != (b == '-') { return false }
-        let digit = b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
-        if !dash && !digit { return false }
-    }
-    true
-}
-
 pub fn custom_command(custom: Vec<(str, str)>, id: str) -> Option<str> {
     for (k, v) in custom { if k == id && v.len() > 0 { return .Some(v.clone()) } }
     .None
@@ -134,22 +112,3 @@ pub fn prompt_args(id: str, custom: Vec<(str, str)>, prompt: str) -> Option<Vec<
 
 /// Only Claude lets aimux choose the id of a conversation, and so find it again.
 pub fn has_sessions(id: str) -> bool { id == "claude" }
-
-/// A tab's program and arguments: its command, minus session arguments an older aimux left in it, plus
-/// today's. `resume` says the conversation exists.
-pub fn command_words(id: str, command: str, custom: Vec<(str, str)>, session: Option<str>, resume: bool) -> Vec<str> {
-    let own = custom_command(custom, id) ?? ""
-    let words = split_command(command)
-    let kept: Vec<str> = []
-    let i: u64 = 0
-    while i < words.len() {
-        if !picks_session(own) && is_session_flag(words[i]) && i + 1 < words.len() && is_uuid(words[i + 1]) { i += 2; continue }
-        kept.push(words[i].clone())
-        i += 1
-    }
-    let .Some(s) = session else { return kept }
-    if !has_sessions(id) || !runs_vendor(id, custom) || picks_session(own) { return kept }
-    kept.push(if resume { "--resume" } else { "--session-id" })
-    kept.push(s.clone())
-    kept
-}
