@@ -48,6 +48,15 @@ test "unknown members survive, a bad record costs itself, and the original is ke
     }
 }
 
+test "a prompt waiting for its workspace is kept, and forgotten once dropped" (seed: u64) {
+    let v = std.json.Value.parse("{\"id\":\"p\",\"name\":\"P\",\"createdAt\":\"t\",\"updatedAt\":\"t\",\"lastOpenedAt\":\"t\",\"order\":0,\"workspacePromptDraft\":\"répare\"}")?
+    let p = aimux.catalog.ProjectRecord.read(v) ?? { assert false; return }
+    assert p.workspace_prompt_draft == .Some("répare")
+    assert aimux.json.get_text(p.to_value(), "workspacePromptDraft") == .Some("répare")
+    p.workspace_prompt_draft = .None
+    assert aimux.json.get(p.to_value(), "workspacePromptDraft") is .Null
+}
+
 test "version 1 is migrated to projects and workspaces, and left on disk" {
     provide { std.sys.Host } {
         let home = scratch()

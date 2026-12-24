@@ -241,6 +241,7 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         .Steps { steps } => { u.steps = steps.clone(); u.steps_done = 0 }
         .StepDone => u.steps_done += 1,
         .Created { project, workspace } => {
+            u.keep_prompt(project, "")
             u.creating = .None
             u.counters.add(aimux.usage.WORKSPACES_CREATED, 1)
             if u.app.project_index(project) is .Some(p) {

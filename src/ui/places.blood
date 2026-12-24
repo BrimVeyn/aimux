@@ -194,8 +194,15 @@ pub fn Ui.open_create_workspace(mut u: Ui) {
     let .Some(project) = u.project() else { u.toast(.Error, "Open a project first — <C-g>"); return }
     let path = project.active_path() ?? ""
     if path == "" { return }
-    u.app.open_modal(aimux.state.Modal { kind: .CreateWorkspace, fields: [aimux.state.field(""), aimux.state.field("")] })
+    u.app.open_modal(aimux.state.Modal { kind: .CreateWorkspace, fields: [aimux.state.field(project.workspace_prompt_draft.clone() ?? ""), aimux.state.field("")] })
     u.start(.Bases { project: project.id.clone(), path })
+}
+
+/// Keeps what was asked of a workspace until it is there; "" forgets it.
+pub fn Ui.keep_prompt(mut u: Ui, project: str, prompt: str) {
+    let .Some(p) = u.app.project_index(project) else { return }
+    u.app.projects[p].workspace_prompt_draft = if prompt == "" { .None } else { .Some(prompt.clone()) }
+    u.save()
 }
 
 /// The workspace is made while the user picks what to run in it.
@@ -212,6 +219,7 @@ pub fn Ui.confirm_create_workspace(mut u: Ui) needs { Local } {
         source: (source.clone().map { move it => it.path.clone() }) ?? (project.active_path() ?? ""), source_root: (source.clone().map { move it => it.repo_root.clone() }) ?? "",
         source_branch: (source.and_then { move it => it.branch.clone() }) ?? "", base: u.app.modal.base.clone(), fetch: u.config.flag("git.fetchBase"), copy,
     } })
+    u.keep_prompt(project.id, prompt)
     u.creating = .Some(id.clone())
     u.steps = []
     u.steps_done = 0

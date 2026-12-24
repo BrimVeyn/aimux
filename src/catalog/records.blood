@@ -52,6 +52,8 @@ pub struct ProjectRecord {
     pub active_workspace_id: Option<str> = .None,
     pub default_base_ref: Option<str> = .None,
     pub collapsed: Option<bool> = .None,
+    /// What was asked of a workspace that is not made yet, so that a failure does not lose it.
+    pub workspace_prompt_draft: Option<str> = .None,
     /// As read, without the snapshot and the workspaces.
     pub raw: std.json.Value = .Null,
 }
@@ -192,6 +194,7 @@ pub fn ProjectRecord.read(v: std.json.Value) -> ProjectRecord fails { Unreadable
         active_workspace_id: r.opt("activeWorkspaceId"),
         default_base_ref: r.opt("defaultBaseRef"),
         collapsed: r.opt_bool("collapsed"),
+        workspace_prompt_draft: r.opt("workspacePromptDraft"),
         raw: move raw,
     }
     if !r.ok { fail Unreadable {} }
@@ -216,6 +219,7 @@ pub fn ProjectRecord.to_value(p: ProjectRecord) -> std.json.Value {
     }
     aimux.json.set_opt_text(mut v, "defaultBaseRef", p.default_base_ref)
     aimux.json.set_opt(mut v, "collapsed", if p.collapsed is .Some(b) { .Some(aimux.json.boolean(b)) } else { .None })
+    aimux.json.set_opt_text(mut v, "workspacePromptDraft", p.workspace_prompt_draft)
     aimux.json.set_text(mut v, "updatedAt", p.updated_at)
     aimux.json.set_opt(mut v, "projectSnapshot", p.snapshot)
     v
