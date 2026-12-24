@@ -71,11 +71,15 @@ pub enum Job {
     /// Sees whether the folder of captures has moved on since `stamp`.
     LookForCaptures { setting: str, place: Option<aimux.captures.Place>, stamp: i64 },
     /// Everything the gallery shows.
-    ReadCaptures { setting: str },
+    ReadCaptures { setting: str, tab: str, session: Option<str> },
     /// Makes sure the assistant in `tab` can read the pictures.
     Ready { tab: str, pictures: Vec<str>, text: str },
     ReadMovie { number: u64, path: str },
     DropFrames { dir: str },
+    /// Finds a picture of an assistant's tools, and those around it.
+    FindPicture { number: u64, tab: str, session: Option<str>, which: Which },
+    /// Makes copies with the marks drawn in, for the prompt of `tab`.
+    DrawMarks { tab: str, all: Vec<(str, Vec<aimux.captures.Mark>)> },
 }
 
 pub enum Answer {
@@ -112,6 +116,7 @@ pub enum Answer {
     Gallery { own: Vec<aimux.captures.Capture>, seen: Seen },
     Ready { tab: str, pictures: Vec<str>, text: str, problems: Vec<str> },
     MovieStep { number: u64, doing: str, done: i64 },
+    Pictured { number: u64, found: Pictured },
     Movie { number: u64, read: Result<(aimux.captures.Film, Vec<aimux.captures.Frame>), str> },
     Failed { message: str },
     Found { found: Vec<Found> },
@@ -242,9 +247,13 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
         .TakeCapture { terminal } => .Taken { taken: aimux.captures.take(terminal) },
         .Notify { title, text } => { aimux.captures.notify(title, text); .Nothing }
         .LookForCaptures { setting, place, stamp } => .Captures { setting: setting.clone(), seen: look_for_captures(setting, place, stamp) },
-        .ReadCaptures { setting } => {
+        .ReadCaptures { setting, tab, session } => {
             aimux.captures.prune(aimux.ids.now_ms())
-            .Gallery { own: aimux.captures.list_own(), seen: look_for_captures(setting, .None, 0) }
+            let own = aimux.captures.list_own()
+            // The conversation in front, and whatever was kept of the others.
+            if tab != "" { let _ = aimux.captures.pictures_of(tab, session) }
+            for c in aimux.captures.list_agent(aimux.captures.agent_dir(), "") { own.push(c.clone()) }
+            .Gallery { own, seen: look_for_captures(setting, .None, 0) }
         }
         .Ready { tab, pictures, text } => {
             let out: Vec<str> = []
@@ -255,6 +264,20 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
         .ReadMovie { number, path } => {
             let read = aimux.captures.film_frames(path, { doing, done => tell(.MovieStep { number, doing: doing.clone(), done }) }, { => stopped.load(.Relaxed) >= number })
             .Movie { number, read }
+        }
+        .FindPicture { number, tab, session, which } => .Pictured { number, found: find_picture(tab, session, which) },
+        .DrawMarks { tab, all } => {
+            let pictures: Vec<str> = []
+            let problems: Vec<str> = []
+            let said: Vec<Vec<aimux.captures.Mark>> = []
+            for (path, marks) in all {
+                match if marks.len() == 0 { aimux.captures.ready(path) } else { aimux.captures.marked_copy(path, marks) } {
+                    .Ok(copy) => { pictures.push(copy.clone()); said.push(marks.clone()) }
+                    .Err(why) => problems.push(why.clone()),
+                }
+            }
+            aimux.captures.prune(aimux.ids.now_ms())
+            .Ready { tab: tab.clone(), pictures, text: aimux.captures.about_marks(said), problems }
         }
         .DropFrames { dir } => {
             if dir.starts_with("${aimux.captures.own_dir()}/frames-") { std.sys.Fs.remove_tree(dir) ?? () }

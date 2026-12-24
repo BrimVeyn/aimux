@@ -14,6 +14,8 @@ pub struct Capture {
     pub size: u64 = 0,
     /// aimux took it, so it is aimux's to clean up. The others are the user's files.
     pub own: bool = false,
+    /// The tab whose assistant's tool answered it; empty for the user's own.
+    pub tab: str = "",
 }
 
 /// Where the system leaves captures.
@@ -151,11 +153,14 @@ pub fn prune(now: i64) needs { std.sys.Fs, std.sys.Env } {
     }
 }
 
-pub fn too_old(all: Vec<(i64, str)>, now: i64) -> Vec<str> {
+pub fn too_old(all: Vec<(i64, str)>, now: i64) -> Vec<str> { beyond(all, now, KEPT) }
+
+/// The old ones, and those past the newest `most`.
+fn beyond(all: Vec<(i64, str)>, now: i64, most: u64) -> Vec<str> {
     let sorted = all.clone()
     sorted.sort_by { a, b => b.0.cmp(a.0) }
     let out: Vec<str> = []
-    for i in 0..sorted.len() { if i >= KEPT || now - sorted[i].0 > KEPT_MS { out.push(sorted[i].1.clone()) } }
+    for i in 0..sorted.len() { if i >= most || now - sorted[i].0 > KEPT_MS { out.push(sorted[i].1.clone()) } }
     out
 }
 

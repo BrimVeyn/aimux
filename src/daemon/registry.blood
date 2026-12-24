@@ -17,6 +17,8 @@ pub struct Entry {
     /// What it says, read when somebody needs it.
     pub look: Option<aimux.status.Look> = .None,
     pub look_is_old: bool = false,
+    /// Its program has the whole screen to itself.
+    pub alternate: bool = false,
 }
 
 pub fn Entry.is_attempted(e: Entry) -> bool { e.auto_rename is .Some(s) && s == "attempted" }

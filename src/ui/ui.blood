@@ -68,6 +68,8 @@ pub enum Drag {
     Program { tab: str },
     /// A link in a pane whose program has the mouse and has not heard of the press.
     Link { tab: str, down: aimux.input.Mouse },
+    /// A press on a picture, which opens it if the button comes up there.
+    Picture { tab: str, down: aimux.input.Mouse, listening: bool },
 }
 
 pub struct Selection {
@@ -203,6 +205,9 @@ pub struct Ui {
     pub media: Media = Media {},
     pub share: Share = Share {},
     pub shortcut: Shortcut = Shortcut {},
+    pub viewer: Viewer = Viewer {},
+    pub asked: Vec<Asked> = [],
+    pub rows_offered: bool = false,
     pub pictures: Pictures = Pictures {},
     pub suggestion: Option<Suggestion> = .None,
     /// A message for the commit is asked for then.

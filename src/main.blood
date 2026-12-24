@@ -12,7 +12,7 @@ pub fn main() -> u8 {
         if command == "daemon" {
             return provide { aimux.paths.Posix } { aimux.daemon.run(aimux.hooks.RenameConfig.load()) }
         }
-        if command == "aimux-agent-state" { return aimux.hooks.report_state() }
+        if command == "aimux-agent-state" { return provide { aimux.paths.Posix } { aimux.hooks.report_state() } }
         if command == "shortcut-helper" {
 // Carbon is called by address, which is what takes `Unsafe`; nothing but this process has it.
             return provide { std.Unsafe } { provide { aimux.paths.Posix, std.tasks.PoolTasks, std.os.Libc, aimux.shortcut.Mac } {

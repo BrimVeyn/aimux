@@ -124,6 +124,7 @@ priv fn serve(dir: str, path: str, move link: Link, move rename: aimux.hooks.Ren
     defer { signals.close() ?? () }
     let signal_fd = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { -1 }
     let door = aimux.hooks.Door.open() ?? aimux.hooks.Door.shut()
+    door.pictures_dir = aimux.captures.agent_dir()
     let hook_file = ""
     if door.listener >= 0 {
         hook_file = "$dir/claude-hook.url"
@@ -918,6 +919,7 @@ priv fn Server.on_manager_event(mut s: Server, kind: str, json: str) needs { std
                     s.registry.tabs[at].project = project.clone()
                 }
                 let modes = if f.get("terminalModes") is .Some(m) { aimux.ipc.raw_value(m) } else { aimux.project.DEFAULT_MODES }
+                if s.registry.find(tab) is .Some(at) { s.registry.tabs[at].alternate = modes.contains("\"isAlternateBuffer\":true") }
                 s.tell(.Project { id: project }, .TabRender { tab, viewport, modes })
             }
             "tabExit" => {
@@ -1043,14 +1045,21 @@ priv fn Server.on_prompt(mut s: Server, tab: str, prompt: str, origin: aimux.hoo
     }
 }
 
+/// Where a picture can be drawn between the lines: nowhere unless a terminal that draws them is around aimux.
+priv fn Server.roomy_tabs(s: Server) -> Vec<(str, bool)> needs { std.sys.Env, std.sys.Fs } {
+    if !(s.pictures is .Some(host) && host.draws) || !aimux.config.load().flag("captures.conversation") { return [] }
+    [(t.id.clone(), t.alternate) for t in s.registry.tabs if t.assistant == "claude"]
+}
+
 /// `false` when `fd` does not belong to the hook server.
-priv fn Server.hear_door(mut s: Server, fd: i32) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn Server.hear_door(mut s: Server, fd: i32) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let closed: Vec<i32> = []
     let now = std.sys.Clock.now()
     if fd == s.door.listener {
         s.door.accept(now)
         return true
     }
+    s.door.roomy = s.roomy_tabs()
     let ours = s.door.on_ready(fd, mut closed)
     let events = std.mem.take(mut s.door.events)
     for one in closed { let _ = s.watched.remove(one) }

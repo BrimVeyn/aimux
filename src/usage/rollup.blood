@@ -16,7 +16,7 @@ pub fn claude_home() -> str needs { std.sys.Env } { assistant_home("CLAUDE_CONFI
 pub fn codex_home() -> str needs { std.sys.Env } { assistant_home("CODEX_HOME", ".codex") }
 
 /// Gives `line` each line of a file, reading it a piece at a time: transcripts reach 90 MB.
-priv fn each_line(path: str, line: [u8] -> ()) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn each_line(path: str, line: [u8] -> ()) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let held = std.bytes.Bytes.with_capacity(CHUNK)

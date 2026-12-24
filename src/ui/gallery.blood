@@ -2,7 +2,10 @@
 namespace aimux.ui
 
 pub struct Gallery {
+    /// Those shown, and every one there is.
     pub all: Vec<aimux.captures.Capture> = [],
+    pub every: Vec<aimux.captures.Capture> = [],
+    pub source: Taker = .All,
     pub reading: bool = false,
     /// The paths chosen, in the order they were.
     pub chosen: Vec<str> = [],
@@ -11,6 +14,10 @@ pub struct Gallery {
     pub across: i64 = 1,
     pub down: i64 = 1,
 }
+
+/// Whose captures are shown.
+@derive(Copy, Eq, Show)
+pub enum Taker { All, Mine, Agents }
 
 /// A recording being made into frames, or whose frames are being chosen.
 pub struct Movie {
@@ -47,7 +54,9 @@ const SHOWN: str = "capture|"
 fn Ui.open_captures(mut u: Ui) {
     u.share.gallery = Gallery { reading: true }
     u.app.open_modal(aimux.state.Modal { kind: .Captures })
-    u.start(.ReadCaptures { setting: u.config.text("captures.folder") })
+    let tab = u.app.active.clone() ?? ""
+    let session: Option<str> = if u.app.tab_index(tab) is .Some(i) { u.app.tabs[i].session.clone() } else { .None }
+    u.start(.ReadCaptures { setting: u.config.text("captures.folder"), tab, session })
 }
 
 fn Ui.hear_gallery(mut u: Ui, own: Vec<aimux.captures.Capture>, seen: Seen) {
@@ -61,8 +70,24 @@ fn Ui.hear_gallery(mut u: Ui, own: Vec<aimux.captures.Capture>, seen: Seen) {
         .None => {}
     }
     u.share.gallery.reading = false
-    u.share.gallery.all = aimux.captures.newest(all)
+    all.sort_by { a, b => b.at.cmp(a.at) }
+    u.share.gallery.every = all
+    u.pick_captures()
+}
+
+priv fn Ui.filter_captures(mut u: Ui) {
+    u.share.gallery.source = match u.share.gallery.source { .All => .Mine, .Mine => .Agents, .Agents => .All }
+    u.pick_captures()
+}
+
+/// Shows the captures of the source chosen, and stays on the same one if it is among them.
+priv fn Ui.pick_captures(mut u: Ui) {
+    let at = u.app.modal.selected
+    let on = if at < u.share.gallery.all.len() { u.share.gallery.all[at].path.clone() } else { "" }
+    let source = u.share.gallery.source
+    u.share.gallery.all = u.share.gallery.every.filter { c => match source { .All => true, .Mine => c.tab == "", .Agents => c.tab != "" } }
     u.app.modal.count = u.share.gallery.all.len()
+    u.app.modal.selected = u.share.gallery.all.find_index({ c => c.path == on }) ?? 0
 }
 
 fn Ui.close_captures(mut u: Ui) {
@@ -126,6 +151,7 @@ fn Ui.run_share(mut u: Ui, name: str, way: str) -> bool needs { std.sys.Env } {
         "close-captures" => if here { u.close_captures() },
         "move-capture" => if here { u.move_capture(way) },
         "toggle-capture" => if here { u.toggle_capture(u.app.modal.selected) },
+        "filter-captures" => if u.app.modal.kind is .Captures { u.filter_captures() },
         "send-captures" => if here { u.send_captures() },
         "open-capture-file" => if u.selected_capture() is .Some(path) { u.start(.Run { argv: opener(path), cwd: "", about: "open" }) },
         "copy-capture-path" => if u.selected_capture() is .Some(path) {
@@ -142,6 +168,7 @@ fn Ui.run_share(mut u: Ui, name: str, way: str) -> bool needs { std.sys.Env } {
 
 priv fn Ui.selected_capture(u: Ui) -> Option<str> {
     let at = u.app.modal.selected
+    if u.app.modal.kind is .Picture { return if u.viewer.at < u.viewer.all.len() { .Some(u.viewer.all[u.viewer.at].path.clone()) } else { .None } }
     if u.app.modal.kind is .Recording { return if u.share.movie is .Some(m) { .Some(m.path.clone()) } else { .None } }
     if u.app.modal.kind is .Captures && at < u.share.gallery.all.len() { .Some(u.share.gallery.all[at].path.clone()) } else { .None }
 }
@@ -176,6 +203,7 @@ priv fn flip(mut list: Vec<str>, path: str) {
 }
 
 fn Ui.send_captures(mut u: Ui) {
+    if u.app.modal.kind is .Picture { u.send_viewed(); return }
     if u.app.modal.kind is .Recording { u.send_movie(); return }
     if u.app.modal.selected >= u.share.gallery.all.len() { return }
     let chosen: Vec<aimux.captures.Capture> = []
@@ -201,7 +229,7 @@ priv fn Ui.send_movie(mut u: Ui) {
 // Drawing ------------------------------------------------------------------------------------------
 
 /// The panel both stand in; answers the room inside it.
-priv fn Ui.grid_panel(mut u: Ui, title: str, right: str) -> aimux.state.Rect {
+fn Ui.grid_panel(mut u: Ui, title: str, right: str) -> aimux.state.Rect {
     let p = u.palette()
     let screen = area(0, 0, u.canvas.cols(), u.canvas.rows())
     // Pictures of what is under the panel would show through it.
@@ -251,7 +279,7 @@ priv fn Ui.draw_grid(mut u: Ui, r: aimux.state.Rect, tiles: Vec<Tile>) {
 }
 
 /// The last line of the panel: what is told, and the button.
-priv fn Ui.grid_footer(mut u: Ui, r: aimux.state.Rect, told: str, ink: aimux.theme.Ink, button: str) {
+fn Ui.grid_footer(mut u: Ui, r: aimux.state.Rect, told: str, ink: aimux.theme.Ink, button: str) {
     let p = u.palette()
     let y = r.y + r.h - 1
     let w = if button == "" { 0 } else { std.text.str_width(button).to_i64() + 4 }
@@ -269,16 +297,17 @@ fn Ui.draw_captures(mut u: Ui) {
     let n = g.all.len()
     let chosen = g.chosen.len()
     let at = u.app.modal.selected
-    let count = if n == 0 { "" } else if chosen > 0 { "$chosen chosen · ${at + 1}/$n" } else { "${at + 1}/$n" }
+    let whose = match g.source { .All => "all", .Mine => "mine", .Agents => "from assistants" }
+    let count = if n == 0 { whose } else if chosen > 0 { "$whose · $chosen chosen · ${at + 1}/$n" } else { "$whose · ${at + 1}/$n" }
     let tiles: Vec<Tile> = []
     for c in g.all {
         let film = c.kind is .Recording
         tiles.push(Tile {
             picture: "$SHOWN${c.path}|${c.at}", source: .Small { path: c.path.clone(), film }, mark: if g.chosen.contains(c.path) { "✓" } else { "" },
-            caption: if u.media.draws { age(c.at / 1000, u.now) } else { aimux.captures.spoken(aimux.state.last_part(c.path)) }, right: if film { "▶ recording" } else { "" },
+            caption: if u.media.draws { age(c.at / 1000, u.now) } else { aimux.captures.spoken(aimux.state.last_part(c.path)) }, right: if film { "▶ recording" } else if c.tab != "" { "assistant" } else { "" },
         })
     }
-    let about = if at < n { "${aimux.captures.spoken(u.short_path(g.all[at].path))} · ${show_bytes(g.all[at].size)}" } else { "" }
+    let about = if at < n { "${if g.all[at].tab == "" { aimux.captures.spoken(u.short_path(g.all[at].path)) } else { u.source_of(g.all[at]) }} · ${show_bytes(g.all[at].size)}" } else { "" }
     let reading = g.reading
     let trouble = u.share.trouble.clone()
     let r = u.grid_panel("Captures", count)

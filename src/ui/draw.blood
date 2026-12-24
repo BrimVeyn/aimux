@@ -73,6 +73,8 @@ pub enum Spot {
     /// The toast that offers a new capture.
     TakeOffer,
     SendCaptures,
+    ViewPicture,
+    ViewMark { index: u64 },
     RecordingNote,
     /// The quotas in the status bar.
     Quotas,

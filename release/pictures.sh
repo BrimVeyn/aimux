@@ -77,8 +77,11 @@ run() { printf 'type sh %s/draw %s\\r\n' "$root" "$1"; }
 tab() { aimux tab create --project "$1" --assistant terminal --command /bin/sh --cwd "$root/work" >/dev/null; }
 
 # The shortcut would be the whole system's, and the user's own.
-mkdir -p "$root/home/.config/aimux/pictures"
-printf '[captures]\nshortcut = ""\n' >"$root/home/.config/aimux/pictures/aimux.toml"
+shot='iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAAQklEQVR42u3PsQkAMADDsPz/dPpDIUOLwLtRmkxLHw8AAAAAAAAAAAAAAADgW8D60GYaAAAAAAAAAAAAAAAAAMBlB1LcdDUDtxGcAAAAAElFTkSuQmCC'
+# A capture of the user's own: the same four colours, as large as a screen.
+mkdir -p "$root/home/.config/aimux/pictures" "$root/shots"
+printf '[captures]\nshortcut = ""\nfolder = "%s"\n' "$root/shots" >"$root/home/.config/aimux/pictures/aimux.toml"
+printf '%s' "$shot" | base64 -d >"$root/shots/Screenshot 2026.png"
 
 # The one made last is the one that opens.
 aimux project create two >/dev/null
@@ -112,6 +115,10 @@ note
   echo 'type i'; echo 'type \x17|'; look 'asking what to split with' 900
   echo 'type Terminal'; echo 'wait 300'; echo 'type \r'; echo 'wait 900'; run m; look 'split' 900
   echo 'type \x1a'; echo 'wait 200'; echo 'type \x14'; look 'choosing a theme'; echo 'type \e[B'; echo 'wait 300'; echo 'type \e'; look 'theme put back'
+  echo 'type i'; echo 'type \x17v'; look 'under a toast' 700; echo 'wait 6000'; look 'the toast left'; echo 'type \x1a'; echo 'wait 200'
+  echo 'type \x14'; echo 'wait 300'; echo 'type \e[B\e[B'; echo 'wait 300'; echo 'type \r'; look 'another theme' 900
+  echo 'type i'; echo 'type \x17g'; echo 'wait 1500'; echo 'type v'; look 'large' 1500
+  echo 'type  '; echo 'wait 200'; echo 'type x\r'; look 'with a mark'; echo 'type \e'; echo 'wait 500'; echo 'type \e'; echo 'wait 200'; echo 'type \x1a'; look 'closed again' 800
   echo 'type \x07'; echo 'wait 300'; echo 'type two'; echo 'wait 300'; echo 'type \r'; look 'another project' 900
   echo 'type \x07'; echo 'wait 300'; echo 'type one'; echo 'wait 300'; echo 'type \r'; look 'and back' 900
   echo 'say == bill'; echo 'pictures'
@@ -144,6 +151,13 @@ is 'its own picture under the same id' 'MMMMMMMM@30x4'
 is 'asking what to split with' 'RRRRGGGG@30x2'
 is split "$both"
 is 'theme put back' "$both"
+is 'under a toast' 'RRRRGGGG@30x1 RRRRGGGG@30 MMMMMMMM@66x1 LLLLYYYY@30 MMMMMMMM@66x2'
+r=RRRRRRRRRRRRRRRRRRRRRRRRRRR g=GGGGGGGGGGGGGGGGGGGGGGGGGGG l=LLLLLLLLLLLLLLLLLLLLLLLLLLL y=YYYYYYYYYYYYYYYYYYYYYYYYYYY
+is large "$r$g@24x8 $l@24 ${y%Y}@52x1 $l$y@24x8"
+is 'with a mark' "$r$g@24x8 ${l%L}@24 ${y%YY}@53x1 $l$y@24x8"
+is 'the toast left' "$both"
+is 'another theme' "$both"
+is 'closed again' "$both"
 is 'another project' ''
 is 'and back' "$both"
 is 'after a new interface and a new daemon' "$both"
