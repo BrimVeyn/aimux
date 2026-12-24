@@ -583,6 +583,8 @@ function normal(value: unknown, key = ''): unknown {
   if (typeof value === 'object' && value !== null) {
     return Object.fromEntries(
       Object.entries(value)
+        // Where a tab's program is now, which file links start from: only ours says it.
+        .filter(([k]) => !(k === 'cwd' && 'lines' in value))
         .toSorted(([a], [b]) => a.localeCompare(b))
         .map(([k, v]) => [k, normal(v, k)])
     )
