@@ -1,14 +1,15 @@
 /// What a pane may tell the program inside it.
 ///
-/// `vt` implements more than an aimux pane can deliver: it would accept the Kitty keyboard, Kitty
-/// graphics, sixel and in-band resize protocols, and a program that hears "yes" starts using them
-/// while the UI goes on sending legacy keys and drawing plain cells. So replies are an allowlist,
-/// matching what the xterm.js backend answered.
+/// `vt` implements more than an aimux pane can deliver: it would accept the Kitty keyboard and in-band
+/// resize protocols, and a program that hears "yes" starts using them while the UI goes on sending
+/// legacy keys. So replies are an allowlist, matching what the xterm.js backend answered. Pictures are
+/// owned up to when the terminal around aimux draws them.
 namespace aimux.replies
 
-/// Private modes `vt` implements and an aimux pane does not offer.
+/// Private modes `vt` implements and an aimux pane does not offer. Mouse reports in pixels (1016) are one: the UI
+/// counts in cells.
 priv fn mode_is_hidden(mode: str) -> bool {
-    mode == "1007" || mode == "2027" || mode == "2031" || mode == "2048" || mode == "9001" || mode == "80"
+    mode == "1007" || mode == "2027" || mode == "2031" || mode == "2048" || mode == "9001" || mode == "1016" || mode == "80"
 }
 
 /// The host terminal's colours, as the client sent them in `AIMUX_TERM_COLORS`. A colour that was
@@ -57,14 +58,17 @@ pub fn is_hex(b: u8) -> bool {
 }
 
 /// The bytes to write to the program for `vt`'s `reply`; empty when the pane stays silent.
-pub fn admit(reply: str, colors: HostColors) -> str {
+pub fn admit(reply: str, colors: HostColors, draws: bool) -> str {
     if reply.starts_with("\x1b]") { return color_reply(reply, colors) }
     if reply.starts_with("\x1bP1$$r") || reply.starts_with("\x1bP0$$r") { return reply.clone() }
+    if reply.starts_with("\x1b_G") { return if draws { reply.clone() } else { "" } }
     if !reply.starts_with("\x1b[") { return "" }
     if reply.ends_with("$$y") { return mode_report(reply) }
     if reply.ends_with("R") || reply == "\x1b[0n" { return reply.clone() }
     if reply.ends_with("c") {
-        return if reply.starts_with("\x1b[>") { "\x1b[>0;276;0c" } else { "\x1b[?1;2c" }
+        if reply.starts_with("\x1b[>") { return "\x1b[>0;276;0c" }
+        // 4 is sixel, which ends up among the other pictures.
+        return if draws { "\x1b[?1;2;4c" } else { "\x1b[?1;2c" }
     }
     ""
 }

@@ -1,0 +1,258 @@
+/// Pictures the programs in the panes draw, by the Kitty graphics protocol. `vt` keeps them; here is what a pane says
+/// about them: which ones are on its screen and where (with every screen), their bytes (when asked), what a program
+/// may have read from a file, and how much memory all of it may take.
+///
+/// A program's own ids are reused as it likes, so a picture gets a name that is never given twice in a tab.
+namespace aimux.pictures
+
+/// Bytes of pictures one tab keeps, and as many again of one still arriving. The oldest go first.
+pub const PER_TAB: u64 = 33554432
+pub const OVERALL: u64 = 201326592
+
+/// Pictures said of one screen; a program that places more shows its topmost ones.
+priv const MOST_SHOWN: u64 = 256
+/// Larger ones are not handed on: a small PNG can stand for gigabytes in the terminal that has to unpack it.
+pub const MOST_PIXELS: u64 = 25000000
+pub const LONGEST_SIDE: u32 = 10000
+/// Bytes of a picture in one answer.
+pub const PART: u64 = 196608
+
+/// What the terminal around aimux can do, as the UI reports it.
+@derive(Copy, Eq, Show)
+pub struct Host {
+    pub draws: bool = false,
+    /// Pixels of a cell; 0 when it does not say.
+    pub cell_w: u64 = 0,
+    pub cell_h: u64 = 0,
+}
+
+priv struct Name { image: u32, gen: u64, name: u64 }
+
+/// The names given in one tab, for as long as the pictures are there.
+pub struct Names {
+    priv given: Vec<Name> = [],
+    priv next: u64,
+}
+
+/// `seed` is a time in milliseconds: a tab that comes back under its old id does not reuse the names it gave.
+pub fn Names.new(seed: u64) -> Names { Names { next: seed * 1024 } }
+
+priv fn Names.of(mut n: Names, image: u32, gen: u64) -> u64 {
+    for g in n.given { if g.image == image && g.gen == gen { return g.name } }
+    n.next += 1
+    n.given.push(Name { image, gen, name: n.next })
+    n.next
+}
+
+/// A picture on the screen, in cells from the top left of the view. It may reach past every edge.
+@derive(Eq, Show)
+pub struct Shown {
+    pub name: u64,
+    pub row: i64,
+    pub col: i64,
+    pub rows: u64,
+    pub cols: u64,
+    /// The size of the picture.
+    pub width: u32,
+    pub height: u32,
+    pub part: Part,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Part {
+    /// Those pixels, stretched over the cells.
+    Pixels { x: u32, y: u32, w: u32, h: u32, z: i32 },
+    /// The whole is fitted in `rows` by `cols` cells, and these cells of it are here.
+    Cells { row: u64, col: u64, rows: u64, cols: u64 },
+}
+
+pub fn too_large(w: u32, h: u32) -> bool {
+    w == 0 || h == 0 || w > LONGEST_SIDE || h > LONGEST_SIDE || w.to_u64() * h.to_u64() > MOST_PIXELS
+}
+
+priv fn store(t: vt.Terminal) -> view vt.KittyGraphicsStore { t.sink.kitty }
+
+/// What is on the screen now, from the bottom up.
+pub fn shown(t: vt.Terminal, mut names: Names) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    if t.kitty_image_count() == 0 { return out }
+    names.given.retain { g => t.sink.kitty.images.any({ im => im.id == g.image && im.root_gen == g.gen }) }
+    let alt = t.is_alt_screen()
+    let placed = t.kitty_placements_sorted(alt)
+    let top = (if alt { t.alt.viewport_abs_row(0) } else { t.primary.viewport_abs_row(0) }).to_i64()
+    for p in placed {
+        if p.anchor is .Virtual { continue }
+        let .Some((abs, col)) = position(placed, p, 0) else { continue }
+        let row = abs - top
+        let (rows, cols) = (p.rows.to_u64(), p.cols.to_u64())
+        if rows == 0 || cols == 0 || row >= t.rows().to_i64() || row + rows.to_i64() <= 0 { continue }
+        if col >= t.cols().to_i64() || col + cols.to_i64() <= 0 { continue }
+        let .Some(i) = store(t).get_image(p.image_id) else { continue }
+        let (iw, ih, gen) = (t.sink.kitty.images[i].width, t.sink.kitty.images[i].height, t.sink.kitty.images[i].root_gen)
+        if too_large(iw, ih) || p.src_x >= iw || p.src_y >= ih { continue }
+        let w = std.num.min(if p.src_w == 0 { iw } else { p.src_w }, iw - p.src_x)
+        let h = std.num.min(if p.src_h == 0 { ih } else { p.src_h }, ih - p.src_y)
+        out.push(Shown {
+            name: names.of(p.image_id, gen), row, col, rows, cols, width: iw, height: ih,
+            part: .Pixels { x: p.src_x, y: p.src_y, w, h, z: p.z_index },
+        })
+    }
+    for r in t.kitty_viewport_placeholders() {
+        if joined(mut out, r, t, mut names) { continue }
+        let .Some(i) = store(t).get_image(r.image_id) else { continue }
+        let (iw, ih, gen) = (t.sink.kitty.images[i].width, t.sink.kitty.images[i].height, t.sink.kitty.images[i].root_gen)
+        if too_large(iw, ih) { continue }
+        for p in placed {
+            if !(p.anchor is .Virtual) || p.image_id != r.image_id || (r.placement_id != 0 && p.placement_id != r.placement_id) { continue }
+            let (rows, cols) = (p.rows.to_u64(), p.cols.to_u64())
+            if r.src_row.to_u64() < rows && r.src_col.to_u64() < cols {
+                out.push(Shown {
+                    name: names.of(r.image_id, gen), row: r.row.to_i64(), col: r.col.to_i64(), rows: 1,
+                    cols: std.num.min(r.width_cols.to_u64(), cols - r.src_col.to_u64()), width: iw, height: ih,
+                    part: .Cells { row: r.src_row.to_u64(), col: r.src_col.to_u64(), rows, cols },
+                })
+            }
+            break
+        }
+    }
+    if out.len() > MOST_SHOWN { out = out[out.len() - MOST_SHOWN..out.len()].to_vec() }
+    out
+}
+
+/// Whether the run goes on with the picture already listed for the row above.
+priv fn joined(mut out: Vec<Shown>, r: vt.KittyVirtualRun, t: vt.Terminal, mut names: Names) -> bool {
+    let .Some(i) = store(t).get_image(r.image_id) else { return true }
+    let name = names.of(r.image_id, t.sink.kitty.images[i].root_gen)
+    for k in 0..out.len() {
+        let s = out[k]
+        if s.name != name || s.col != r.col.to_i64() || s.row + s.rows.to_i64() != r.row.to_i64() { continue }
+        if s.part is .Cells { row, col, rows, cols } {
+            let same = col == r.src_col.to_u64() && row + s.rows == r.src_row.to_u64() && r.src_row.to_u64() < rows
+            if same && s.cols == std.num.min(r.width_cols.to_u64(), cols - col) { out[k].rows += 1; return true }
+        }
+    }
+    false
+}
+
+/// The row, counted from the first line of history, and the column. One placed beside another follows it.
+priv fn position(all: Vec<vt.KittyPlacement>, p: vt.KittyPlacement, depth: u64) -> Option<(i64, i64)> {
+    match p.anchor {
+        .Absolute { abs_row, col, .. } => .Some((abs_row.to_i64(), col.to_i64()))
+        .Virtual => .None
+        .Relative { parent_image_id, parent_placement_id, offset_col, offset_row } => {
+            if depth > 8 { return .None }
+            for q in all {
+                if q.image_id != parent_image_id || (parent_placement_id != 0 && q.placement_id != parent_placement_id) { continue }
+                let (row, col) = position(all, q, depth + 1)?
+                return .Some((row + offset_row.to_i64(), col + offset_col.to_i64()))
+            }
+            .None
+        }
+    }
+}
+
+pub fn push_list(mut out: std.bytes.Bytes, list: Vec<Shown>) {
+    out.push_byte('[')
+    for i in 0..list.len() {
+        let s = list[i]
+        if i > 0 { out.push_byte(',') }
+        out.push_str("{\"id\":${s.name},\"row\":${s.row},\"col\":${s.col},\"rows\":${s.rows},\"cols\":${s.cols}")
+        out.push_str(",\"size\":[${s.width},${s.height}]")
+        match s.part {
+            .Pixels { x, y, w, h, z } => out.push_str(",\"pixels\":[$x,$y,$w,$h],\"z\":$z}")
+            .Cells { row, col, rows, cols } => out.push_str(",\"cells\":[$row,$col,$rows,$cols]}")
+        }
+    }
+    out.push_byte(']')
+}
+
+/// A part of a picture as JSON, from `offset` on; `None` when the tab no longer has it.
+pub fn part(t: vt.Terminal, names: Names, name: u64, offset: u64) -> Option<str> {
+    for g in names.given {
+        if g.name != name { continue }
+        for im in t.sink.kitty.images {
+            if im.id != g.image || im.root_gen != g.gen { continue }
+            let head = "{\"width\":${im.width},\"height\":${im.height},\"offset\":$offset"
+            return match im.root {
+                .Png { bytes, .. } => cut(head, "png", bytes.view_of(), offset)
+                .Rgb(bytes) => cut(head, "rgb", bytes.view_of(), offset)
+                .Rgba(bytes) => cut(head, "rgba", bytes.view_of(), offset)
+            }
+        }
+    }
+    .None
+}
+
+priv fn cut(head: str, format: str, all: [u8], offset: u64) -> Option<str> {
+    if offset > all.len { return .None }
+    let end = std.num.min(all.len, offset + PART)
+    .Some("$head,\"format\":\"$format\",\"size\":${all.len},\"data\":\"${std.enc.base64_str(all[offset..end], .Standard)}\"}")
+}
+
+/// Drops the oldest picture; whether there was one.
+pub fn drop_oldest(mut t: vt.Terminal) -> bool {
+    if t.kitty_image_count() == 0 { return false }
+    let id = t.sink.kitty.images[0].id
+    let before = t.kitty_image_count()
+    let at = t.row_id(0)
+    let alt = t.is_alt_screen()
+    let size = t.size()
+    let _ = t.sink.kitty.execute(std.bytes.of_str("a=d,d=I,q=2,i=$id").view_of(), 0, 0, 0, at, alt, size, .None)
+    t.kitty_image_count() < before
+}
+
+// Files ------------------------------------------------------------------------------------------
+
+/// Reads what a program asks to have read. The bytes on a terminal may come from anywhere, a remote machine or a
+/// file that was printed, so this gives away as little as it can: a picture is read where one is expected, raw
+/// pixels only from the directories for temporary files, and every refusal looks the same. Only a file that is
+/// there for this protocol is deleted.
+pub fn load(r: vt.KittyTransferRequest, dirs: Vec<str>) -> Result<Vec<u8>, vt.KittyTransferError> needs { std.sys.Fs } {
+    if r.medium is .SharedMem { return .Err(.Unsupported) }
+    let temporary = is_under(r.path, dirs)
+    let once = r.medium is .TempFile
+    if !r.path.starts_with("/") || r.path.split("/").contains("..") || (once && !(temporary && r.path.contains("tty-graphics-protocol"))) {
+        return .Err(.AccessDenied)
+    }
+    let most = std.num.min(r.max_bytes, PER_TAB)
+    // The whole file has to fit, whatever part of it is wanted.
+    let read: Option<std.bytes.Bytes> = if temporary {
+        if has_link(r.path, dirs) { .None } else { try std.sys.Fs.read_regular_bounded_nofollow(r.path, most) }
+    } else {
+        try std.sys.Fs.read_regular_bounded(r.path, most)
+    }
+    let .Some(bytes) = read else { return .Err(.AccessDenied) }
+    let all = bytes.view_of()
+    if !temporary && !(all.len > 8 && all[0..8] == b"\x89PNG\r\n\x1a\n") { return .Err(.AccessDenied) }
+    if r.offset > all.len { return .Err(.AccessDenied) }
+    let end = if r.size == 0 { all.len } else { std.num.min(all.len, r.offset + std.num.min(r.size, all.len)) }
+    let out: Vec<u8> = all[r.offset..end].to_vec()
+    if once && !r.is_query { std.sys.Fs.remove(r.path) ?? () }
+    .Ok(out)
+}
+
+/// Where temporary files are, under every name macOS has for the place.
+pub fn temporary_dirs() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = ["/tmp/", "/private/tmp/", "/var/tmp/", "/private/var/tmp/", "/dev/shm/"]
+    let own = std.sys.Env.var("TMPDIR") ?? ""
+    if own.starts_with("/") && own.len() > 4 {
+        let dir = if own.ends_with("/") { own.clone() } else { "$own/" }
+        out.push("/private$dir")
+        out.push(move dir)
+    }
+    out
+}
+
+priv fn is_under(path: str, dirs: Vec<str>) -> bool { dirs.any { d => path.len() > d.len() && path.starts_with(d) } }
+
+/// Whether a directory on the way from the temporary one to the file is a link, which could lead anywhere.
+priv fn has_link(path: str, dirs: Vec<str>) -> bool needs { std.sys.Fs } {
+    let from: u64 = 0
+    for d in dirs { if path.starts_with(d) { from = std.num.max(from, d.len()) } }
+    for i in from..path.len() {
+        if path.byte(i) != '/' { continue }
+        let link = try { std.sys.Fs.lstat(path[0..i])?.kind is .Symlink } catch { std.sys.IoError { .. } => true }
+        if link { return true }
+    }
+    false
+}

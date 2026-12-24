@@ -83,5 +83,5 @@ What Claude Code 2.1.358 does, observed in a PTY with `tools/outer.blood` and tr
   first and calls itself `ghostty …` or `kitty…` to the second. `TERM` and `TERM_PROGRAM` do not matter.
 - `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` stands in for both answers, even inside tmux.
   `CLAUDE_CODE_IMAGE_THUMBNAILS=0` turns thumbnails off, and so does `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
-- It sends a PNG of at most 256 pixels a side (`a=T,U=1,q=2,f=100,p=1`) and draws it with Unicode placeholders,
+- It sends a PNG already scaled down to the cells it takes (`a=T,U=1,q=2,f=100,p=1`), drawn by Unicode placeholders,
   so a thumbnail is no source for a full-size view: that is in the transcript (`~/.claude/projects`).
