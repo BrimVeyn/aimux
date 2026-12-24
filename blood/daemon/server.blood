@@ -900,7 +900,8 @@ priv fn Server.on_manager_event(mut s: Server, kind: str, json: str) needs { std
             _ => {}
         }
     } catch {
-        aimux.ipc.Bad { .. } => {}
+        // Not an event this version of the protocol has.
+        aimux.ipc.Bad { .. } => return,
     }
 }
 
