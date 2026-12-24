@@ -75,29 +75,29 @@ config = { file = "turns.log" }
 
 ## `theme`
 
-| Key                                       | Type                  | Default |                                                                                               |
-| ----------------------------------------- | --------------------- | ------- | --------------------------------------------------------------------------------------------- |
-| `theme.initial_id`                        | string                | `aimux` | The theme to start with until you pick one in the app. See [Themes](../guide/themes.md).       |
-| `theme.initial_mode`                      | `"dark"` or `"light"` | none    | Start on the dark or the light side of the theme, until you switch in the app.                |
-| `theme.beta.experimental_syntax_highlight` | boolean               | `false` | Color Claude's code blocks with the aimux theme. See [Themes](../guide/themes.md).             |
+| Key                                        | Type                  | Default |                                                                                                 |
+| ------------------------------------------ | --------------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `theme.initial_id`                         | string                | `aimux` | The theme to start with until you pick one in the app. See [Themes](../guide/themes.md).        |
+| `theme.initial_mode`                       | `"dark"` or `"light"` | none    | Start on the dark or the light side of the theme, until you switch in the app.                  |
+| `theme.beta.experimental_syntax_highlight` | boolean               | `false` | Color Claude's code blocks with the aimux theme. See [Themes](../guide/themes.md).              |
 | `theme.beta.experimental_activity_sprites` | boolean               | `false` | Draw agent activity as small animations. See [Settings](../guide/settings.md#activity-sprites). |
 
 ## `project_bar`
 
-| Key                           | Type    | Default              |                                          |
-| ----------------------------- | ------- | -------------------- | ---------------------------------------- |
+| Key                           | Type    | Default             |                                        |
+| ----------------------------- | ------- | ------------------- | -------------------------------------- |
 | `project_bar.initial_visible` | boolean | as you last left it | Show or hide the project bar at start. |
 
 ## `git_pane`
 
-| Key                                | Type                 | Default             |                                                                                            |
-| ---------------------------------- | -------------------- | ------------------- | ------------------------------------------------------------------------------------------ |
-| `git_pane.initial_file_list_mode`  | `"tree"` or `"flat"` | as you last left it | How the file list is laid out at start.                                                    |
-| `git_pane.initial_tree_compaction` | boolean              | as you last left it | Join folders that hold a single folder.                                                    |
-| `git_pane.initial_diff_mode_ratio` | 0.05 to 0.95         | as you last left it | Share of the width the file list takes in git mode.                                        |
-| `git_pane.path.enabled`            | boolean              | `true`              | Show the folder of each file, not only its name.                                           |
-| `git_pane.diff_count.enabled`      | boolean              | `true`              | Show the lines added and removed beside each file.                                         |
-| `git_pane.icons.enabled`           | boolean              | `true`              | Nerd Font icons for files and folders. Turn off when your font lacks them.                 |
+| Key                                | Type                 | Default             |                                                                                   |
+| ---------------------------------- | -------------------- | ------------------- | --------------------------------------------------------------------------------- |
+| `git_pane.initial_file_list_mode`  | `"tree"` or `"flat"` | as you last left it | How the file list is laid out at start.                                           |
+| `git_pane.initial_tree_compaction` | boolean              | as you last left it | Join folders that hold a single folder.                                           |
+| `git_pane.initial_diff_mode_ratio` | 0.05 to 0.95         | as you last left it | Share of the width the file list takes in git mode.                               |
+| `git_pane.path.enabled`            | boolean              | `true`              | Show the folder of each file, not only its name.                                  |
+| `git_pane.diff_count.enabled`      | boolean              | `true`              | Show the lines added and removed beside each file.                                |
+| `git_pane.icons.enabled`           | boolean              | `true`              | Nerd Font icons for files and folders. Turn off when your font lacks them.        |
 | `git_pane.prefetch_radius`         | 0 to 50              | `5`                 | How many diffs to load ahead on either side of the selected file. `0` loads none. |
 
 Where the git pane sits is not configured here: move it with the right-click menu, and aimux keeps
@@ -105,25 +105,25 @@ the arrangement in `aimux.json`.
 
 ## `status_bar`
 
-| Key                                      | Type                                               | Default               |                                                                                          |
-| ---------------------------------------- | -------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------- |
-| `status_bar.hints`                       | boolean                                            | `true`                | The second row, listing the keys of the current mode.                                    |
-| `status_bar.separator`                   | `"arrow"`, `"round"`, `"slant"`, `"flame"`, `"none"` | `"arrow"`             | The glyph between sections. All but `"none"` need a Nerd Font or a Powerline font.       |
-| `status_bar.ai_usage.enabled`            | boolean                                            | `false`               | The [AI usage indicator](../guide/ai-usage-indicator.md). Off, nothing is asked anywhere. |
-| `status_bar.ai_usage.tools`              | list of `"claude"`, `"codex"`                      | `["claude", "codex"]` | Which to ask and show.                                                                   |
-| `status_bar.ai_usage.poll_seconds`       | 180 to 3600                                        | `180`                 | Seconds between two requests. Claude's endpoint refuses anything faster.                 |
-| `status_bar.ai_usage.claude_plan`        | `"auto"`, `"pro"`, `"max5"`, `"max20"`             | `"auto"`              | Reserved: accepted, and without effect.                                                  |
-| `status_bar.ai_usage.codex_weekly_limit` | number                                             | none                  | Reserved: accepted, and without effect.                                                  |
+| Key                                      | Type                                                 | Default               |                                                                                           |
+| ---------------------------------------- | ---------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------- |
+| `status_bar.hints`                       | boolean                                              | `true`                | The second row, listing the keys of the current mode.                                     |
+| `status_bar.separator`                   | `"arrow"`, `"round"`, `"slant"`, `"flame"`, `"none"` | `"arrow"`             | The glyph between sections. All but `"none"` need a Nerd Font or a Powerline font.        |
+| `status_bar.ai_usage.enabled`            | boolean                                              | `false`               | The [AI usage indicator](../guide/ai-usage-indicator.md). Off, nothing is asked anywhere. |
+| `status_bar.ai_usage.tools`              | list of `"claude"`, `"codex"`                        | `["claude", "codex"]` | Which to ask and show.                                                                    |
+| `status_bar.ai_usage.poll_seconds`       | 180 to 3600                                          | `180`                 | Seconds between two requests. Claude's endpoint refuses anything faster.                  |
+| `status_bar.ai_usage.claude_plan`        | `"auto"`, `"pro"`, `"max5"`, `"max20"`               | `"auto"`              | Reserved: accepted, and without effect.                                                   |
+| `status_bar.ai_usage.codex_weekly_limit` | number                                               | none                  | Reserved: accepted, and without effect.                                                   |
 
 ## `auto_commit`
 
 Generated commit messages; see [Git mode](../guide/git-mode.md#auto-commit).
 
-| Key                              | Type            | Default                                              |                                                 |
-| -------------------------------- | --------------- | ---------------------------------------------------- | ----------------------------------------------- |
-| `auto_commit.enabled`            | boolean         | `false`                                              | Offer a generated message in the commit window. |
-| `auto_commit.timeout_ms`         | 10000 to 300000 | `60000`                                              | How long the assistant may take, in milliseconds. |
-| `auto_commit.models.<assistant>` | string          | `claude-haiku-4-5` for claude, `gpt-5-mini` for codex | The model that writes it, by assistant id.      |
+| Key                              | Type            | Default                                               |                                                   |
+| -------------------------------- | --------------- | ----------------------------------------------------- | ------------------------------------------------- |
+| `auto_commit.enabled`            | boolean         | `false`                                               | Offer a generated message in the commit window.   |
+| `auto_commit.timeout_ms`         | 10000 to 300000 | `60000`                                               | How long the assistant may take, in milliseconds. |
+| `auto_commit.models.<assistant>` | string          | `claude-haiku-4-5` for claude, `gpt-5-mini` for codex | The model that writes it, by assistant id.        |
 
 ## `auto_rename`
 
@@ -131,15 +131,15 @@ Names for tabs and workspaces, from your first prompt; see
 [Projects](../guide/projects.md#automatic-tab-names). The daemon reads these: run
 `aimux restart-daemon` after a change. Your tabs stay.
 
-| Key                               | Type          | Default                                              |                                                                                              |
-| --------------------------------- | ------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `auto_rename.enabled`             | boolean       | `true`                                               | Off, no prompt is sent anywhere to be named.                                                 |
-| `auto_rename.settle_ms`           | 0 to 10000    | `2500`                                               | Quiet time before a name is asked for, so that several opening messages make one name.       |
-| `auto_rename.min_prompt_words`    | 1 to 20       | `3`                                                  | Shorter prompts are answers to a dialog, and are ignored.                                    |
-| `auto_rename.max_attempts`        | 1 to 10       | `3`                                                  | Failures before the name is made from the prompt's own words.                                |
-| `auto_rename.timeout_ms`          | 5000 to 60000 | `15000`                                              | How long the assistant may take, in milliseconds.                                            |
-| `auto_rename.branch_instructions` | string        | empty                                                | Your own rules for generated branch names. See [Workspaces](../guide/workspaces.md).         |
-| `auto_rename.models.<assistant>`  | string        | `claude-haiku-4-5` for claude, `gpt-5-mini` for codex | The model that names, by assistant id.                                                       |
+| Key                               | Type          | Default                                               |                                                                                        |
+| --------------------------------- | ------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `auto_rename.enabled`             | boolean       | `true`                                                | Off, no prompt is sent anywhere to be named.                                           |
+| `auto_rename.settle_ms`           | 0 to 10000    | `2500`                                                | Quiet time before a name is asked for, so that several opening messages make one name. |
+| `auto_rename.min_prompt_words`    | 1 to 20       | `3`                                                   | Shorter prompts are answers to a dialog, and are ignored.                              |
+| `auto_rename.max_attempts`        | 1 to 10       | `3`                                                   | Failures before the name is made from the prompt's own words.                          |
+| `auto_rename.timeout_ms`          | 5000 to 60000 | `15000`                                               | How long the assistant may take, in milliseconds.                                      |
+| `auto_rename.branch_instructions` | string        | empty                                                 | Your own rules for generated branch names. See [Workspaces](../guide/workspaces.md).   |
+| `auto_rename.models.<assistant>`  | string        | `claude-haiku-4-5` for claude, `gpt-5-mini` for codex | The model that names, by assistant id.                                                 |
 
 The first prompt goes to the tab's own assistant as one more model request. Turn this off if prompts
 must not leave the interactive session.
@@ -149,26 +149,26 @@ must not leave the interactive session.
 Repositories nested in a project, shown as one; see
 [Git mode](../guide/git-mode.md#multi-repo-projects).
 
-| Key                    | Type    | Default |                                                                   |
-| ---------------------- | ------- | ------- | ----------------------------------------------------------------- |
-| `multi_repo.enabled`   | boolean | `true`  | Look for them.                                                    |
+| Key                    | Type    | Default |                                                                    |
+| ---------------------- | ------- | ------- | ------------------------------------------------------------------ |
+| `multi_repo.enabled`   | boolean | `true`  | Look for them.                                                     |
 | `multi_repo.max_depth` | 1 to 5  | `1`     | How many levels below the project to look. `1` is its own folders. |
 
 ## `external_editor`
 
 What opens a file from the git pane, the snippet picker and the setup widget.
 
-| Key                        | Type                         | Default                 |                                                                                               |
-| -------------------------- | ---------------------------- | ----------------------- | --------------------------------------------------------------------------------------------- |
-| `external_editor.command`  | string                       | `$VISUAL`, then `$EDITOR` | The program.                                                                                  |
-| `external_editor.kind`     | `"auto"`, `"gui"`, `"tui"` | `"auto"`                | Whether it opens a window of its own (`gui`) or needs a terminal (`tui`).                     |
-| `external_editor.args`     | list of strings              | by program              | Its arguments. `{file}` and `{line}` are replaced.                                |
-| `external_editor.terminal` | list of strings              | none                    | The command that opens a window for a `tui` editor. `{cmd}` is replaced by the command to run in it, `{cwd}` by the folder. Without it, the editor borrows aimux's own terminal. |
+| Key                        | Type                       | Default                   |                                                                                                                                                                                  |
+| -------------------------- | -------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `external_editor.command`  | string                     | `$VISUAL`, then `$EDITOR` | The program.                                                                                                                                                                     |
+| `external_editor.kind`     | `"auto"`, `"gui"`, `"tui"` | `"auto"`                  | Whether it opens a window of its own (`gui`) or needs a terminal (`tui`).                                                                                                        |
+| `external_editor.args`     | list of strings            | by program                | Its arguments. `{file}` and `{line}` are replaced.                                                                                                                               |
+| `external_editor.terminal` | list of strings            | none                      | The command that opens a window for a `tui` editor. `{cmd}` is replaced by the command to run in it, `{cwd}` by the folder. Without it, the editor borrows aimux's own terminal. |
 
 ## `integrations`
 
-| Key                         | Type    | Default |                                                                                           |
-| --------------------------- | ------- | ------- | ----------------------------------------------------------------------------------------- |
+| Key                         | Type    | Default |                                                                                                    |
+| --------------------------- | ------- | ------- | -------------------------------------------------------------------------------------------------- |
 | `integrations.claude_hooks` | boolean | `false` | Learn what Claude Code is doing from its hooks. See [Claude Code](../guide/claude-integration.md). |
 
 ## `snippet_trigger_char` and `snippets`
@@ -176,31 +176,31 @@ What opens a file from the git pane, the snippet picker and the setup widget.
 `snippet_trigger_char` is one character, `":"` by default. Each `[[snippets]]` is a snippet you can
 use but not edit in the app; see [Snippets](../guide/snippets.md).
 
-| Key                           | Type    | Default  |                                                              |
-| ----------------------------- | ------- | -------- | ------------------------------------------------------------ |
-| `snippets.name`               | string  | required | What the picker calls it.                                    |
-| `snippets.text`               | string  | required | What it inserts, with `{{variables}}` and a `$\|` for the cursor. |
-| `snippets.trigger`            | string  | none     | Typed after the trigger character, it expands in place.      |
-| `snippets.vars.<name>.sh`     | string  | required | A shell command whose output replaces `{{name}}`.            |
-| `snippets.vars.<name>.timeout` | number  | `5000`   | How long it may run, in milliseconds.                        |
-| `snippets.vars.<name>.trim`   | boolean | `true`   | Remove white space at the end of its output.                 |
+| Key                            | Type    | Default  |                                                                   |
+| ------------------------------ | ------- | -------- | ----------------------------------------------------------------- |
+| `snippets.name`                | string  | required | What the picker calls it.                                         |
+| `snippets.text`                | string  | required | What it inserts, with `{{variables}}` and a `$\|` for the cursor. |
+| `snippets.trigger`             | string  | none     | Typed after the trigger character, it expands in place.           |
+| `snippets.vars.<name>.sh`      | string  | required | A shell command whose output replaces `{{name}}`.                 |
+| `snippets.vars.<name>.timeout` | number  | `5000`   | How long it may run, in milliseconds.                             |
+| `snippets.vars.<name>.trim`    | boolean | `true`   | Remove white space at the end of its output.                      |
 
 ## `keymaps`
 
-| Key                | Type               | Default   |                                                                                     |
-| ------------------ | ------------------ | --------- | ----------------------------------------------------------------------------------- |
-| `keymaps.leader`   | one key            | `"<C-w>"` | What `<leader>` stands for.                                                         |
-| `keymaps.timeout`  | number above 0     | `300`     | How long the next key of a sequence may take, in milliseconds.                      |
-| `keymaps.<mode>`   | table of bindings  |           | Keys to actions, over the shipped ones. See [Keymaps](../guide/keymaps.md).         |
+| Key               | Type              | Default   |                                                                             |
+| ----------------- | ----------------- | --------- | --------------------------------------------------------------------------- |
+| `keymaps.leader`  | one key           | `"<C-w>"` | What `<leader>` stands for.                                                 |
+| `keymaps.timeout` | number above 0    | `300`     | How long the next key of a sequence may take, in milliseconds.              |
+| `keymaps.<mode>`  | table of bindings |           | Keys to actions, over the shipped ones. See [Keymaps](../guide/keymaps.md). |
 
 A binding is an action, `false`, or a table:
 
-| Member   | Type    |                                                                                   |
-| -------- | ------- | --------------------------------------------------------------------------------- |
-| `action` | string  | Required. The action and its arguments: `"resize-sidebar -2"`.                    |
-| `desc`   | string  | What the help says. Without it, what it says of that action by default.           |
-| `group`  | string  | The name of the group the help lists it under.                                    |
-| `repeat` | boolean | The key works again without the leader for as long as the timeout runs.            |
+| Member   | Type    |                                                                         |
+| -------- | ------- | ----------------------------------------------------------------------- |
+| `action` | string  | Required. The action and its arguments: `"resize-sidebar -2"`.          |
+| `desc`   | string  | What the help says. Without it, what it says of that action by default. |
+| `group`  | string  | The name of the group the help lists it under.                          |
+| `repeat` | boolean | The key works again without the leader for as long as the timeout runs. |
 
 ## `plugins`
 
@@ -208,13 +208,13 @@ One `[[plugins]]` for each plugin you want to load, switch or set from this file
 over the settings screen and the CLI. A plain string is a path: `plugins = ["~/code/pulse"]` does not
 expand `~`, so write the path in full or relative to the config directory.
 
-| Key                    | Type              |                                                                                      |
-| ---------------------- | ----------------- | ------------------------------------------------------------------------------------ |
-| `plugins.path`         | string            | The plugin's directory. Relative paths start at the profile's directory.             |
-| `plugins.id`           | string            | A plugin already linked or installed, by id. One of `path` and `id` is needed.       |
-| `plugins.enabled`      | boolean           | Whether it runs.                                                                     |
-| `plugins.config`       | table             | Values for the settings its manifest declares.                                       |
-| `plugins.keymaps`      | table             | Keys by binding id: `keymaps = { open = "<leader>o", close = false }`. `false` unbinds. |
+| Key               | Type    |                                                                                         |
+| ----------------- | ------- | --------------------------------------------------------------------------------------- |
+| `plugins.path`    | string  | The plugin's directory. Relative paths start at the profile's directory.                |
+| `plugins.id`      | string  | A plugin already linked or installed, by id. One of `path` and `id` is needed.          |
+| `plugins.enabled` | boolean | Whether it runs.                                                                        |
+| `plugins.config`  | table   | Values for the settings its manifest declares.                                          |
+| `plugins.keymaps` | table   | Keys by binding id: `keymaps = { open = "<leader>o", close = false }`. `false` unbinds. |
 
 See [Plugins](../guide/plugins.md).
 

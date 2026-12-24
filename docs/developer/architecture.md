@@ -13,11 +13,11 @@ UI ─────────┐
 aimux tab … ┘
 ```
 
-| Process          | Started as               | Owns                                                             | When it stops                       |
-| ---------------- | ------------------------ | ---------------------------------------------------------------- | ----------------------------------- |
-| UI               | `aimux`                  | The screen, the keyboard, layouts, `aimux.json`                  | Tabs go on running                  |
+| Process          | Started as               | Owns                                                               | When it stops                               |
+| ---------------- | ------------------------ | ------------------------------------------------------------------ | ------------------------------------------- |
+| UI               | `aimux`                  | The screen, the keyboard, layouts, `aimux.json`                    | Tabs go on running                          |
 | Daemon           | `aimux daemon`           | The list of tabs, projects and workspaces, assistant status, hooks | Tabs go on running; the next one finds them |
-| Terminal manager | `aimux terminal-manager` | Every pseudo-terminal, its program and its screen                | Every program ends                  |
+| Terminal manager | `aimux terminal-manager` | Every pseudo-terminal, its program and its screen                  | Every program ends                          |
 
 The UI and the commands start the daemon when there is none, and the daemon the terminal manager. The
 terminal manager does as little as possible, so that it rarely needs replacing: this is why
@@ -30,23 +30,23 @@ one profile and one user. Two profiles share nothing.
 
 Everything is under `blood/`:
 
-| Directory                                   | What is in it                                                                      |
-| ------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `main.blood`                                | The entry: which process or command to be. The version.                             |
-| `ui/`, `state/`, `input/`, `theme/`         | The interface: drawing, what it knows, keys and mouse, colors                       |
-| `git/`, `diff/`                             | Git and `gh`; patches, side-by-side rows, rendered Markdown                         |
-| `settings/`, `usage/`                       | The settings screen; quotas and usage history                                       |
-| `daemon/`                                   | The daemon                                                                          |
-| `status/`                                   | Tells from a screen what an assistant is doing                                      |
-| `hooks/`                                    | Claude Code's hooks, naming tabs and branches                                       |
-| `plugins/`                                  | Runs plugins' programs                                                              |
-| `tm/`                                       | The terminal manager                                                                |
-| `ipc/`                                      | The messages between UI and daemon, and starting a daemon                            |
-| `cli/`                                      | Every command, completion, `doctor`, `update`                                       |
-| `config/`                                   | `aimux.toml`, keys, and the actions there are                                       |
-| `catalog/`                                  | The files aimux writes: projects, preferences, snippets, plugins                    |
-| `core/`                                     | Paths, processes, files, JSON                                                       |
-| `release/`                                  | Archives, `install.sh`, the toolchain, workflows                                    |
+| Directory                           | What is in it                                                    |
+| ----------------------------------- | ---------------------------------------------------------------- |
+| `main.blood`                        | The entry: which process or command to be. The version.          |
+| `ui/`, `state/`, `input/`, `theme/` | The interface: drawing, what it knows, keys and mouse, colors    |
+| `git/`, `diff/`                     | Git and `gh`; patches, side-by-side rows, rendered Markdown      |
+| `settings/`, `usage/`               | The settings screen; quotas and usage history                    |
+| `daemon/`                           | The daemon                                                       |
+| `status/`                           | Tells from a screen what an assistant is doing                   |
+| `hooks/`                            | Claude Code's hooks, naming tabs and branches                    |
+| `plugins/`                          | Runs plugins' programs                                           |
+| `tm/`                               | The terminal manager                                             |
+| `ipc/`                              | The messages between UI and daemon, and starting a daemon        |
+| `cli/`                              | Every command, completion, `doctor`, `update`                    |
+| `config/`                           | `aimux.toml`, keys, and the actions there are                    |
+| `catalog/`                          | The files aimux writes: projects, preferences, snippets, plugins |
+| `core/`                             | Paths, processes, files, JSON                                    |
+| `release/`                          | Archives, `install.sh`, the toolchain, workflows                 |
 
 Tests are in `*_tests.blood` beside what they test.
 

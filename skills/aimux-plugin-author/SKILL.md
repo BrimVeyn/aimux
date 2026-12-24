@@ -24,14 +24,14 @@ not reach the aimux the user is looking at. Pass `--profile <name>`.
 
 ## Choosing what it does
 
-| The plugin should…                                   | Use                                    |
-| ---------------------------------------------------- | -------------------------------------- |
-| do something when asked, from a key or the shell     | `commands`, and `contributes.keymaps`  |
-| show a program one can type in, such as lazygit      | `panes`                                |
-| react to what an agent did, or to tabs and projects  | `hooks`                                |
-| keep a short figure in sight                         | `readouts`, `"place": "status"`        |
-| keep some lines in sight                             | `readouts`, `"place": "panel"`         |
-| ask the user for a value                             | `config`                               |
+| The plugin should…                                  | Use                                   |
+| --------------------------------------------------- | ------------------------------------- |
+| do something when asked, from a key or the shell    | `commands`, and `contributes.keymaps` |
+| show a program one can type in, such as lazygit     | `panes`                               |
+| react to what an agent did, or to tabs and projects | `hooks`                               |
+| keep a short figure in sight                        | `readouts`, `"place": "status"`       |
+| keep some lines in sight                            | `readouts`, `"place": "panel"`        |
+| ask the user for a value                            | `config`                              |
 
 It cannot draw on the screen, add a tab type, a theme or an `aimux` subcommand. A theme is a JSON file in
 the profile, not a plugin. If the request needs one of these, say so rather than approximating it.

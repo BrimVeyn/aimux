@@ -26,18 +26,18 @@ Active profile directory:
 
 ## Files Under the Active Profile Directory
 
-| Path                       | Purpose                                                     |
-| -------------------------- | ----------------------------------------------------------- |
-| `aimux.toml`               | your configuration, optional                                |
-| `aimux.json`               | preferences and state of the interface                      |
-| `aimux-projects.json`      | projects, workspaces and saved tabs                         |
-| `aimux-snippets.json`      | snippets written in the app                                 |
-| `aimux-plugins.json`       | linked and installed plugins, their switches and settings   |
-| `plugins/<id>/`            | installed plugins                                           |
-| `plugins-config/<id>/`     | files a plugin wants you to edit                            |
-| `plugins-state/<id>/`      | what a plugin keeps, and its `plugin.log`                   |
-| `sounds/`                  | your own notification sounds                                |
-| `sprites/`                 | your own activity sprites                                   |
+| Path                   | Purpose                                                   |
+| ---------------------- | --------------------------------------------------------- |
+| `aimux.toml`           | your configuration, optional                              |
+| `aimux.json`           | preferences and state of the interface                    |
+| `aimux-projects.json`  | projects, workspaces and saved tabs                       |
+| `aimux-snippets.json`  | snippets written in the app                               |
+| `aimux-plugins.json`   | linked and installed plugins, their switches and settings |
+| `plugins/<id>/`        | installed plugins                                         |
+| `plugins-config/<id>/` | files a plugin wants you to edit                          |
+| `plugins-state/<id>/`  | what a plugin keeps, and its `plugin.log`                 |
+| `sounds/`              | your own notification sounds                              |
+| `sprites/`             | your own activity sprites                                 |
 
 Any audio file dropped in `sounds/` (`.wav`, `.m4a`, `.mp3`, `.aiff`, `.ogg`,
 `.flac`) is offered alongside the shipped ones under **Settings → Notifications
@@ -62,11 +62,11 @@ Keyed by project id rather than name, so renaming a project keeps its data. See
 
 ## The Installation
 
-| Path                          | Purpose                                      |
-| ----------------------------- | -------------------------------------------- |
-| `~/.local/bin/aimux`          | the program: interface, daemon and CLI       |
-| `~/.local/share/aimux/skills` | the skills `aimux skill list` shows          |
-| `~/.local/share/aimux/sounds` | the shipped notification sounds              |
+| Path                          | Purpose                                |
+| ----------------------------- | -------------------------------------- |
+| `~/.local/bin/aimux`          | the program: interface, daemon and CLI |
+| `~/.local/share/aimux/skills` | the skills `aimux skill list` shows    |
+| `~/.local/share/aimux/sounds` | the shipped notification sounds        |
 
 `aimux update` replaces them. With another `AIMUX_PREFIX` at installation they are
 in its `bin/` and `share/`.

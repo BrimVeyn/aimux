@@ -19,13 +19,13 @@ A theme colors the interface, the diffs, rendered Markdown and code.
 
 Open it with `Ctrl+T` from `navigation` mode. Type to filter.
 
-| Key                             | Action                                       |
-| ------------------------------- | -------------------------------------------- |
-| `↓` / `↑`, `Ctrl+N` / `Ctrl+P`  | Preview the next / previous theme            |
-| `Ctrl+L`                        | Switch between dark and light                |
-| `Ctrl+T`                        | Use the terminal's own background, or not    |
-| `Enter`                         | Keep the theme                               |
-| `Esc`                           | Go back to the theme you had                 |
+| Key                            | Action                                    |
+| ------------------------------ | ----------------------------------------- |
+| `↓` / `↑`, `Ctrl+N` / `Ctrl+P` | Preview the next / previous theme         |
+| `Ctrl+L`                       | Switch between dark and light             |
+| `Ctrl+T`                       | Use the terminal's own background, or not |
+| `Enter`                        | Keep the theme                            |
+| `Esc`                          | Go back to the theme you had              |
 
 What you keep is written to `aimux.json` and comes back at the next start.
 
@@ -70,15 +70,15 @@ A color is one of:
 
 A token you leave out takes the color of `text`.
 
-| Tokens                                                                                                                                                                                  | Used for                   |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `primary`, `secondary`, `accent`, `error`, `warning`, `success`, `info`                                                                                                                 | accents and states         |
-| `text`, `textMuted`, `selectedListItemText`                                                                                                                                             | text                       |
-| `background`, `backgroundPanel`, `backgroundElement`, `backgroundMenu`                                                                                                                  | surfaces                   |
-| `border`, `borderActive`, `borderSubtle`                                                                                                                                                | lines                      |
-| `diffAdded`, `diffRemoved`, `diffContext`, `diffHunkHeader`, `diffHighlightAdded`, `diffHighlightRemoved`, `diffAddedBg`, `diffRemovedBg`, `diffContextBg`, `diffLineNumber`, `diffAddedLineNumberBg`, `diffRemovedLineNumberBg` | diffs    |
-| `markdownText`, `markdownHeading`, `markdownLink`, `markdownLinkText`, `markdownCode`, `markdownBlockQuote`, `markdownEmph`, `markdownStrong`, `markdownHorizontalRule`, `markdownListItem`, `markdownListEnumeration`, `markdownImage`, `markdownImageText`, `markdownCodeBlock` | rendered Markdown |
-| `syntaxComment`, `syntaxKeyword`, `syntaxFunction`, `syntaxVariable`, `syntaxString`, `syntaxNumber`, `syntaxType`, `syntaxOperator`, `syntaxPunctuation`                                 | code                       |
+| Tokens                                                                                                                                                                                                                                                                            | Used for           |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `primary`, `secondary`, `accent`, `error`, `warning`, `success`, `info`                                                                                                                                                                                                           | accents and states |
+| `text`, `textMuted`, `selectedListItemText`                                                                                                                                                                                                                                       | text               |
+| `background`, `backgroundPanel`, `backgroundElement`, `backgroundMenu`                                                                                                                                                                                                            | surfaces           |
+| `border`, `borderActive`, `borderSubtle`                                                                                                                                                                                                                                          | lines              |
+| `diffAdded`, `diffRemoved`, `diffContext`, `diffHunkHeader`, `diffHighlightAdded`, `diffHighlightRemoved`, `diffAddedBg`, `diffRemovedBg`, `diffContextBg`, `diffLineNumber`, `diffAddedLineNumberBg`, `diffRemovedLineNumberBg`                                                  | diffs              |
+| `markdownText`, `markdownHeading`, `markdownLink`, `markdownLinkText`, `markdownCode`, `markdownBlockQuote`, `markdownEmph`, `markdownStrong`, `markdownHorizontalRule`, `markdownListItem`, `markdownListEnumeration`, `markdownImage`, `markdownImageText`, `markdownCodeBlock` | rendered Markdown  |
+| `syntaxComment`, `syntaxKeyword`, `syntaxFunction`, `syntaxVariable`, `syntaxString`, `syntaxNumber`, `syntaxType`, `syntaxOperator`, `syntaxPunctuation`                                                                                                                         | code               |
 
 ## Beta: aimux's colors in Claude's code blocks
 

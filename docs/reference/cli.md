@@ -121,10 +121,10 @@ to the shell's own filename completion.
 
 Flags:
 
-| Flag                        | Meaning                                                                                                                        |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--shell <bash\|zsh\|fish>` | Override `$SHELL` detection when installing.                                                                                   |
-| `--command <invocation>`    | What the script should invoke. Point it at a build you are trying: `--command /path/to/aimux`.                              |
+| Flag                        | Meaning                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| `--shell <bash\|zsh\|fish>` | Override `$SHELL` detection when installing.                                                   |
+| `--command <invocation>`    | What the script should invoke. Point it at a build you are trying: `--command /path/to/aimux`. |
 
 ### Hidden internal commands
 
