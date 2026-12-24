@@ -1,43 +1,7 @@
 // What each comparison does, key by key, and the files it starts from.
-import type { Side } from './ui-side'
+import { captures } from './ui-captures'
+import { catalog, click, type Scenario, start, type Step } from './ui-steps'
 
-const stamp = '2026-01-01T00:00:00.000Z'
-const workspace = (id: string, name: string, path: string, more: object = {}): object => ({
-  branch: 'main',
-  createdAt: stamp,
-  createdByAimux: false,
-  id,
-  name,
-  path,
-  repoRoot: path,
-  source: 'primary',
-  updatedAt: stamp,
-  ...more,
-})
-const project = (id: string, name: string, path: string, opened: string): object => ({
-  activeWorkspaceId: `${id}-w`,
-  createdAt: stamp,
-  id,
-  lastOpenedAt: opened,
-  name,
-  projectPath: path,
-  projectSnapshot: {
-    activeTabId: null,
-    savedAt: stamp,
-    sidebar: { visible: true, width: 28 },
-    tabs: [],
-    version: 1,
-  },
-  updatedAt: stamp,
-  workspaces: [workspace(`${id}-w`, 'main', path)],
-})
-export const catalog = {
-  projects: [
-    project('p1', 'alpha', '@w', '2026-01-03T00:00:00.000Z'),
-    project('p2', 'beta', '@x', '2026-01-02T00:00:00.000Z'),
-  ],
-  version: 2,
-}
 export const bars = {
   left: {
     visible: true,
@@ -57,29 +21,16 @@ export const snippets = {
   version: 1,
 }
 
-export type Step = [name: string, keys: string | ((s: Side) => void | Promise<void>), wait?: string]
 const ESC = '\x1b'
-const click = (x: number, y: number, button = 0): string =>
-  `\x1b[<${button};${x + 1};${y + 1}M\x1b[<${button};${x + 1};${y + 1}m`
 
-const start: Step = ['start', (s) => s.start(), 'Prev|Quit']
 const terminalTab: Step[] = [
   ['new tab list', '\x0e'],
   ['filter terminal', 'term'],
   ['terminal tab', '\r', '$'],
 ]
-export const scenarios: Record<
-  string,
-  {
-    alone?: boolean
-    files?: Record<string, unknown>
-    bars?: string[]
-    /** What git has to say of the project at the end, on our side: a name for it, the question, the answer. */
-    git?: [string, string[], string][]
-    prepare?: (s: Side) => void
-    steps: Step[]
-  }
-> = {
+
+export const scenarios: Record<string, Scenario> = {
+  ...captures,
   activity: {
     steps: [
       start,
@@ -665,7 +616,7 @@ export const scenarios: Record<
       ['daemon lost', (s) => s.loseDaemon()],
       ['back again', async () => Bun.sleep(5000)],
       ['typed', 'echo still here\r'],
-      ['later', async () => Bun.sleep(1500)],
+      ['later', async () => {}],
     ],
   },
   restart: {

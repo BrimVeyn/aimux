@@ -50,6 +50,8 @@ pub fn Ui.mode(u: Ui) -> str {
         .SettingSearch => "modal.settings-search.filtering",
         .SettingText => "modal.setting-text",
         .Quotas => "modal.quotas",
+        .Captures => "modal.captures",
+        .Recording => if u.app.modal.stage == "note" { "modal.recording.note" } else { "modal.recording" },
     }
 }
 
@@ -260,7 +262,7 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
             u.save()
         }
         "confirm-update-selection" => u.confirm_update(),
-        _ => if aimux.keymaps.is_of_plugin(name) { u.toast(.Info, "aimux 2.0 has no plugins: nothing answers to $name") } else if !u.run_settings(name, n) && !u.run_stats(name, n) && !u.run_log(name, n) { let _ = u.run_git(name, first) }
+        _ => if aimux.keymaps.is_of_plugin(name) { u.toast(.Info, "aimux 2.0 has no plugins: nothing answers to $name") } else if !u.run_settings(name, n) && !u.run_stats(name, n) && !u.run_log(name, n) && !u.run_share(name, first) { let _ = u.run_git(name, first) }
     }
 }
 

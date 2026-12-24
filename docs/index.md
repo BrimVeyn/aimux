@@ -20,6 +20,7 @@ New here? Start with [Getting started](getting-started.md). Coming from 1.x? Rea
 - [Settings](guide/settings.md): the settings screen, and which file each one lands in
 - [Projects](guide/projects.md): the picker, the project bar, what is saved
 - [Workspaces](guide/workspaces.md): a git worktree per task, reviewed against its base
+- [Sharing images](guide/sharing-images.md): screenshots and recordings into the prompt
 - [Git mode](guide/git-mode.md): review, stage, commit, push
 - [Keymaps](guide/keymaps.md): key notation, modes, your own keys
 - [Themes](guide/themes.md): the picker, and a theme of your own

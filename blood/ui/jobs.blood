@@ -58,6 +58,16 @@ pub enum Job {
     /// Copies to the system's clipboard.
     Copy { text: str },
     Run { argv: Vec<str>, cwd: str, about: str },
+    /// Has the user draw an area of the screen.
+    TakeCapture { terminal: str },
+    /// Sees whether the folder of captures has moved on since `stamp`.
+    LookForCaptures { setting: str, place: Option<aimux.captures.Place>, stamp: i64 },
+    /// Everything the gallery shows.
+    ReadCaptures { setting: str },
+    /// Makes sure the assistant in `tab` can read the pictures.
+    Ready { tab: str, pictures: Vec<str>, text: str },
+    ReadMovie { number: u64, path: str },
+    DropFrames { dir: str },
 }
 
 pub enum Answer {
@@ -86,6 +96,12 @@ pub enum Answer {
     Expanded { tab: str, text: str, caret: u64 },
     Pruned { count: u64 },
     Update { latest: str },
+    Taken { taken: aimux.captures.Taken },
+    Captures { setting: str, seen: Seen },
+    Gallery { own: Vec<aimux.captures.Capture>, seen: Seen },
+    Ready { tab: str, pictures: Vec<str>, text: str, problems: Vec<str> },
+    MovieStep { number: u64, doing: str, done: i64 },
+    Movie { number: u64, read: Result<(aimux.captures.Film, Vec<aimux.captures.Frame>), str> },
     Failed { message: str },
     Nothing,
 }
@@ -96,7 +112,8 @@ pub fn Job.changes_git(j: Job) -> bool {
     j is .Create { .. } | .Remove { .. } | .Move { .. } | .PruneBranches { .. }
 }
 
-pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
+/// `stopped` holds the number of the last recording nobody waits for any more.
+pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) -> Answer needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
     match job {
         // The dialler has it; see `dial`.
         .Connect { .. } => .Nothing,
@@ -206,6 +223,26 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
         .CheckUpdate => if aimux.cli.newer_release() is .Some(latest) { .Update { latest } } else { .Nothing }
         .Copy { text } => {
             if copy_to_system(text) is .Some(message) { .Failed { message } } else { .Nothing }
+        }
+        .TakeCapture { terminal } => .Taken { taken: aimux.captures.take(terminal) },
+        .LookForCaptures { setting, place, stamp } => .Captures { setting: setting.clone(), seen: look_for_captures(setting, place, stamp) },
+        .ReadCaptures { setting } => {
+            aimux.captures.prune(aimux.ids.now_ms())
+            .Gallery { own: aimux.captures.list_own(), seen: look_for_captures(setting, .None, 0) }
+        }
+        .Ready { tab, pictures, text } => {
+            let out: Vec<str> = []
+            let problems: Vec<str> = []
+            for p in pictures { match aimux.captures.ready(p) { .Ok(path) => out.push(path.clone()), .Err(why) => problems.push(why.clone()) } }
+            .Ready { tab: tab.clone(), pictures: out, text: text.clone(), problems }
+        }
+        .ReadMovie { number, path } => {
+            let read = aimux.captures.film_frames(path, { doing, done => tell(.MovieStep { number, doing: doing.clone(), done }) }, { => stopped.load(.Relaxed) >= number })
+            .Movie { number, read }
+        }
+        .DropFrames { dir } => {
+            if dir.starts_with("${aimux.captures.own_dir()}/frames-") { std.sys.Fs.remove_tree(dir) ?? () }
+            .Nothing
         }
         .Run { argv, cwd, about } => {
             let said = aimux.proc.run(argv, cwd)

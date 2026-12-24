@@ -13,8 +13,9 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { bars, catalog, scenarios, snippets } from './ui-scenarios'
+import { bars, scenarios, snippets } from './ui-scenarios'
 import { say, Side } from './ui-side'
+import { catalog } from './ui-steps'
 
 const args = process.argv.slice(2)
 const option = (name: string): string | undefined => {
@@ -149,6 +150,11 @@ try {
         if (sides.length === 2)
           differences += compare(`${name}/${step}`, sides[0] as Side, sides[1] as Side)
       }
+      for (const x of sides)
+        for (const p of x.problems) {
+          failed++
+          say(`FAIL  ${name}: ${x.name} ${p}`)
+        }
       // What the Blood one did, asked of git: the TypeScript UI is not always there to compare with.
       const mine = sides.find((x) => x.name === 'bl')
       for (const [what, args, wanted] of s.git ?? []) {

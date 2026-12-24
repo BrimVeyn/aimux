@@ -56,6 +56,7 @@ Windows that open over the interface have modes of their own:
 - `modal.rename-tab`, `modal.split-picker`, `modal.flash-jump`
 - `modal.snippet-picker.filtering`, `modal.snippet-editor`
 - `modal.theme-picker.filtering`, `modal.help.filtering`, `modal.quotas`
+- `modal.captures`, `modal.recording`, `modal.recording.note`
 - `modal.settings-search.filtering`, `modal.setting-text`
 - `modal.git-file-filter`, `modal.git-commit`, `modal.git-commit.confirm`,
   `modal.git-commit.generating`
@@ -170,6 +171,9 @@ help views.
 - `Leader+,` - open the settings screen
 - `Leader+o` - open the git log
 - `Leader+u` - open the stats screen
+- `Leader+s` - take a picture of the screen for the assistant
+- `Leader+a` - attach the screenshot or recording that was just saved
+- `Leader+g` - open the captures
 - `Leader+1` through `Leader+9` - switch tabs by index
 
 ### `git-mode`
@@ -191,6 +195,13 @@ Enter with `Ctrl+D` from `navigation`. Leading action keys:
 Navigation and diff scroll keys (`j`/`k`, `Ctrl+N`/`Ctrl+P`, `h`/`l`, arrows,
 `Ctrl+D`/`Ctrl+U`, `Backspace`/`Ctrl+H`/`Ctrl+L`) are documented in
 [`git-mode.md`](git-mode.md).
+
+### Sharing images
+
+`Leader+s`, `Leader+a` and `Leader+g` are the actions `take-capture`, `attach-capture` and `open-captures`,
+in `navigation` and `terminal-input`. The captures have the mode `modal.captures`, the frames of a
+recording `modal.recording`, and its line of text `modal.recording.note`. See
+[Sharing images](sharing-images.md).
 
 ### `git-log`
 
