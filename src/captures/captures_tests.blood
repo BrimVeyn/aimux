@@ -99,3 +99,10 @@ test "the text says when each frame was" {
     assert about_frames("a\nb.mov", 12400, [0, 3200], " look here ") == "Screen recording \"a b.mov\", 0:12.4 long. The 2 images are frames of it, in order: 1 at 0:00.0, 2 at 0:03.2. look here"
     assert about_frames("a.mov", 300, [0], "").ends_with("The image is a frame of it: 1 at 0:00.0.")
 }
+
+test "words in a notification are arguments, not script" {
+    let mac = notify_args(true, "Claude has the capture", "a \" & quit")
+    assert mac[mac.len() - 2] == "Claude has the capture" && mac[mac.len() - 1] == "a \" & quit"
+    assert !(mac[0..mac.len() - 2].any { w => w.contains("quit") })
+    assert notify_args(false, "a", "-b") == ["notify-send", "--app-name=aimux", "--", "a", "-b"]
+}

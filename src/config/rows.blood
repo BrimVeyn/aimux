@@ -19,7 +19,7 @@ pub struct Row {
     pub options: str = "",
 }
 
-pub const ROWS: [Row; 35] = [
+pub const ROWS: [Row; 36] = [
     Row { id: "autoCommit.enabled", path: "auto_commit.enabled", kind: .Flag, fallback: "false" },
     Row { id: "autoCommit.timeoutMs", path: "auto_commit.timeout_ms", kind: .Number, fallback: "60000", min: 10000, max: 300000 },
     Row { id: "autoCommit.models.claude", path: "auto_commit.models.claude", kind: .Text, fallback: "" },
@@ -49,6 +49,7 @@ pub const ROWS: [Row; 35] = [
     Row { id: "integrations.claudeHooks", path: "integrations.claude_hooks", kind: .Flag, fallback: "false" },
     Row { id: "captures.offer", path: "captures.offer", kind: .Flag, fallback: "true" },
     Row { id: "captures.folder", path: "captures.folder", kind: .Text, fallback: "" },
+    Row { id: "captures.shortcut", path: "captures.shortcut", kind: .Text, fallback: "Control+Option+S" },
     Row { id: "notifications.sound", path: "", kind: .Text, fallback: "plane" },
     Row { id: "notifications.volume", path: "", kind: .Number, fallback: "35", min: 0, max: 100 },
     Row { id: "statusBar.separator", path: "status_bar.separator", kind: .Choice, fallback: "arrow", options: "arrow|round|slant|flame|none" },

@@ -5,6 +5,8 @@ namespace aimux.ui
 pub struct Share {
     /// The system's own tool is open, and the tab the picture is for.
     pub taking: Option<str> = .None,
+    /// It was asked for from another application, where the user still is.
+    pub outside: bool = false,
     pub place: Option<aimux.captures.Place> = .None,
     /// The setting `place` came from.
     pub setting: str = "",
@@ -143,7 +145,7 @@ fn Ui.hear_ready(mut u: Ui, tab: str, pictures: Vec<str>, text: str, problems: V
 // Taking -------------------------------------------------------------------------------------------
 
 /// The terminal's name, for a sentence.
-priv fn Ui.terminal_name(u: Ui) -> str {
+fn Ui.terminal_name(u: Ui) -> str {
     match u.media.called {
         "ghostty" => "Ghostty",
         "iTerm.app" => "iTerm2",
@@ -161,13 +163,24 @@ fn Ui.take_capture(mut u: Ui) {
 
 fn Ui.hear_taken(mut u: Ui, taken: aimux.captures.Taken) {
     let tab = u.share.taking.take() ?? ""
+    let outside = u.share.outside
+    u.share.outside = false
     match taken {
         .Cancelled => {}
-        .Refused { why } => u.toasts.push(Toast { tone: .Error, text: why.clone(), since: u.now, stay: 15000 }),
+        .Refused { why } => {
+            u.toasts.push(Toast { tone: .Error, text: why.clone(), since: u.now, stay: 15000 })
+            if outside { u.tell_outside(false, "No capture", why) }
+        }
         .Got { path } => {
-            if u.no_taker(if tab == "" { .None } else { .Some(tab.clone()) }) is .Some(why) {
-                u.toast(.Info, "Kept among the captures: $why")
-            } else { u.hand_over(tab, [path.clone()], "") }
+            let why = u.no_taker(if tab == "" { .None } else { .Some(tab.clone()) })
+            if outside && !u.attached { why = .Some("aimux is not connected to its daemon") }
+            if why is .Some(reason) {
+                u.toast(.Info, "Kept among the captures: $reason")
+                if outside { u.tell_outside(false, "Kept among the captures", reason) }
+            } else {
+                if outside && u.app.tab_index(tab) is .Some(i) { u.tell_outside(true, "${u.tab_label(tab)} has the capture", u.app.tabs[i].title) }
+                u.hand_over(tab, [path.clone()], "")
+            }
         }
     }
 }

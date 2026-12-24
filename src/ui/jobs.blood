@@ -64,6 +64,10 @@ pub enum Job {
     Judge { host: str, places: Vec<aimux.input.Place>, reveal: bool },
     /// Has the user draw an area of the screen.
     TakeCapture { terminal: str },
+    /// Has a helper hold the shortcut; with an empty one, lets go of the helper that ended. See `serve_shortcut`.
+    HoldShortcut { chord: str },
+    /// Shows a notification of the system.
+    Notify { title: str, text: str },
     /// Sees whether the folder of captures has moved on since `stamp`.
     LookForCaptures { setting: str, place: Option<aimux.captures.Place>, stamp: i64 },
     /// Everything the gallery shows.
@@ -101,6 +105,9 @@ pub enum Answer {
     Pruned { count: u64 },
     Update { latest: str },
     Taken { taken: aimux.captures.Taken },
+    ShortcutHelper { chord: str, pid: u64 },
+    Shortcut { chord: str, line: str },
+    ShortcutEnded { chord: str },
     Captures { setting: str, seen: Seen },
     Gallery { own: Vec<aimux.captures.Capture>, seen: Seen },
     Ready { tab: str, pictures: Vec<str>, text: str, problems: Vec<str> },
@@ -121,8 +128,8 @@ pub fn Job.changes_git(j: Job) -> bool {
 /// `stopped` holds the number of the last recording nobody waits for any more.
 pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) -> Answer needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
     match job {
-        // The dialler has it; see `dial`.
-        .Connect { .. } => .Nothing,
+        // Others have these; see `dial` and `serve_shortcut`.
+        .Connect { .. } | .HoldShortcut { .. } => .Nothing,
         .Git { path, about, request } => .Git { path: path.clone(), about: about.clone(), said: aimux.git.answer(request) },
         .Draw { name, source } => .Drawn { name: name.clone(), drawing: draw_source(source) },
         .ReadPdf { key, before, after } => .Pages { pages: compare_pdf(key, before, after) },
@@ -233,6 +240,7 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
         .Look { asks, home } => .Found { found: look(asks, home) }
         .Judge { host, places, reveal } => .Judged { verdict: judge(host, places, reveal) }
         .TakeCapture { terminal } => .Taken { taken: aimux.captures.take(terminal) },
+        .Notify { title, text } => { aimux.captures.notify(title, text); .Nothing }
         .LookForCaptures { setting, place, stamp } => .Captures { setting: setting.clone(), seen: look_for_captures(setting, place, stamp) },
         .ReadCaptures { setting } => {
             aimux.captures.prune(aimux.ids.now_ms())
