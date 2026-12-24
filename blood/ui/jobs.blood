@@ -47,7 +47,7 @@ pub enum Job {
     Create { order: Order },
     /// Asks a model for a title and a branch, and gives them to the workspace.
     Name { project: str, workspace: str, path: str, branch: str, prompt: str, assistant: str, model: Option<str>, rules: str },
-    Remove { project: str, workspace: aimux.catalog.WorkspaceRecord, repo: str, force: bool, close_tabs: bool },
+    Remove { project: str, workspace: aimux.catalog.WorkspaceRecord, repo: str },
     Move { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, stash: bool, keep_conflicts: bool },
     CountChanges { folders: Vec<(str, str)> },
     FindRepos { home: str },
@@ -81,7 +81,7 @@ pub enum Answer {
     NotCreated { workspace: str, reason: str },
     Named { project: str, workspace: str, title: str, branch: Option<str> },
     Removed { project: str, workspace: str },
-    NotRemoved { project: str, workspace: str, reason: str, close_tabs: bool },
+    NotRemoved { project: str, workspace: str, reason: str },
     Moved { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, outcome: aimux.git.Moved },
     Changes { counts: Vec<(str, u64)> },
     Repos { folders: Vec<aimux.state.Directory> },
@@ -166,13 +166,13 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
             }
             .Named { project: project.clone(), workspace: workspace.clone(), title: naming.title.clone(), branch: taken }
         }
-        .Remove { project, workspace, repo, force, close_tabs } => {
+        .Remove { project, workspace, repo } => {
             try {
-                remove(workspace, repo, force)?
+                remove(workspace, repo)?
                 .Removed { project: project.clone(), workspace: workspace.id.clone() }
             } catch {
                 aimux.git.Failed { message } => .NotRemoved {
-                    project: project.clone(), workspace: workspace.id.clone(), reason: message, close_tabs,
+                    project: project.clone(), workspace: workspace.id.clone(), reason: message,
                 }
             }
         }
@@ -302,19 +302,19 @@ priv fn create(o: Order, tell: (move Answer) -> ()) -> aimux.catalog.WorkspaceRe
     }
 }
 
-priv fn remove(w: aimux.catalog.WorkspaceRecord, repo: str, force: bool)
+priv fn remove(w: aimux.catalog.WorkspaceRecord, repo: str)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { aimux.git.Failed } {
     let ours = w.source is .AimuxTemp && w.created_by_aimux
     let inside = aimux.worktrees.is_inside_root(w.path)
     if ours && inside {
         if aimux.files.exists(w.path) {
             aimux.worktrees.check_path(w.path)?
-            aimux.git.remove_worktree(repo, w.path, force)?
+            aimux.git.remove_worktree(repo, w.path, true)?
         } else {
             aimux.git.prune_worktrees(repo)
         }
     } else if w.source is .External {
-        aimux.git.remove_worktree(repo, w.path, force)?
+        aimux.git.remove_worktree(repo, w.path, true)?
     } else if w.source is .AimuxTemp || w.created_by_aimux {
         fail aimux.git.Failed { message: "refusing unsafe workspace delete: ${w.path}" }
     }

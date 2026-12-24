@@ -82,7 +82,7 @@ pub fn Canvas.line(mut c: Canvas, x: i64, y: i64, width: i64, l: Line) {
     let _ = c.bits(x, y, w - right, l.bits)
     let _ = c.bits(x + std.num.max(0, w - right), y, right, l.right)
     if l.spot is .Some(s) { c.spot(area(x, y, w, 1), s.clone()) }
-    for (from, width, s) in l.parts { c.spot(area(if from < 0 { x + w + from } else { x + from }, y, width, 1), s.clone()) }
+    for (from, wide, s) in l.parts { c.spot(area(if from < 0 { x + w + from } else { x + from }, y, wide, 1), s.clone()) }
 }
 
 pub struct ItemText {

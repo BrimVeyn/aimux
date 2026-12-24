@@ -92,30 +92,3 @@ priv fn cut(text: str, at: Vec<Range>) -> Vec<str> {
     out
 }
 
-/// Longer lines are not compared word by word.
-const MAX_WORD_LINE: u64 = 2000
-
-/// The bytes that changed between a removed line and the added one across from it, for a stronger
-/// background. Nothing when the two have too little in common to be the same line edited.
-pub fn changed_words(old: str, new: str) -> (Vec<Range>, Vec<Range>) {
-    let gone: Vec<Range> = []
-    let come: Vec<Range> = []
-    if old.len() > MAX_WORD_LINE || new.len() > MAX_WORD_LINE { return (gone, come) }
-    let a = pieces(old)
-    let b = pieces(new)
-    let kept: u64 = 0
-    for s in script(cut(old, a), cut(new, b)) {
-        match s.op {
-            .Same => { kept += a[s.a].end - a[s.a].start }
-            .Del => push_joined(mut gone, a[s.a])
-            .Add => push_joined(mut come, b[s.b])
-        }
-    }
-    if kept * 3 < std.num.max(old.trim().len(), new.trim().len()) { return ([], []) }
-    (gone, come)
-}
-
-priv fn push_joined(mut out: Vec<Range>, r: Range) {
-    let n = out.len()
-    if n > 0 && out[n - 1].end == r.start { out[n - 1].end = r.end } else { out.push(r) }
-}

@@ -109,8 +109,6 @@ pub struct Modal {
     pub dirty: Option<Vec<(str, u64)>> = .None,
     pub files: Vec<str> = [],
     pub stash: bool = false,
-    pub force: bool = false,
-    pub close_tabs: bool = false,
     pub reason: str = "",
     pub labels: Vec<Label> = [],
     pub version: str = "",

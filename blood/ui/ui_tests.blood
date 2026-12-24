@@ -14,9 +14,10 @@ test "folders and names match by their letters in order" {
 }
 
 test "the clipboard program follows the system and the display" {
-    assert copiers("darwin", false, true).len() == 1 && copiers("darwin", false, true)[0][0] == "pbcopy"
-    assert copiers("linux", false, true)[0][0] == "wl-copy" && copiers("linux", false, false)[0][0] == "xclip"
-    assert copiers("linux", true, true)[0][0] == "clip.exe" && pasters("linux", true, false)[0][0] == "powershell.exe"
+    let mac = Desk { mac: true, wayland: true }
+    assert copiers(mac).len() == 1 && copiers(mac)[0][0] == "pbcopy"
+    assert copiers(Desk { wayland: true })[0][0] == "wl-copy" && copiers(Desk {})[0][0] == "xclip"
+    assert copiers(Desk { wsl: true, wayland: true })[0][0] == "clip.exe" && pasters(Desk { wsl: true })[0][0] == "powershell.exe"
 }
 
 test "text wraps between words and never past the width" {

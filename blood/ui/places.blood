@@ -271,9 +271,9 @@ pub fn Ui.confirm_workspace_name(mut u: Ui) {
 /// What to call a workspace in a sentence.
 fn called(w: aimux.catalog.WorkspaceRecord) -> str { (w.branch ?? w.name).clone() }
 
-pub fn Ui.ask_delete(mut u: Ui, project: str, workspace: str, reason: str, force: bool, close_tabs: bool) {
+pub fn Ui.ask_delete(mut u: Ui, project: str, workspace: str, reason: str) {
     u.app.open_modal(aimux.state.Modal {
-        kind: .DeleteConfirm, about: .Some(workspace.clone()), project: project.clone(), reason: reason.clone(), force, close_tabs,
+        kind: .DeleteConfirm, about: .Some(workspace.clone()), project: project.clone(), reason: reason.clone(),
     })
 }
 
@@ -281,13 +281,12 @@ pub fn Ui.confirm_delete(mut u: Ui) needs { std.sys.Fs } {
     let m = u.app.modal
     let project = m.project.clone()
     let workspace = m.about.clone() ?? ""
-    let force = m.force
-    let close_tabs = m.close_tabs
     u.app.close_modal()
-    u.delete_workspace(project, workspace, force, close_tabs)
+    u.delete_workspace(project, workspace)
 }
 
-fn Ui.delete_workspace(mut u: Ui, project: str, workspace: str, force: bool, close_tabs: bool) needs { std.sys.Fs } {
+/// Its tabs go with it, and so does what was not committed: the user was asked.
+fn Ui.delete_workspace(mut u: Ui, project: str, workspace: str) needs { std.sys.Fs } {
     let .Some(p) = u.app.project_index(project) else { return }
     let all = aimux.state.workspaces_of(u.app.projects[p])
     let .Some(w) = u.app.projects[p].workspace(workspace) else { return }
@@ -299,8 +298,6 @@ fn Ui.delete_workspace(mut u: Ui, project: str, workspace: str, force: bool, clo
         ""
     }
     if why != "" { u.toast(.Error, "Could not delete workspace: $why"); return }
-    let used = u.app.tabs.any { t => t.workspace == .Some(workspace.clone()) }
-    if used && !force && !close_tabs { u.ask_delete(project, workspace, "Its assistant tabs will be closed.", true, false); return }
     // Git has to run from a checkout that will still be there.
     let repo = ""
     for x in all { if repo == "" && x.source is .Primary && aimux.files.exists(x.path) { repo = x.path.clone() } }
@@ -308,7 +305,7 @@ fn Ui.delete_workspace(mut u: Ui, project: str, workspace: str, force: bool, clo
     for x in all { if repo == "" && x.id != w.id && aimux.files.exists(x.path) { repo = x.path.clone() } }
     if repo == "" { repo = w.repo_root.clone() }
     u.deleting.push(workspace.clone())
-    u.start(.Remove { project: project.clone(), workspace: w.clone(), repo, force, close_tabs })
+    u.start(.Remove { project: project.clone(), workspace: w.clone(), repo })
 }
 
 /// Takes a workspace out of the lists, with its tabs.
@@ -371,7 +368,7 @@ fn Ui.moved(mut u: Ui, project: str, source: aimux.catalog.WorkspaceRecord, targ
         .Failed { message } => u.toast(.Error, "Move failed: $message"),
         .Done { files, stashed } => {
             u.open_project(project, .Some(target.id.clone()))
-            if delete_source { u.delete_workspace(project, source.id, true, true) }
+            if delete_source { u.delete_workspace(project, source.id) }
             let note = if stashed { " · target's previous changes stashed (recover with git stash pop)" } else { "" }
             u.toast(.Success, "Moved $from → $to · $files file(s) staged — review & commit$note")
         }

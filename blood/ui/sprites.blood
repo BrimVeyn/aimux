@@ -105,9 +105,9 @@ priv fn gif_first(data: [u8]) -> i64 fails { image.Error } {
 fn Ui.hear_sprites(mut u: Ui, move all: Vec<Sprite>) {
     let out = std.text.Builder.new()
     let id = FIRST_SPRITE
-    for i in 0..all.len() {
-        all[i].first = id
-        for data in all[i].frames.clone() {
+    for s in mut all {
+        s.first = id
+        for data in s.frames.clone() {
             upload(mut out, data, id, false)
             out.push_str("\u{1b}_Ga=p,U=1,i=$id,c=$SPRITE_COLUMNS,r=2,q=2;\u{1b}\\")
             id += 1

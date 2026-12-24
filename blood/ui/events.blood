@@ -274,10 +274,10 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
             u.deleting.retain { id => id != workspace }
             u.drop_workspace(project, workspace)
         }
-        .NotRemoved { project, workspace, reason, close_tabs } => {
+        .NotRemoved { project, workspace, reason } => {
             u.deleting.retain { id => id != workspace }
             if aimux.git.is_forceable(reason) {
-                u.ask_delete(project, workspace, "Deleting anyway discards uncommitted work.", true, close_tabs)
+                u.ask_delete(project, workspace, "Deleting anyway discards uncommitted work.")
             } else {
                 u.toast(.Error, "Could not delete workspace: $reason")
             }

@@ -96,7 +96,7 @@ test "preferences: one bad member costs itself, unknown ones stay" {
     p.set_setting("a", .None)
     p.set_bars(bars)
     assert p.bars() == bars
-    assert p.setting("a") is .None
+    assert !aimux.json.has(aimux.json.get(p.raw, "settings"), "a")
     assert aimux.json.has(p.raw, "later")
 }
 

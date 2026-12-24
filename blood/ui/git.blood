@@ -572,7 +572,7 @@ pub fn Ui.confirm_pull(mut u: Ui) needs { Local } {
     u.git.confirming = false
     let .Some(.Found { pr, .. }) = u.git.pull.clone() else { return }
     match u.cleanup() {
-        "worktree" => if u.removable() is .Some((project, id)) { u.delete_workspace(project, id, true, true) },
+        "worktree" => if u.removable() is .Some((project, id)) { u.delete_workspace(project, id) },
         "branch" => {
             u.git.changing += 1
             u.ask(.Checkout, .Checkout { cwd: u.git.path.clone(), branch: pr.base.clone() })

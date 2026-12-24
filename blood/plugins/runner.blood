@@ -382,13 +382,16 @@ priv fn log(plugin: str, level: str, message: str) needs { std.sys.Env, std.sys.
     o.text("host", "daemon")
     o.text("level", level)
     o.text("message", message)
+    // Where nothing can be written there is nowhere to say so.
+    append_log(plugin, "${o.finish()}\n") ?? ()
+}
+
+priv fn append_log(plugin: str, line: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let path = log_path(plugin)
-    try {
-        std.sys.Fs.make_dir_all(state_dir(plugin))?
-        let size: i64 = try { std.sys.Fs.stat(path)?.len.to_i64() } catch { std.sys.IoError { .. } => 0 }
-        if size > MAX_LOG.to_i64() { std.sys.Fs.rename(path, "$path.1")? }
-        let fd = std.sys.Fs.open(path, .Append)?
-        defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, std.bytes.of_str("${o.finish()}\n").view_of())?
-    } catch { std.sys.IoError { .. } => {} }
+    std.sys.Fs.make_dir_all(state_dir(plugin))?
+    let size: i64 = try { std.sys.Fs.stat(path)?.len.to_i64() } catch { std.sys.IoError { .. } => 0 }
+    if size > MAX_LOG.to_i64() { std.sys.Fs.rename(path, "$path.1")? }
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(line).view_of())?
 }

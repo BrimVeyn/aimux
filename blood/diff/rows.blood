@@ -48,7 +48,7 @@ pub enum RowKind { Header, Fold, Kept, Removed, Added, Pair }
 
 /// One row, or several when a line wraps. `old` and `new` are places in `Patch.old` and `Patch.new`,
 /// -1 where a side shows nothing.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Row {
     pub kind: RowKind,
     pub hunk: u64,

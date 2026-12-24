@@ -127,8 +127,8 @@ pub fn parse_porcelain(output: str, staged: Counts, unstaged: Counts) -> Vec<Fil
         if path.len() == 0 || line.len() < 4 { continue }
         let x: str = line[2..3].clone()
         let y: str = line[3..4].clone()
-        if is_status(x) { out.push(change("staged", x, path, staged, from.clone())) }
-        if is_status(y) { out.push(change("unstaged", y, path, unstaged, from.clone())) }
+        if is_status(x) { out.push(change("staged", x, path, staged, from)) }
+        if is_status(y) { out.push(change("unstaged", y, path, unstaged, from)) }
     }
     out
 }

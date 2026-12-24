@@ -112,7 +112,7 @@ pub fn load_projects() -> Projects needs { std.sys.Env, std.sys.Fs, std.sys.Proc
         issue = .Some("$bad unreadable project record(s) skipped")
     }
     let normal = normalize(move projects)
-    if fresh || changed(normal, before) { let _ = try save_projects(normal) }
+    if fresh || changed(normal, before) { save_projects(normal) ?? () }
     Projects { projects: move normal, issue }
 }
 
