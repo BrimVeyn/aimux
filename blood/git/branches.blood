@@ -58,9 +58,9 @@ pub fn checkout(cwd: str, branch: str) needs { std.sys.Process, std.sys.Env } fa
 
 pub fn prune_worktrees(repo: str) needs { std.sys.Process, std.sys.Env } { let _ = run(repo, ["worktree", "prune"]) }
 
-/// Whether a branch has commits that no other branch, remote or tag has: deleting it loses them.
+/// Whether a branch has commits that no other branch and no remote has: deleting it loses them.
 priv fn has_own_commits(repo: str, branch: str) -> bool needs { std.sys.Process, std.sys.Env } {
-    let out = run(repo, ["rev-list", "-n", "1", "refs/heads/$branch", "--not", "--exclude=$branch", "--branches", "--remotes", "--tags"])
+    let out = run(repo, ["rev-list", "-n", "1", "refs/heads/$branch", "--not", "--exclude=$branch", "--branches", "--remotes"])
     !out.ok() || out.stdout.trim().len() > 0
 }
 

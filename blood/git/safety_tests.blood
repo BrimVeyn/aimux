@@ -112,8 +112,12 @@ test "cleaning up branches keeps the one whose work is nowhere else" {
         let dir = pair("prune")
         defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
         let _ = sh("$dir/t", "git branch aimux/merged; git checkout -qb aimux/own; echo x > x; git add x; git commit -qm x; git checkout -q main")
-        assert prune_orphans("$dir/t") == 1
-        assert sh("$dir/t", "git branch --list 'aimux/*'") == "aimux/own"
+        // A tag does not count, and of two that only have each other one stays.
+        let _ = sh("$dir/t", "git tag kept aimux/own; git checkout -qb aimux/z1; echo z > z; git add z; git commit -qm z; git branch aimux/z2; git checkout -q main")
+        // What a remote has can go.
+        let _ = sh("$dir/t", "git checkout -qb aimux/pushed; echo y > y; git add y; git commit -qm y; git update-ref refs/remotes/origin/pushed HEAD; git checkout -q main")
+        assert prune_orphans("$dir/t") == 3
+        assert sh("$dir/t", "git branch --list 'aimux/*' --format='%(refname:short)'") == "aimux/own\naimux/z2"
     }
 }
 
