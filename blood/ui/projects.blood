@@ -1,0 +1,178 @@
+/// The project list: every project with its workspaces.
+namespace aimux.ui
+
+priv struct Row {
+    height: i64,
+    what: RowOf,
+}
+
+priv enum RowOf {
+    Gap { index: u64 },
+    Project { at: u64 },
+    Workspace { at: u64, record: aimux.catalog.WorkspaceRecord },
+}
+
+pub fn Ui.draw_projects(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let _ = u.canvas.text(r.x + 1, r.y, r.w - 2, "Projects", p.text, PLAIN)
+    let _ = u.canvas.text(r.x + r.w - 2, r.y, 1, "+", p.muted, PLAIN)
+    u.canvas.spot(area(r.x + r.w - 2, r.y, 1, 1), .AddProject)
+
+    let active = (u.app.active_workspace()?.id) ?? ""
+    let rows: Vec<Row> = []
+    let total: i64 = 0
+    let active_at: i64 = 0
+    let active_height: i64 = 1
+    let order = u.app.project_order()
+    for i in 0..order.len() {
+        rows.push(Row { height: 1, what: .Gap { index: i } })
+        rows.push(Row { height: 1, what: .Project { at: order[i] } })
+        total += 2
+        let id = u.app.projects[order[i]].id.clone()
+        for w in u.app.listed_workspaces(order[i]) {
+            let named = (w.branch.clone() ?? "").len() > 0
+            let height: i64 = if named || u.deleting.contains(w.id) { 2 } else { 1 }
+            if w.id == active && u.app.current == .Some(id.clone()) {
+                active_at = total
+                active_height = height
+            }
+            rows.push(Row { height, what: .Workspace { at: order[i], record: w } })
+            total += height
+        }
+    }
+    rows.push(Row { height: 1, what: .Gap { index: order.len() } })
+    total += 1
+
+    let view = area(r.x, r.y + 1, r.w, r.h - 1)
+    u.project_scroll.follow(active, active_at, active_height, view.h, total)
+    u.gaps = []
+    if view.h <= 0 { return }
+    terminal.push_clip(mut u.canvas.grid, u.canvas.within(view))
+    let y = view.y - u.project_scroll.top
+    for row in rows {
+        let line = area(view.x, y, view.w, row.height)
+        y += row.height
+        let shown = line.y + line.h > view.y && line.y < view.y + view.h
+        match row.what {
+            .Gap { index } => {
+                u.gaps.push(line.y)
+                if shown && u.drag is .Project { drop, .. } && drop == .Some(index) {
+                    let bar = ""
+                    for _ in 0..std.num.max(1, line.w) { bar.push("━") }
+                    let _ = u.canvas.text(line.x, line.y, line.w, bar, p.primary, PLAIN)
+                }
+            }
+            .Project { at } => if shown { u.draw_project(at, line) }
+            .Workspace { at, record } => if shown { u.draw_workspace(at, record, line) }
+        }
+    }
+    terminal.pop_clip(mut u.canvas.grid)
+}
+
+priv fn Ui.draw_project(mut u: Ui, at: u64, r: aimux.state.Rect) {
+    let p = u.palette()
+    let id = u.app.projects[at].id.clone()
+    if u.drag is .Project { id: held, .. } && held == id { u.canvas.fill(r, p.element) }
+    u.canvas.spot(r, .Project { id: id.clone() })
+    let folded = (u.app.projects[at].collapsed ?? false)
+    let x = r.x + 1
+    let _ = u.canvas.text(x, r.y, r.w - 2, if folded { "▸ " } else { "▾ " }, p.muted, PLAIN)
+    u.canvas.spot(area(x, r.y, 2, 1), .Fold { id: id.clone() })
+    x += 2
+    x += u.draw_label(x, r.y, r.w - 3, .Workspace { project: id.clone(), workspace: .None })
+    let name = cut(u.app.projects[at].name, r.w - 6)
+    let _ = u.canvas.text(x, r.y, r.x + r.w - 2 - x, name, p.text, PLAIN)
+    let _ = u.canvas.text(r.x + r.w - 2, r.y, 1, "+", p.muted, PLAIN)
+    u.canvas.spot(area(r.x + r.w - 2, r.y, 1, 1), .AddWorkspace { project: id })
+}
+
+/// `1.2k` style, or nothing for zero.
+priv fn signed(sign: str, n: i64) -> str { if n > 0 { "$sign${aimux.state.short_count(n)}" } else { "" } }
+
+priv fn Ui.draw_workspace(mut u: Ui, at: u64, w: aimux.catalog.WorkspaceRecord, r: aimux.state.Rect) {
+    let p = u.palette()
+    let project = u.app.projects[at].id.clone()
+    let here = u.app.current == .Some(project.clone()) && w.id == ((u.app.active_workspace()?.id) ?? "")
+    let does = aimux.state.flags(u.app.workspace_flags, w.id)
+    let leaving = u.deleting.contains(w.id)
+    if here { u.canvas.fill(r, p.element) }
+    u.canvas.spot(r, .Workspace { project: project.clone(), id: w.id.clone() })
+
+    let mark = "  "
+    let mark_ink = p.muted
+    if does.waiting {
+        mark = "? "
+        mark_ink = p.warning
+    } else if does.working {
+        mark = "${u.spinner()} "
+        mark_ink = p.primary
+    } else if does.done {
+        mark = "● "
+        mark_ink = p.success
+    }
+    let drift = Drift {}
+    for (id, d) in u.drift { if id == w.id { drift = d } }
+    let added = signed("+", drift.added)
+    let removed = signed("-", drift.removed)
+    let counts = (added.len() + removed.len()).to_i64() + if added != "" && removed != "" { 1 } else { 0 }
+
+    let _ = u.canvas.text(r.x, r.y, 1, if here { "▌" } else { " " }, p.primary, PLAIN)
+    let _ = u.canvas.text(r.x + 1, r.y, 2, mark, mark_ink, PLAIN)
+    let x = r.x + 3
+    x += u.draw_label(x, r.y, r.w - 4, .Workspace { project, workspace: .Some(w.id.clone()) })
+    let right = r.x + r.w - 1
+    let end = right - counts
+    let room = std.num.max(0, r.w - 4 - if counts > 0 { counts + 1 } else { 0 })
+    let name = cut(w.name, room)
+    let _ = u.canvas.text(x, r.y, end - x, name, if here { p.text } else { p.muted }, if here { BOLD } else { PLAIN })
+    end += u.canvas.text(end, r.y, right - end, added, p.success, PLAIN)
+    if added != "" && removed != "" { end += 1 }
+    let _ = u.canvas.text(end, r.y, right - end, removed, p.error, PLAIN)
+
+    if r.h > 1 {
+        let y = r.y + 1
+        let _ = u.canvas.text(r.x, y, 1, if here { "▌" } else { " " }, p.primary, PLAIN)
+        if leaving {
+            let spin = u.spinner()
+            let _ = u.canvas.text(r.x + 3, y, r.w - 4, "$spin Deleting…", p.error, PLAIN)
+        } else {
+            let branch = cut(w.branch.clone() ?? "", r.w - 6)
+            let _ = u.canvas.text(r.x + 3, y, r.w - 4, "\u{e702} $branch", p.muted, PLAIN)
+        }
+    }
+    let state = if does.waiting { "waiting" } else if !does.working && does.done { "done" } else { "" }
+    u.pulse(w.id, state, r, if here { p.element } else { p.panel })
+}
+
+priv const PULSE: [f64; 14] = [0.5, 0.85, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.78, 0.66, 0.55, 0.45, 0.37, 0.3]
+priv const PULSE_MS: i64 = 50
+
+/// A row that wants attention lights up from the left, then keeps a faint glow.
+priv fn Ui.pulse(mut u: Ui, id: str, state: str, r: aimux.state.Rect, rest: aimux.theme.Ink) {
+    let since = u.now
+    let known = false
+    for i in 0..u.pulses.len() {
+        if u.pulses[i].0 != id { continue }
+        known = true
+        if u.pulses[i].1 != state { u.pulses[i] = (id.clone(), state.clone(), u.now) }
+        since = u.pulses[i].2
+    }
+    // A state already there when the row first shows does not flash.
+    if !known {
+        since = 0
+        u.pulses.push((id.clone(), state.clone(), 0))
+    }
+    if state == "" { return }
+    let frame = (u.now - since) / PULSE_MS
+    let strength = 0.3
+    if frame >= 0 && frame < PULSE.len.to_i64() {
+        strength = PULSE[frame.to_u64()]
+        u.again(PULSE_MS)
+    }
+    let accent = if state == "waiting" { u.themes.palette.warning } else { u.themes.palette.success }
+    let under = rest.over(u.canvas.page)
+    let reach = r.w.to_f64() * 0.6
+    u.canvas.tint(area(r.x, r.y, std.f64.ceil(reach).to_i64(), r.h)) { x =>
+        mix(under, accent.rgb(), 0.4 * strength * (1.0 - x.to_f64() / reach))
+    }
+}

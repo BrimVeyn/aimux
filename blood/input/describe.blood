@@ -80,6 +80,12 @@ const LABELS: [(str, str); 21] = [
     ("restart-prompt", "Restart prompt"),
 ]
 
+/// The name of a mode, or its id when it has none.
+pub fn mode_label(mode: str) -> str {
+    for (id, label) in LABELS { if id == mode { return label.clone() } }
+    mode.clone()
+}
+
 /// A mode's keys, one line per description. With `merge`, other keys for the same description or action join the line.
 pub fn describe(k: aimux.keymaps.Keymaps, mode: str, merge: bool) -> Vec<Described> {
     let out: Vec<Described> = []

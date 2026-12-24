@@ -1,0 +1,198 @@
+/// Lines of styled text: what modals, lists and overlays are made of.
+namespace aimux.ui
+
+pub struct Bit {
+    pub text: str,
+    pub ink: aimux.theme.Ink,
+    pub attr: terminal.Attr = PLAIN,
+    /// A surface under just this piece.
+    pub back: Option<aimux.theme.Ink> = .None,
+}
+
+pub struct Line {
+    pub bits: Vec<Bit> = [],
+    /// Drawn against the right edge.
+    pub right: Vec<Bit> = [],
+    pub fill: Option<aimux.theme.Ink> = .None,
+    pub spot: Option<Spot> = .None,
+    /// Parts of the line that answer on their own: the first cell (counted from the right edge when
+    /// negative) and the width.
+    pub parts: Vec<(i64, i64, Spot)> = [],
+}
+
+pub fn bit(text: str, ink: aimux.theme.Ink) -> Bit { Bit { text: text.clone(), ink } }
+pub fn line(text: str, ink: aimux.theme.Ink) -> Line { Line { bits: [bit(text, ink)] } }
+pub fn blank() -> Line { Line {} }
+
+pub fn width_of(bits: Vec<Bit>) -> i64 {
+    let w: i64 = 0
+    for b in bits { w += std.text.str_width(b.text).to_i64() }
+    w
+}
+
+/// Wraps `text` into lines of one colour.
+pub fn paragraph(text: str, ink: aimux.theme.Ink, width: i64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for l in wrap_text(text, width) { out.push(line(l, ink)) }
+    out
+}
+
+priv fn Canvas.bits(mut c: Canvas, x: i64, y: i64, max: i64, bits: Vec<Bit>) -> i64 {
+    let used: i64 = 0
+    for b in bits {
+        if used >= max { break }
+        if b.back is .Some(ink) {
+            c.fill(area(x + used, y, std.num.min(max - used, std.text.str_width(b.text).to_i64()), 1), ink)
+        }
+        used += c.text(x + used, y, max - used, b.text, b.ink, b.attr)
+    }
+    used
+}
+
+pub fn Canvas.line(mut c: Canvas, x: i64, y: i64, w: i64, l: Line) {
+    if l.fill is .Some(ink) { c.fill(area(x, y, w, 1), ink) }
+    let right = width_of(l.right)
+    let _ = c.bits(x, y, w - right, l.bits)
+    let _ = c.bits(x + std.num.max(0, w - right), y, right, l.right)
+    if l.spot is .Some(s) { c.spot(area(x, y, w, 1), s.clone()) }
+    for (from, width, s) in l.parts { c.spot(area(if from < 0 { x + w + from } else { x + from }, y, width, 1), s.clone()) }
+}
+
+pub struct ItemText {
+    pub lead: Option<Bit> = .None,
+    pub title: Vec<Bit>,
+    pub right: Vec<Bit> = [],
+    pub under: Vec<Bit> = [],
+}
+
+/// A selectable row: a marker, a title, and any lines under it. Everything on the selected row
+/// is drawn in the page colour, the only ink a `primary` fill leaves legible.
+pub fn item(p: aimux.theme.Palette, index: u64, active: bool, move t: ItemText) -> Vec<Line> {
+    let on = p.on_primary
+    let first: Vec<Bit> = [bit(if active { " › " } else { " · " }, if active { on } else { p.muted })]
+    if t.lead is .Some(b) {
+        first.push(bit(b.text, if active { on } else { b.ink }))
+        first.push(bit(" ", p.muted))
+    }
+    for b in t.title { first.push(Bit { text: b.text.clone(), ink: if active { on } else { b.ink }, attr: b.attr }) }
+    let right: Vec<Bit> = []
+    for b in t.right { right.push(bit(b.text, if active { on } else { b.ink })) }
+    if right.len() > 0 { right.push(bit(" ", p.muted)) }
+    let fill: Option<aimux.theme.Ink> = if active { .Some(p.primary) } else { .None }
+    let out: Vec<Line> = [Line { bits: move first, right: move right, fill, spot: .Some(.Option { index }) }]
+    for b in t.under {
+        let ink = if active { on } else { b.ink }
+        out.push(Line { bits: [bit("   ", ink), bit(b.text, ink)], fill, spot: .Some(.Option { index }) })
+    }
+    out
+}
+
+/// Side-by-side choices, the picked one filled.
+pub fn choices(p: aimux.theme.Palette, labels: Vec<(str, Spot)>, picked: u64) -> Line {
+    let out = Line {}
+    let x: i64 = 0
+    for i in 0..labels.len() {
+        if i > 0 {
+            out.bits.push(bit(" ", p.muted))
+            x += 1
+        }
+        let text = "  ${labels[i].0}  "
+        let w = std.text.str_width(text).to_i64()
+        out.parts.push((x, w, labels[i].1.clone()))
+        x += w
+        out.bits.push(if i == picked {
+            Bit { text, ink: p.on_primary, back: .Some(p.primary) }
+        } else {
+            Bit { text, ink: p.muted }
+        })
+    }
+    out
+}
+
+/// A one-line text entry with the caret as a filled cell.
+pub fn entry(p: aimux.theme.Palette, f: aimux.state.Field, hint: str) -> Line {
+    if f.text.len() == 0 {
+        let first = if hint.len() > 0 { hint[0..grapheme_end(hint, 0)].clone() } else { " " }
+        let rest = if hint.len() > 0 { hint[first.len()..hint.len()].clone() } else { "" }
+        return Line { bits: [Bit { text: first, ink: p.on_primary, back: .Some(p.text) }, bit(rest, p.muted)] }
+    }
+    let at = std.num.min(f.at, f.text.len())
+    if at == f.text.len() {
+        return Line { bits: [bit(f.text, p.text), Bit { text: " ", ink: p.on_primary, back: .Some(p.text) }] }
+    }
+    let next = grapheme_end(f.text, at)
+    Line { bits: [
+        bit(f.text[0..at], p.text),
+        Bit { text: f.text[at..next].clone(), ink: p.on_primary, back: .Some(p.text) },
+        bit(f.text[next..f.text.len()], p.text),
+    ] }
+}
+
+/// A text box: a filled surface, padded, at least `rows` lines tall. The caret shows when `active`.
+pub fn text_box(p: aimux.theme.Palette, f: aimux.state.Field, active: bool, hint: str, rows: i64, width: i64) -> Vec<Line> {
+    let inner = width - 2
+    let fill: Option<aimux.theme.Ink> = .Some(p.element)
+    let out: Vec<Line> = [Line { fill }]
+    if !active {
+        let empty = f.text.len() == 0
+        for l in wrap_text(if empty { hint } else { f.text }, inner) { out.push(Line { bits: [bit(" $l", p.muted)], fill }) }
+    } else {
+        // The caret takes a cell of its own at the end of a line.
+        let at = std.num.min(f.at, f.text.len())
+        let ends = at == f.text.len() || f.text.byte(at) == '\n'
+        let shown = if ends { "${f.text[0..at]} ${f.text[at..f.text.len()]}" } else { f.text.clone() }
+        for (from, to) in wrap_ranges(shown, inner) {
+            let bits: Vec<Bit> = [bit(" ", p.text)]
+            if at >= from && at < to {
+                let next = grapheme_end(shown, at)
+                bits.push(bit(shown[from..at], p.text))
+                bits.push(Bit { text: shown[at..next].clone(), ink: p.on_primary, back: .Some(p.text) })
+                bits.push(bit(shown[next..to], p.text))
+            } else {
+                bits.push(bit(shown[from..to], p.text))
+            }
+            out.push(Line { bits: move bits, fill })
+        }
+    }
+    out.push(Line { fill })
+    while out.len().to_i64() < rows + 2 { out.push(Line { fill }) }
+    out
+}
+
+/// A panel in the middle of `bounds`, with the keys of `keys` in the corner.
+pub fn Ui.draw_sheet(mut u: Ui, bounds: aimux.state.Rect, width: i64, lines: Vec<Line>, keys: str) {
+    let p = u.palette()
+    u.canvas.spot(bounds, .Blocked)
+    let w = std.num.min(width, bounds.w)
+    let h = lines.len().to_i64() + 2
+    let x = bounds.x + (bounds.w - w) / 2
+    let y = bounds.y + std.num.max(0, bounds.h - h) / 2
+    u.canvas.fill(area(x, y, w, h), p.panel)
+    for i in 0..lines.len() { u.canvas.line(x + 2, y + 1 + i.to_i64(), w - 4, lines[i]) }
+    if keys != "" { u.draw_keys(bounds, keys) }
+}
+
+priv const KEYS_WIDTH: i64 = 12
+
+/// What the keys do now, in the bottom right corner.
+priv fn Ui.draw_keys(mut u: Ui, bounds: aimux.state.Rect, mode: str) {
+    let p = u.palette()
+    let known = aimux.input.describe(u.config.keymaps, mode, true)
+    let lines: Vec<Line> = []
+    let wide: i64 = 0
+    for d in known {
+        if d.description == "" { continue }
+        let keys = cut(d.keys, KEYS_WIDTH)
+        let pad = ""
+        for _ in 0..KEYS_WIDTH - std.text.str_width(keys).to_i64() { pad.push(" ") }
+        lines.push(line("$keys$pad${d.description}", p.muted))
+        wide = std.num.max(wide, KEYS_WIDTH + std.text.str_width(d.description).to_i64())
+    }
+    if lines.len() == 0 { return }
+    let w = wide + 4
+    let h = lines.len().to_i64() + 2
+    let x = bounds.x + bounds.w - w
+    let y = bounds.y + bounds.h - h
+    u.canvas.fill(area(x, y, w, h), p.element)
+    for i in 0..lines.len() { u.canvas.line(x + 2, y + 1 + i.to_i64(), wide, lines[i]) }
+}

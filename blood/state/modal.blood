@@ -52,10 +52,14 @@ pub struct Pending {
     pub prompt: str,
 }
 
+/// A repository, a linked worktree, or a folder holding several repositories.
+@derive(Copy, Eq, Show)
+pub enum Place { Repo, Worktree, Folder }
+
 @derive(Eq, Show)
 pub struct Directory {
     pub path: str,
-    pub is_git: bool = false,
+    pub kind: Place = .Repo,
 }
 
 pub struct Modal {
@@ -111,7 +115,7 @@ pub fn Modal.text(m: Modal) -> str { if m.part < m.fields.len() { m.fields[m.par
 pub fn Modal.takes_text(m: Modal) -> bool { m.fields.len() > 0 || m.kind is .FlashJump }
 
 /// It is drawn over a view that keeps its place, instead of returning to the panes.
-priv fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump }
+pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump }
 
 /// The status bar calls the ones without a text field `MODAL`.
 pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable }

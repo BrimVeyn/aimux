@@ -75,7 +75,8 @@ pub const TOKENS: [str; 52] = [
     "syntaxString", "syntaxNumber", "syntaxType", "syntaxOperator", "syntaxPunctuation",
 ]
 
-/// The resolved colours. The chrome's own are named; `get` reads any token.
+/// The colours of the chrome. `Themes.token` reads the others.
+@derive(Copy, Eq, Show)
 pub struct Palette {
     pub primary: Ink,
     pub secondary: Ink,
@@ -95,22 +96,21 @@ pub struct Palette {
     pub border_active: Ink,
     /// The page colour whatever the mode: what is legible on a `primary` fill.
     pub on_primary: Ink,
-    all: Vec<Ink>,
 }
 
-pub fn Palette.get(p: Palette, token: str) -> Ink {
+pub fn Themes.token(t: Themes, token: str) -> Ink {
     for i in 0..TOKENS.len {
-        if TOKENS[i] == token { return p.all[i] }
+        if TOKENS[i] == token { return t.all[i] }
     }
-    p.text
+    t.palette.text
 }
 
-priv fn palette_of(move all: Vec<Ink>) -> Palette {
+priv fn palette_of(all: Vec<Ink>) -> Palette {
     Palette {
         primary: all[0], secondary: all[1], accent: all[2], error: all[3], warning: all[4],
         success: all[5], info: all[6], text: all[7], muted: all[8], background: all[10],
         panel: all[11], element: all[12], menu: all[13], border: all[14], border_active: all[15],
-        on_primary: all[10], all: move all,
+        on_primary: all[10],
     }
 }
 
@@ -129,12 +129,13 @@ pub struct Themes {
     pub palette: Palette,
     /// Bumped at each change, so drawing knows to start over.
     pub revision: u64 = 0,
+    all: Vec<Ink> = [],
     loaded: Vec<Loaded> = [],
 }
 
 pub fn Themes.new() -> Themes {
-    let t = Themes { id: "aimux", palette: palette_of(shipped("aimux", false)) }
-    t
+    let all = shipped("aimux", false)
+    Themes { id: "aimux", palette: palette_of(all), all: move all }
 }
 
 priv fn shipped(id: str, light: bool) -> Vec<Ink> {
@@ -191,7 +192,8 @@ priv fn Themes.refresh(mut t: Themes) {
     let all: Vec<Ink> = []
     for l in t.loaded { if l.id == t.id { all = if t.light { l.light.clone() } else { l.dark.clone() } } }
     if all.len() == 0 { all = shipped(t.id, t.light) }
-    t.palette = palette_of(move all)
+    t.palette = palette_of(all)
+    t.all = move all
     if t.transparent { t.palette.background = CLEAR }
     t.revision += 1
 }
