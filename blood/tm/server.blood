@@ -127,7 +127,7 @@ priv fn Server.timeout(s: Server, now: u64) -> Option<u64> {
 }
 
 /// Serves until a signal arrives, or nobody has needed this process for the whole idle grace.
-priv fn Server.loop_until_done(mut s: Server, signal_fd: i32) needs { std.sys.Poll, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn Server.loop_until_done(mut s: Server, signal_fd: i32) needs { aimux.paths.Posix, std.sys.Poll, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     loop {
         let wait = s.timeout(std.sys.Clock.now())

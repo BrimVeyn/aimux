@@ -58,6 +58,10 @@ pub enum Job {
     /// Copies to the system's clipboard.
     Copy { text: str },
     Run { argv: Vec<str>, cwd: str, about: str },
+    /// Finds out which texts name a file.
+    Look { asks: Vec<Ask>, home: str },
+    /// Decides how the first of these files that is there may be opened.
+    Judge { host: str, places: Vec<aimux.input.Place>, reveal: bool },
 }
 
 pub enum Answer {
@@ -87,6 +91,8 @@ pub enum Answer {
     Pruned { count: u64 },
     Update { latest: str },
     Failed { message: str },
+    Found { found: Vec<Found> },
+    Judged { verdict: Verdict },
     Nothing,
 }
 
@@ -96,7 +102,7 @@ pub fn Job.changes_git(j: Job) -> bool {
     j is .Create { .. } | .Remove { .. } | .Move { .. } | .PruneBranches { .. }
 }
 
-pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
+pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
     match job {
         // The dialler has it; see `dial`.
         .Connect { .. } => .Nothing,
@@ -207,6 +213,8 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
         .Copy { text } => {
             if copy_to_system(text) is .Some(message) { .Failed { message } } else { .Nothing }
         }
+        .Look { asks, home } => .Found { found: look(asks, home) }
+        .Judge { host, places, reveal } => .Judged { verdict: judge(host, places, reveal) }
         .Run { argv, cwd, about } => {
             let said = aimux.proc.run(argv, cwd)
             if said.ok() || about == "" { return .Nothing }

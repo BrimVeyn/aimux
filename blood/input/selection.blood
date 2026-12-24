@@ -1,4 +1,4 @@
-/// Selecting text in a pane with the mouse, and finding the links in it.
+/// Selecting text in a pane with the mouse.
 namespace aimux.input
 
 /// `row` counts from the top of the scrollback, so a position stays on its text while the view scrolls.
@@ -152,42 +152,6 @@ priv fn Rows.wraps_next(r: Rows, row: i64) -> bool { if r.get(row + 1) is .Some(
 pub fn Span.columns(s: Span, row: i64, width: i64) -> Option<(i64, i64)> {
     if row < s.start.row || row > s.end.row { return .None }
     .Some((if row == s.start.row { s.start.col } else { 0 }, if row == s.end.row { s.end.col } else { width }))
-}
-
-priv fn ends_url(b: u8) -> bool { b <= 32 || b == '<' || b == '>' || b == '"' || b == '\'' || b == '`' }
-priv fn is_prose(b: u8) -> bool {
-    b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == ')' || b == ']' || b == '}'
-}
-
-/// The link under a column: what the program marked as one, else an address written out in the text.
-pub fn link_at(line: aimux.ipc.Line, col: i64) -> Option<str> {
-    let start: i64 = 0
-    let text = ""
-    let at: Option<u64> = .None
-    for s in line.spans {
-        let w = std.text.str_width(s.text).to_i64()
-        if col >= start && col < start + w && s.link is .Some(url) { return .Some(url.clone()) }
-        start += w
-    }
-    let i: i64 = 0
-    for c in cells(line) {
-        if i == col { at = .Some(text.len()) }
-        text = "$text$c"
-        i += 1
-    }
-    let .Some(byte) = at else { return .None }
-    let from: u64 = 0
-    while (try std.text.find_from(text, "http", from)).ok() is .Some(s) {
-        from = s + 4
-        let rest = text[s..text.len()].clone()
-        if !rest.starts_with("http://") && !rest.starts_with("https://") { continue }
-        let end = s
-        while end < text.len() && !ends_url(text.byte(end)) { end += 1 }
-        while end > s && is_prose(text.byte(end - 1)) { end -= 1 }
-        if byte >= s && byte < end { return .Some(text[s..end].clone()) }
-        from = std.num.max(from, end)
-    }
-    .None
 }
 
 /// Counts quick clicks on one place, up to three.

@@ -30,7 +30,9 @@ pub fn editor_args(template: Vec<str>, file: str, line: Option<str>) -> Vec<str>
 }
 
 /// Opens `path` for editing. Answers what is wrong when it cannot.
-pub fn Ui.edit(mut u: Ui, path: str, cwd: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+pub fn Ui.edit(mut u: Ui, path: str, cwd: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } { u.edit_at(path, .None, cwd) }
+
+pub fn Ui.edit_at(mut u: Ui, path: str, line: Option<str>, cwd: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let command = u.config.text("externalEditor.command").trim().clone()
     if command == "" { command = aimux.env.get("VISUAL") ?? "" }
     if command == "" { command = aimux.env.get("EDITOR") ?? "" }
@@ -40,7 +42,7 @@ pub fn Ui.edit(mut u: Ui, path: str, cwd: str) -> Option<str> needs { std.sys.En
     let name = aimux.state.last_part(program)
     let argv: Vec<str> = words.clone()
     let template = if u.config.editor_args is .Some(a) { a.clone() } else { usual_args(name) }
-    for a in editor_args(template, path, .None) { argv.push(a.clone()) }
+    for a in editor_args(template, path, line) { argv.push(a.clone()) }
     if !on_path(program) { return .Some("editor not found in PATH: $program") }
     let kind = u.config.text("externalEditor.kind")
     if kind == "gui" || kind != "tui" && (WINDOWED.any { w => w == name }) {

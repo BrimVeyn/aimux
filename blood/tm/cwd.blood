@@ -1,0 +1,27 @@
+/// Where the program in a terminal is working, for the paths it prints.
+namespace aimux.cwd
+
+/// `PROC_PIDVNODEPATHINFO`, and where its answer holds the path: behind a `vnode_info`.
+const PATHS: i32 = 9
+const PATHS_SIZE: u64 = 2352
+const PATH_AT: u64 = 152
+const PATH_MAX: u64 = 1024
+
+/// The directory of the program in front on this terminal, or nothing when the system will not say.
+pub fn of(fd: i32) -> Option<str> needs { aimux.paths.Posix, std.sys.Fs } {
+    let pid = aimux.paths.Posix.tcgetpgrp(fd)
+    if pid <= 0 { .None } else { of_process(pid) }
+}
+
+priv fn of_process(pid: i32) -> Option<str> needs { aimux.paths.Posix, std.sys.Fs } {
+    if std.os.target() != .MacOs {
+        return (try std.sys.Fs.read_link("/proc/$pid/cwd")).ok()
+    }
+    let out: [u8; 2352] = [0; 2352]
+    let n = aimux.paths.Posix.proc_pidinfo(pid, PATHS, 0, mut out)
+    if n < PATHS_SIZE.to_i32() { return .None }
+    let end = PATH_AT
+    while end < PATH_AT + PATH_MAX && out[end] != 0 { end += 1 }
+    if end == PATH_AT { return .None }
+    (try std.text.from_utf8_slice(out[PATH_AT..end])).ok()
+}

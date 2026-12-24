@@ -143,9 +143,9 @@ priv fn Manager.leave(mut m: Manager, pane: u64, announce: bool, deadline: u64) 
 }
 
 /// Projects the screens that are due and lets go of the programs that are done.
-pub fn Manager.tick(mut m: Manager, now: u64) needs { pty.PtySys, std.os.Libc } {
+pub fn Manager.tick(mut m: Manager, now: u64) needs { pty.PtySys, std.os.Libc, aimux.paths.Posix, std.sys.Fs } {
     for i in 0..m.panes.len_linear() {
-        if m.panes[i].render_at is .Some(at) && at <= now { m.render(i) }
+        if m.panes[i].render_at is .Some(at) && at <= now { m.panes[i].find_cwd(); m.render(i) }
     }
     let i: u64 = 0
     while i < m.leaving.len_linear() {

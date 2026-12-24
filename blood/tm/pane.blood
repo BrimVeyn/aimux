@@ -84,6 +84,8 @@ pub struct Pane {
     /// The snapshot and modes last sent, as JSON: a render goes out only when either changes.
     pub viewport: str = "",
     pub modes: str = "",
+    /// Where the program works, as last heard.
+    priv cwd: str = "",
 }
 
 /// What a read left behind.
@@ -121,6 +123,7 @@ pub fn Pane.spawn(project: str, tab: str, launch: Launch) -> Pane needs { pty.Pt
         term: new_terminal(cols, rows),
         tracker: aimux.tracker.Tracker.new(),
         colors: move colors,
+        cwd: launch.cwd.clone(),
         outbox: std.bytes.Bytes.new(),
     }
 }
@@ -194,11 +197,22 @@ pub fn Pane.scroll_to_bottom(mut p: Pane) {
     p.term.scroll(.Bottom)
 }
 
+/// Asks where the program works now.
+pub fn Pane.find_cwd(mut p: Pane) needs { aimux.paths.Posix, std.sys.Fs } {
+    if aimux.cwd.of(p.fd) is .Some(at) { p.cwd = at }
+}
+
 /// Projects the screen; returns whether it differs from what was last sent.
 pub fn Pane.project_screen(mut p: Pane) -> bool {
     p.render_at = .None
     let shot = std.bytes.Bytes.new()
     aimux.snapshot.push_snapshot(mut shot, mut p.term, p.tracker.cursor)
+    let head = std.bytes.Bytes.new()
+    head.push_str("{\"cwd\":")
+    std.json.push_str(mut head, p.cwd)
+    head.push_byte(',')
+    head.push_bytes(shot.view_of()[1..shot.len()])
+    shot = move head
     let modes = std.bytes.Bytes.new()
     aimux.snapshot.push_modes(mut modes, p.term, p.tracker.alt_scroll)
     if std.bytes.eq(shot.view_of(), p.viewport) && std.bytes.eq(modes.view_of(), p.modes) { return false }

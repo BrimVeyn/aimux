@@ -37,6 +37,8 @@ pub enum ModalKind {
 pub enum Target {
     Workspace { project: str, workspace: Option<str> },
     Tab { tab: str },
+    /// A link in the active pane.
+    Link { index: u64 },
 }
 
 @derive(Eq, Show)
@@ -385,6 +387,11 @@ pub fn App.open_flash_jump(mut a: App) {
             targets.push(.Tab { tab: a.tabs[i].id.clone() })
         }
     }
+    a.open_labels(names, targets)
+}
+
+/// Labels these places, named in the same order.
+pub fn App.open_labels(mut a: App, names: Vec<str>, targets: Vec<Target>) {
     let texts = assign_labels(names)
     let labels: Vec<Label> = []
     for i in 0..texts.len() { labels.push(Label { text: texts[i].clone(), target: targets[i].clone() }) }

@@ -266,6 +266,7 @@ left out.
 | `exit-settings`                          |                                  | Close settings                     |
 | `exit-stats`                             |                                  | Close stats                        |
 | `expand-git-selection`                   |                                  | Expand folder                      |
+| `follow-link`                            |       | Follow link|
 | `focus-pane`                             | `left\|right\|up\|down`          | Focus left, Focus down, Focus up   |
 | `git-commit-auto-accept`                 |                                  | Stage all + commit                 |
 | `git-commit-cancel`                      |                                  | Cancel                             |

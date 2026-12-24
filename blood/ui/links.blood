@@ -1,0 +1,408 @@
+/// Following the links in the panes: which text is one, what a click on it does, and its label.
+namespace aimux.ui
+
+/// How long what the disk said of a path is believed.
+const BELIEVED_MS: i64 = 3000
+/// A disk that does not answer for this long is asked once more beside the first time, and no more.
+const PATIENCE_MS: i64 = 5000
+const MOST_ASKED: u64 = 2
+const MOST_KNOWN: u64 = 1024
+const MOST_LABELS: u64 = 52
+/// Labels that take longer to find are not wanted any more.
+const LABELS_MS: i64 = 2000
+
+/// Whether one of these places is there.
+pub struct Ask {
+    pub key: str,
+    /// Where relative paths may start.
+    pub bases: Vec<str>,
+    pub places: Vec<aimux.input.Place>,
+}
+
+/// Which of the places it was, and its whole path.
+pub struct Found {
+    pub key: str,
+    pub place: Option<(u64, str)>,
+}
+
+/// A link on screen. A file has one place then, a whole path.
+pub struct Linked {
+    pub aim: aimux.input.Aim,
+    pub sure: bool,
+    /// Its cells, counted from the pane's corner.
+    pub spans: Vec<aimux.input.Span>,
+}
+
+pub struct Links {
+    priv known: Vec<(Found, i64)> = [],
+    /// To be asked in one go.
+    priv wanted: Vec<Ask> = [],
+    /// Jobs under way, and when the last one began.
+    priv asked: u64 = 0,
+    priv asked_at: i64 = 0,
+    /// Labels were wanted then, and are not up yet.
+    priv labels_at: Option<i64> = .None,
+    /// What the labels lead to, and the pane they are on.
+    priv labelled: Vec<Linked> = [],
+    priv labelled_on: str = "",
+    /// A click kept from the program, which gets it after all if it was the first of two.
+    pub first: Option<aimux.input.Mouse> = .None,
+    pub ctrl: bool = false,
+    pub other: bool = false,
+}
+
+// Finding ---------------------------------------------------------------------------------------
+
+/// The directory of the checkout around `dir`.
+priv fn checkout(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let at = dir.clone()
+    for _ in 0..64u64 {
+        if at == "" || at == "/" { return .None }
+        if aimux.files.exists("$at/.git") { return .Some(at) }
+        at = std.path.parent(at) ?? ""
+    }
+    .None
+}
+
+/// Looks the places up on the disk. Runs on a worker.
+pub fn look(asks: Vec<Ask>, home: str) -> Vec<Found> needs { std.sys.Fs } {
+    let out: Vec<Found> = []
+    let roots: Vec<(str, Option<str>)> = []
+    for a in asks {
+        let bases = a.bases.clone()
+        for b in a.bases {
+            if !(roots.any { r => r.0 == b }) { roots.push((b.clone(), checkout(b))) }
+            for (dir, root) in roots { if dir == b && root is .Some(r) && !bases.contains(r) { bases.push(r.clone()) } }
+        }
+        out.push(Found { key: a.key.clone(), place: first_there(a.places, bases, home) })
+    }
+    out
+}
+
+pub fn first_there(places: Vec<aimux.input.Place>, bases: Vec<str>, home: str) -> Option<(u64, str)> needs { std.sys.Fs } {
+    for i in 0..places.len() {
+        let path = places[i].path.clone()
+        let tries: Vec<str> = []
+        if path.starts_with("/") {
+            tries.push(path.clone())
+        } else if path.starts_with("~/") {
+            if home != "" { tries.push("$home${path[1..path.len()]}") }
+        } else {
+            for b in bases { if b.starts_with("/") { tries.push(std.path.join(b, path)) } }
+        }
+        for t in tries {
+            let whole = std.path.normalize(t)
+            // Looking there would reach for another machine.
+            if whole.starts_with("/net/") || whole.starts_with("/Network/") || whole == "/" { continue }
+            if aimux.files.exists(whole) { return .Some((i, whole)) }
+        }
+    }
+    .None
+}
+
+/// Where the paths a tab prints may start: where its program is, then its workspace.
+priv fn Ui.bases(u: Ui, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if u.app.tabs[i].screen is .Some(s) && s.cwd is .Some(at) && at != "" { out.push(at.clone()) }
+    let id = u.app.tabs[i].workspace.clone() ?? ""
+    if u.app.find_workspace(id) is .Some((_, w)) && !out.contains(w.path) { out.push(w.path.clone()) }
+    if u.project() is .Some(p) && p.project_path is .Some(path) && path != "" && !out.contains(path) { out.push(path.clone()) }
+    out
+}
+
+@derive(Eq)
+priv enum Answered { No, Wait, Yes { aim: aimux.input.Aim } }
+
+/// What a mark leads to, from what is known; what is not goes on the list to ask.
+priv fn Ui.settle(mut u: Ui, bases: Vec<str>, m: aimux.input.Mark) -> Answered {
+    if m.sure { return .Yes { aim: m.aim.clone() } }
+    let aim = m.aim.clone()
+    let .File { places, .. } = aim else { return .Yes { aim } }
+    let key = std.text.join(bases, "\n")
+    for p in places { key = "$key\n${p.path}" }
+    let at = u.links.known.find_index { k => k.0.key == key }
+    if at is .None || (at is .Some(i) && u.now - u.links.known[i].1 > BELIEVED_MS) {
+        if !(u.links.wanted.any { w => w.key == key }) { u.links.wanted.push(Ask { key: key.clone(), bases: bases.clone(), places: places.clone() }) }
+    }
+    let .Some(i) = at else { return .Wait }
+    let place = u.links.known[i].0.place.clone()
+    let .Some((n, path)) = place else { return .No }
+    .Yes { aim: .File { host: "", places: [aimux.input.Place { path, line: places[n].line }] } }
+}
+
+/// Has a worker look up what was wanted. One at a time, so a dead disk cannot take them all.
+priv fn Ui.ask_links(mut u: Ui) {
+    let asks: Vec<Ask> = []
+    std.mem.swap(mut asks, mut u.links.wanted)
+    if asks.len() == 0 || u.links.asked >= MOST_ASKED { return }
+    if u.links.asked > 0 && u.now - u.links.asked_at < PATIENCE_MS { return }
+    u.links.asked += 1
+    u.links.asked_at = u.now
+    u.start(.Look { asks: move asks, home: u.home.clone() })
+}
+
+pub fn Ui.hear_links(mut u: Ui, found: Vec<Found>) {
+    u.links.asked = std.num.max(u.links.asked, 1) - 1
+    for f in found {
+        let key = f.key.clone()
+        u.links.known.retain { k => k.0.key != key }
+        u.links.known.push((f.clone(), u.now))
+    }
+    while u.links.known.len() > MOST_KNOWN { let _ = u.links.known.try_remove(0) }
+    if u.links.labels_at is .Some(_) { u.label_links() }
+}
+
+/// The link in a cell of a pane, if it is known to be one by now.
+priv fn Ui.link_in(mut u: Ui, i: u64, width: i64, at: aimux.input.Cell) -> Option<Linked> {
+    if at.row < 0 { return .None }
+    let strip = aimux.input.strip_at([], 0, 0)
+    if u.app.tabs[i].screen is .Some(s) { strip = aimux.input.strip_at(s.lines, at.row.to_u64(), width.to_u64()) }
+    let .Some(n) = strip.index(at) else { return .None }
+    let bases = u.bases(i)
+    let out: Option<Linked> = .None
+    let settled = false
+    for m in strip.marks() {
+        if settled || n < m.from || n >= m.to { continue }
+        match u.settle(bases, m) {
+            .No => {}
+            .Wait => settled = true,
+            .Yes { aim } => { settled = true; out = .Some(Linked { aim: aim.clone(), sure: m.sure, spans: strip.spans(m.from, m.to) }) }
+        }
+    }
+    u.ask_links()
+    out
+}
+
+priv fn Ui.link_near(mut u: Ui, tab: str, x: i64, y: i64) -> Option<Linked> {
+    let .Some(i) = u.app.tab_index(tab) else { return .None }
+    let .Some(d) = u.pane_at(x, y) else { return .None }
+    if d.tab != tab { return .None }
+    u.link_in(i, d.area.w, aimux.input.Cell { row: y - d.area.y, col: x - d.area.x })
+}
+
+// Clicking --------------------------------------------------------------------------------------
+
+/// Whether a click on a link is ours. A program that has the mouse keeps the clicks on paths, which
+/// in a file manager or an editor are everywhere; an assistant only prints them. Control asks for
+/// the link whoever has the mouse, and any other key leaves the click to the program.
+pub fn is_ours(listening: bool, assistant: bool, sure: bool, ctrl: bool, other: bool) -> bool {
+    if !listening || ctrl { return true }
+    !other && (sure || assistant)
+}
+
+fn Ui.listens(u: Ui, tab: str) -> bool { u.app.focus is .Insert && u.app.active == .Some(tab.clone()) && u.wants_mouse(tab) }
+
+priv fn Ui.takes(u: Ui, tab: str, sure: bool) -> bool {
+    let assistant = if u.app.tab_index(tab) is .Some(i) { u.app.tabs[i].assistant != "terminal" } else { false }
+    is_ours(u.listens(tab), assistant, sure, u.links.ctrl, u.links.other)
+}
+
+/// A press on a link: it is followed if the button comes up on the same cell.
+pub fn Ui.press_link(mut u: Ui, m: aimux.input.Mouse, tab: str) -> bool {
+    let .Some(l) = u.link_near(tab, m.x, m.y) else { return false }
+    if !u.takes(tab, l.sure) { return false }
+    u.link = .Some((l.aim.clone(), m.x, m.y))
+    true
+}
+
+/// What the menu of a pane says of the link under the pointer.
+pub fn Ui.link_menu(mut u: Ui, tab: str, x: i64, y: i64) -> Vec<(str, Act)> {
+    let .Some(l) = u.link_near(tab, x, y) else { return [] }
+    if !u.takes(tab, l.sure) { return [] }
+    let out: Vec<(str, Act)> = []
+    if !(l.aim is .Refused { .. }) { out.push(("Open", .FollowLink { aim: l.aim.clone() })) }
+    if l.aim is .File { .. } {
+        out.push((if std.os.macos() { "Reveal in Finder" } else { "Show in folder" }, .RevealLink { aim: l.aim.clone() }))
+    }
+    out.push((if l.aim is .File { .. } { "Copy path" } else { "Copy link" }, .CopyLink { aim: l.aim.clone() }))
+    out
+}
+
+pub fn Ui.copy_link(mut u: Ui, aim: aimux.input.Aim) {
+    let text = match aim {
+        .Web { url } | .Refused { url, .. } => url.clone(),
+        .File { places, .. } => places[0].path.clone(),
+    }
+    u.todo.push(.Host { bytes: terminal.clip_seq(text) })
+    u.start(.Copy { text })
+}
+
+/// Opens what a link leads to, or only shows where it is.
+pub fn Ui.follow(mut u: Ui, aim: aimux.input.Aim, reveal: bool) needs { std.sys.Env } {
+    match aim {
+        .Web { url } => u.start(.Run { argv: opener(url), cwd: "", about: "link" }),
+        .Refused { why, .. } => u.toast(.Warning, "Not opened: $why"),
+        .File { host, places } => u.start(.Judge { host: host.clone(), places: places.clone(), reveal }),
+    }
+}
+
+/// What a worker made of a file somebody wants opened.
+pub struct Verdict {
+    /// Where the file really is.
+    pub path: str = "",
+    pub line: Option<u64> = .None,
+    pub way: aimux.opening.Way = .Never,
+    /// Showing it was asked for, not what came of opening it.
+    pub asked: bool = false,
+    pub why: str = "",
+}
+
+/// Decides how a file is opened, at the last moment and on the file itself. Runs on a worker.
+pub fn judge(host: str, places: Vec<aimux.input.Place>, reveal: bool) -> Verdict
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, aimux.paths.Posix }
+{
+    if host != "" && !is_here(host, aimux.proc.run(["uname", "-n"], "").stdout.trim()) {
+        return Verdict { why: "the file is on another machine, $host" }
+    }
+    for p in places {
+        if !p.path.starts_with("/") { continue }
+        let path = std.sys.Fs.resolve(p.path) ?? continue
+        let .Some(f) = aimux.opening.facts(path) else { continue }
+        let way = if reveal && !(f.kind is .Other) { aimux.opening.Way.Reveal } else { aimux.opening.way(path, f) }
+        return Verdict { path: path.clone(), line: p.line, way, asked: reveal || f.kind is .Folder, why: "not a file" }
+    }
+    Verdict { why: if places.len() > 0 { "${places[0].path} is not there" } else { "no file" } }
+}
+
+/// Whether an address names this machine, with or without the domain of the local network.
+pub fn is_here(host: str, name: str) -> bool {
+    let a = std.text.ascii_lower_str(host).clone()
+    let b = std.text.ascii_lower_str(name).clone()
+    b != "" && (a == b || "$a.local" == b || a == "$b.local")
+}
+
+/// The program and its words that open a file which was judged. `None` leaves it to an editor.
+pub fn opening_args(path: str, way: aimux.opening.Way, mac: bool) -> Vec<str> {
+    if !mac {
+        return ["xdg-open", if way is .Reveal { std.path.parent(path) ?? "/" } else { path.clone() }]
+    }
+    match way {
+        // The app for texts, not the one for this kind of text: that may run it.
+        .Text => ["open", "-t", path.clone()],
+        .Folder => ["open", "-a", "Finder", path.clone()],
+        .Document => ["open", path.clone()],
+        .Reveal | .Never => ["open", "-R", path.clone()],
+    }
+}
+
+pub fn Ui.open_judged(mut u: Ui, v: Verdict) needs { std.sys.Env, std.sys.Fs } {
+    if v.way is .Never { u.toast(.Warning, "Not opened: ${v.why}"); return }
+    if v.way is .Text && u.config.text("externalEditor.command").trim() != "" {
+        let line: Option<str> = if v.line is .Some(n) { .Some("$n") } else { .None }
+        if u.edit_at(v.path, line, std.path.parent(v.path) ?? "/") is .Some(why) { u.toast(.Error, "editor: $why") }
+        return
+    }
+    if v.way is .Reveal && !v.asked { u.toast(.Info, "${aimux.state.last_part(v.path)} may run code: shown, not opened") }
+    u.start(.Run { argv: opening_args(v.path, v.way, std.os.macos()), cwd: "", about: "file" })
+}
+
+// Labels ----------------------------------------------------------------------------------------
+
+/// Puts a label on every link of the active pane.
+pub fn Ui.open_link_labels(mut u: Ui) {
+    u.links.labels_at = .Some(u.now)
+    u.label_links()
+}
+
+priv fn Ui.label_links(mut u: Ui) {
+    let since = u.links.labels_at ?? 0
+    if u.now - since > LABELS_MS || u.app.modal.is_open() { u.links.labels_at = .None; return }
+    let tab = u.app.active.clone() ?? ""
+    let at = u.app.tab_index(tab)
+    let width: i64 = 0
+    let height: i64 = 0
+    for d in u.panes { if d.tab == tab { width = d.area.w; height = d.area.h } }
+    let lines: Vec<aimux.ipc.Line> = []
+    if at is .Some(i) && u.app.tabs[i].screen is .Some(s) { lines = s.lines.clone() }
+    let bases: Vec<str> = if at is .Some(i) { u.bases(i) } else { [] }
+    let all: Vec<Linked> = []
+    let waits = false
+    let row: u64 = 0
+    while row < lines.len() && row.to_i64() < height {
+        let strip = aimux.input.strip_at(lines, row, width.to_u64())
+        // On to the first row that is not part of this one.
+        let next = row + 1
+        if strip.at.len() > 0 { next = std.num.max(next, strip.at[strip.at.len() - 1].row.to_u64() + 1) }
+        let taken: Vec<(u64, u64)> = []
+        let here: Vec<(u64, Linked)> = []
+        for m in strip.marks() {
+            if strip.at[m.from].row < row.to_i64() || (taken.any { t => m.from < t.1 && t.0 < m.to }) { continue }
+            match u.settle(bases, m) {
+                .No => {}
+                .Wait => waits = true,
+                .Yes { aim } => {
+                    taken.push((m.from, m.to))
+                    here.push((m.from, Linked { aim: aim.clone(), sure: m.sure, spans: strip.spans(m.from, m.to) }))
+                }
+            }
+        }
+        here.sort_by_key { h => h.0 }
+        for (_, l) in here {
+            // The next row of an address the program folded itself.
+            if all.len() > 0 && all[all.len() - 1].aim == l.aim && l.spans[0].start.row == all[all.len() - 1].spans[0].end.row + 1 { continue }
+            all.push(l.clone())
+        }
+        row = next
+    }
+    u.ask_links()
+    if waits { return }
+    u.links.labels_at = .None
+    if all.len() == 0 { u.toast(.Info, "No links here"); return }
+    // The newest are at the bottom.
+    let from = std.num.max(all.len(), MOST_LABELS) - MOST_LABELS
+    let names: Vec<str> = []
+    let shown: Vec<Linked> = []
+    let targets: Vec<aimux.state.Target> = []
+    for i in from..all.len() {
+        names.push("")
+        targets.push(.Link { index: i - from })
+        shown.push(all[i].clone())
+    }
+    u.links.labelled = move shown
+    u.links.labelled_on = tab
+    u.app.open_labels(names, targets)
+}
+
+pub fn Ui.follow_label(mut u: Ui, index: u64) needs { std.sys.Env } {
+    if index < u.links.labelled.len() { u.follow(u.links.labelled[index].aim.clone(), false) }
+}
+
+// Drawing ---------------------------------------------------------------------------------------
+
+/// The labels of the links in a pane, or a line under the one a click would open.
+pub fn Ui.draw_links(mut u: Ui, tab: str, i: u64, r: aimux.state.Rect) {
+    if u.app.modal.kind is .FlashJump {
+        if u.links.labelled_on != tab { return }
+        let p = u.palette()
+        let typed = u.app.modal.prompt.clone()
+        for l in u.app.modal.labels.clone() {
+            let target = l.target
+            let .Link { index } = target else { return }
+            if index >= u.links.labelled.len() || !l.text.starts_with(typed) { continue }
+            let at = u.links.labelled[index].spans[0].start
+            if at.row >= r.h || at.col >= r.w { continue }
+            let rest = l.text[typed.len()..l.text.len()].clone()
+            let x = std.num.min(r.x + at.col, r.x + r.w - rest.len().to_i64())
+            u.canvas.fill(area(x, r.y + at.row, rest.len().to_i64(), 1), p.primary)
+            let _ = u.canvas.text(x, r.y + at.row, rest.len().to_i64(), rest, p.on_primary, BOLD)
+        }
+        return
+    }
+    let (x, y) = u.pointer
+    if !r.has(x, y) || u.app.modal.is_open() || u.menu is .Some(_) || !(u.drag is .None) { return }
+    let .Some(l) = u.link_in(i, r.w, aimux.input.Cell { row: y - r.y, col: x - r.x }) else { return }
+    if l.aim is .Refused { .. } || !u.takes(tab, l.sure) { return }
+    for s in l.spans { u.canvas.underline(area(r.x + s.start.col, r.y + s.start.row, s.end.col - s.start.col, 1)) }
+}
+
+priv fn Canvas.underline(mut c: Canvas, r: aimux.state.Rect) {
+    let at = c.within(r)
+    for y in at.y..at.y + at.h {
+        for x in at.x..at.x + at.w {
+            let cell = terminal.cell(c.grid, x.to_u64(), y.to_u64())
+            let attr = terminal.attr_with(terminal.unpack_attr(cell.a), terminal.ATTR_UNDERLINE)
+            let a = terminal.pack_cell_a(terminal.unpack_glyph(cell.a), attr, terminal.unpack_width(cell.a))
+            let _ = terminal.put_lanes(mut c.grid, y.to_u64(), x.to_u64(), [a], [cell.b])
+        }
+    }
+}

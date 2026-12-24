@@ -179,7 +179,7 @@ done
     writeFileSync(join(this.root, 'bin', 'pbcopy'), `#!/bin/sh\ncat > ${this.root}/copied\n`, {
       mode: 0o755,
     })
-    writeFileSync(join(this.root, 'bin', 'open'), `#!/bin/sh\necho "$1" >> ${this.root}/opened\n`, {
+    writeFileSync(join(this.root, 'bin', 'open'), `#!/bin/sh\necho "$*" >> ${this.root}/opened\n`, {
       mode: 0o755,
     })
     // One repository for each project.
@@ -848,6 +848,16 @@ chmodSync(path, 0o600)
       out.push(row)
     }
     return out
+  }
+
+  underlined(x: number, y: number): boolean {
+    const buffer = this.term.buffer.active
+    return (
+      buffer
+        .getLine(buffer.baseY + y)
+        ?.getCell(x)
+        ?.isUnderline() !== 0
+    )
   }
 
   text(): string[] {
