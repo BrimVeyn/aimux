@@ -65,6 +65,13 @@ At startup the CLI:
 
 Prints the version and exits. Aliases: `aimux --version`, `aimux -v`.
 
+### `aimux capture`
+
+Has the user draw an area of the screen, and puts the picture in the prompt of the assistant last in front
+in aimux, as the [shortcut](../guide/sharing-images.md#from-any-application) does. It returns once the
+tool is open, with `{"attached":true,"started":true}`; a notification says what became of the picture.
+Exits `3` when aimux is not open on this profile. `--profile <name>` names another.
+
 ### `aimux doctor`
 
 Checks the installation, `aimux.toml`, shell completion, the shipped skills and

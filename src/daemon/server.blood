@@ -743,7 +743,12 @@ priv fn Server.ask_ui(mut s: Server, i: u64, id: str, verb: str, payload: str) n
         call: call.clone(), verb: verb.clone(), client: me, request: id.clone(),
         deadline: std.sys.Clock.now() + aimux.ipc.ANSWER_NS,
     })
-    s.tell(.Uis, .UiAsked { call, verb: verb.clone(), payload: payload.clone() })
+    let event: aimux.ipc.Event = .UiAsked { call, verb: verb.clone(), payload: payload.clone() }
+    if verb != "ui:capture" { s.tell(.Uis, event); return }
+    // Two would both open the system's tool: the one that came last has it.
+    let last: Option<u64> = .None
+    for c in 0..s.clients.len() { if s.clients[c].project is .Some(_) && !s.clients[c].thin { last = .Some(c) } }
+    if last is .Some(c) { aimux.protocol.push_frame(mut s.clients[c].outbox, event.to_json()) }
 }
 
 /// The first UI to answer is the one that counts.

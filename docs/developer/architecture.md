@@ -23,6 +23,12 @@ The UI and the commands start the daemon when there is none, and the daemon the 
 terminal manager does as little as possible, so that it rarely needs replacing: this is why
 `aimux update` can restart the daemon without touching your tabs.
 
+On macOS the UI has a small helper, `aimux shortcut-helper`, for the capture shortcut that works in every
+application. Being registered takes Carbon and the main thread, so it is a process of its own: the UI loads
+nothing and waits for nothing. It writes a line per press to its stdout, and ends when its stdin does, which is
+when the UI is gone for whatever reason. macOS lets any number of programs register one combination, so a locked
+file in `~/.local/state/aimux/` settles which aimux has it. What follows a press is what `aimux capture` starts.
+
 They talk over Unix sockets in the [runtime directory](../reference/runtime-paths.md), which belongs to
 one profile and one user. Two profiles share nothing.
 
@@ -39,6 +45,7 @@ The code is under `src/`:
 | `daemon/`                           | The daemon                                                    |
 | `status/`                           | Tells from a screen what an assistant is doing                |
 | `hooks/`                            | Claude Code's hooks, naming tabs and branches                 |
+| `shortcut/`                         | The capture shortcut of macOS: its notation, and the helper   |
 | `tm/`                               | The terminal manager                                          |
 | `ipc/`                              | The messages between UI and daemon, and starting a daemon     |
 | `cli/`                              | Every command, completion, `doctor`, `update`                 |
@@ -131,3 +138,5 @@ What Claude Code 2.1.358 does, observed in a PTY with `src/tools/outer.blood` an
   once the scrollback is full: pin again when the screen changes.
 
 `sh release/pictures.sh AIMUX OUTER` checks it in a simulated terminal.
+
+`sh release/shortcut.sh AIMUX OUTER` checks captures from outside, and that no helper outlives its UI.

@@ -19,7 +19,8 @@ const GROUP_NOTES: [(str, str); 4] = [
     ("workspace", "Git workspaces attached to the active project"),
 ]
 
-const TOP_LEVEL: [(str, str); 7] = [
+const TOP_LEVEL: [(str, str); 8] = [
+    ("capture", "Capture an area of the screen for the assistant last in front"),
     ("doctor", "Print setup diagnostics"),
     ("update", "Self-update to the latest release"),
     ("version", "Print the package version"),

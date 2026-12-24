@@ -8,8 +8,8 @@ const NO_PLUGINS: str = "aimux 2.0 has no plugins"
 /// Whether a first argument names a group of commands, or one there was.
 pub fn is_group(word: str) -> bool { word == "worktree" || word == "plugin" || groups().contains(word) }
 
-const ALONE: [str; 9] = [
-    "completion", "__complete", "doctor", "--doctor", "update", "restart-daemon", "restart-terminal-manager", "--help",
+const ALONE: [str; 10] = [
+    "capture", "completion", "__complete", "doctor", "--doctor", "update", "restart-daemon", "restart-terminal-manager", "--help",
     "-h",
 ]
 
@@ -24,6 +24,7 @@ pub fn main(argv: Vec<str>) -> u8 needs { System } {
     let rest: Vec<str> = []
     for i in 1..argv.len() { rest.push(argv[i].clone()) }
     match argv.get_cloned(0) ?? "" {
+        "capture" => capture_command(rest)
         "completion" => completion_command(rest)
         "__complete" => complete(rest)
         "doctor" | "--doctor" => doctor()

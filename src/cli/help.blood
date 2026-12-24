@@ -23,6 +23,7 @@ aimux — terminal multiplexer and agent-friendly control plane.
 
 Usage:
   aimux                                      Start the interactive TUI
+  aimux capture                              Capture an area of the screen for the assistant last in front
   aimux <group> <verb> [flags] [args]
   aimux <group> --help                        List verbs in a group
   aimux <group> <verb> --help                 Show flags/args for a verb

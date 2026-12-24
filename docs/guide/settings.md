@@ -76,6 +76,8 @@ Two files, and which one gets written depends on the setting:
 
 ## Captures
 
+**Capture shortcut** (`captures.shortcut`) captures from any application on macOS. It is `Control+Option+S`;
+empty turns it off.
 **Offer new captures** (`captures.offer`) says when a screenshot or a recording was saved, and is on.
 **Captures folder** (`captures.folder`) is where to look for them; empty, it is where the system saves them.
 See [Sharing images](sharing-images.md).

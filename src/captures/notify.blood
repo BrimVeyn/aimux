@@ -1,0 +1,13 @@
+/// Telling the user something while they are in another application.
+namespace aimux.captures
+
+pub fn notify_args(mac: bool, title: str, text: str) -> Vec<str> {
+    if !mac { return ["notify-send", "--app-name=aimux", "--", title.clone(), text.clone()] }
+    // The words are arguments, so nothing in them is taken for a script.
+    ["osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title.clone(), text.clone()]
+}
+
+/// Shows a notification of the system, if it lets us.
+pub fn notify(title: str, text: str) needs { std.sys.Process, std.sys.Env } {
+    let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: notify_args(std.os.macos(), title, text), timeout_ms: 5000 })
+}
