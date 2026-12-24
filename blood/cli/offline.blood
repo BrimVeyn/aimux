@@ -9,7 +9,7 @@ const SKILLS: [(str, str); 2] = [
 /// Where a shipped skill is: in `share/aimux` next to an installed binary's directory, or in
 /// `skills` beside a binary that was only unpacked.
 pub fn skill_path(id: str) -> str needs { std.sys.Fs, std.sys.Process } {
-    let here = try { std.sys.Process.self_path()? } catch { _ => "aimux" }
+    let here = std.sys.Process.self_path() ?? "aimux"
     here = std.sys.Fs.resolve(here) ?? here
     let dir = std.path.parent(here) ?? "."
     let top = std.path.parent(dir) ?? "."

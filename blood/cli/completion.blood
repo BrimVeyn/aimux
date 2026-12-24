@@ -287,7 +287,8 @@ pub fn install_completion_once() needs { System } {
         let same = aimux.json.get_text(m, "shell") == .Some(shell.clone()) && aimux.json.get_text(m, "version") == .Some(aimux.VERSION.clone())
         if same && aimux.files.exists(aimux.json.get_text(m, "path") ?? "") { return }
     }
-    try { let _ = install(shell, "aimux")? } catch { std.sys.IoError { .. } => {} }
+    // A home that cannot be written to is no reason to say anything here: `doctor` does.
+    let _ = install(shell, "aimux") ?? place_of(shell)
 }
 
 /// For `aimux doctor`.

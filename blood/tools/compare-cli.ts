@@ -1,4 +1,4 @@
-/* oxlint-disable typescript/no-explicit-any, eslint/no-await-in-loop */
+/* oxlint-disable typescript/no-explicit-any, eslint/no-await-in-loop, perfectionist/sort-objects, eslint/max-lines */
 // Runs the same command lines through the TypeScript CLI and the Blood one, each in the same
 // throwaway home built anew, and compares stdout, stderr and exit status.
 //   bun blood/tools/compare-cli.ts BINARY [ts|blood] [WORD]
@@ -106,7 +106,9 @@ function onlyPrograms(value: any, key = ''): any {
   if (typeof value !== 'object' || value === null || key === 'paths') return value
   const kept = Object.entries(value).filter(([k]) => !gone.has(k) || 'kind' in value)
   // Our catalogs keep what they do not know and their own order.
-  return Object.fromEntries(kept.toSorted().map(([k, v]) => [k, onlyPrograms(v, k)]))
+  return Object.fromEntries(
+    kept.toSorted(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, onlyPrograms(v, k)])
+  )
 }
 /** One side of the comparison: its command, and all it said. */
 class Side {
@@ -130,7 +132,10 @@ class Side {
       .replaceAll(/(JSON Parse error: .*|not valid JSON)$/gm, 'NOT JSON')
       .replaceAll(' and watch it', '')
       .replaceAll(/\.staging-\d+/g, '.staging')
-      .replaceAll(/declare (entries\.ui|commands\[\], panes).*? or [a-z]+\[\]/g, 'declare something')
+      .replaceAll(
+        /declare (entries\.ui|commands\[\], panes).*? or [a-z]+\[\]/g,
+        'declare something'
+      )
       .replaceAll(/^aimux: {3}(halves|runs): .*\n/gm, '')
       .replaceAll('aimux.config.ts', 'aimux.toml')
       .replaceAll(/\b(tab|workspace|project|session)-\d{10,}-[\da-z]+/g, (id) => {
@@ -175,7 +180,8 @@ class Side {
     } catch {
       json = {}
     }
-    if (argv[0] === 'plugin' && Object.keys(json).length > 0) out = `${JSON.stringify(onlyPrograms(json))}\n`
+    if (argv[0] === 'plugin' && Object.keys(json).length > 0)
+      out = `${JSON.stringify(onlyPrograms(json))}\n`
     const said = {
       argv: this.tidy(argv.join(' ')),
       code: late ? -1 : code,
@@ -277,7 +283,18 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       ['worker', 'run', 'x'],
       ['worker', 'run', 'x', '--name', '.x'],
       ['worker', 'run', 'x', '--name', 'x'],
-      ['worker', 'run', 'x', '--name', 'x', '--assistant', 'claude', '--workspace', 'a', '--no-workspace'],
+      [
+        'worker',
+        'run',
+        'x',
+        '--name',
+        'x',
+        '--assistant',
+        'claude',
+        '--workspace',
+        'a',
+        '--no-workspace',
+      ],
       ['worker', 'run', '--name', 'x', '--assistant', 'claude'],
       ['worker', 'await'],
       ['skill', 'path'],
@@ -290,7 +307,16 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
   },
 
   async help(s) {
-    for (const group of ['tab', 'project', 'workspace', 'worker', 'skill', 'profile', 'ui', 'keymap']) {
+    for (const group of [
+      'tab',
+      'project',
+      'workspace',
+      'worker',
+      'skill',
+      'profile',
+      'ui',
+      'keymap',
+    ]) {
       await s.cli([group])
       await s.cli([group, '--help'])
     }
@@ -317,10 +343,29 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       project('p1', a, { name: 'Alpha' }),
       project('p2', join(work, 'beta'), { lastOpenedAt: '2026-02-02T00:00:00.000Z', name: 'Beta' }),
       project('p3', join(work, 'c'), { name: 'beta' }),
-      { createdAt: 'x', id: 'p4', lastOpenedAt: 'x', name: 'Old é', projectPath: a, updatedAt: 'x' },
+      {
+        createdAt: 'x',
+        id: 'p4',
+        lastOpenedAt: 'x',
+        name: 'Old é',
+        projectPath: a,
+        updatedAt: 'x',
+      },
       { createdAt: 'x', id: 'p5', lastOpenedAt: 'x', name: 'Bare', updatedAt: 'x' },
     ])
-    for (const p of ['p1', 'Alpha', 'alpha', 'ALPHA', 'beta', 'Beta', 'BETA', 'p4', 'p5', 'zzz', '']) {
+    for (const p of [
+      'p1',
+      'Alpha',
+      'alpha',
+      'ALPHA',
+      'beta',
+      'Beta',
+      'BETA',
+      'p4',
+      'p5',
+      'zzz',
+      '',
+    ]) {
       await s.cli(['project', 'show', '--project', p])
     }
     await s.cli(['project', 'show'])
@@ -344,7 +389,13 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
     await s.cli(['profile', 'list'], { env: { AIMUX_PROFILE: '' } })
     put(join(configDir, 'aimux-projects.json'), '{"projects": [')
     await s.cli(['project', 'list'])
-    s.note('files', readdirSync(configDir).toSorted().join(' ').replaceAll(/\d{6,}/g, 'N'))
+    s.note(
+      'files',
+      readdirSync(configDir)
+        .toSorted()
+        .join(' ')
+        .replaceAll(/\d{6,}/g, 'N')
+    )
   },
 
   async live(s) {
@@ -388,15 +439,38 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       await s.cli(['tab', 'close', 'nope', ...at])
       await s.cli(['tab', 'list', ...at])
       const other = await s.cli([
-        'tab', 'create', '--assistant', 'terminal', '--title', 'T', '--cwd', 'beta', '--command', "sh -c 'echo out; exit 4'", ...at,
+        'tab',
+        'create',
+        '--assistant',
+        'terminal',
+        '--title',
+        'T',
+        '--cwd',
+        'beta',
+        '--command',
+        "sh -c 'echo out; exit 4'",
+        ...at,
       ])
       await Bun.sleep(500)
       await s.cli(['tab', 'snapshot', String(other.json.tabId), ...at])
-      await s.cli(['tab', 'create', '--assistant', 'codex', '--model', 'm', '--effort', 'high', ...at])
+      await s.cli([
+        'tab',
+        'create',
+        '--assistant',
+        'codex',
+        '--model',
+        'm',
+        '--effort',
+        'high',
+        ...at,
+      ])
       await s.cli(['events', 'follow', '--timeout', '300', ...at])
       const follow = s.cli(['events', 'follow', '--filter', 'tab:*', '--count', '1', ...at])
       await Bun.sleep(900)
-      Bun.spawnSync([...ts, 'tab', 'create', '--assistant', 'claude', '--title', 'seen', ...at], { cwd: work, env })
+      Bun.spawnSync([...ts, 'tab', 'create', '--assistant', 'claude', '--title', 'seen', ...at], {
+        cwd: work,
+        env,
+      })
       await follow
     })
   },
@@ -407,7 +481,17 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
     await withDaemon(s, async () => {
       await s.cli(['project', 'create', 'New'])
       await s.cli(['project', 'create', 'Placed', '--project', 'beta'])
-      await s.cli(['project', 'create', 'Waited', '--project', join(work, 'beta'), '--switch', '--wait', '--timeout', '800'])
+      await s.cli([
+        'project',
+        'create',
+        'Waited',
+        '--project',
+        join(work, 'beta'),
+        '--switch',
+        '--wait',
+        '--timeout',
+        '800',
+      ])
       await s.cli(['project', 'list'])
       await s.cli(['project', 'switch', 'Alpha'])
       await s.cli(['project', 'switch', 'New', '--wait', '--timeout', '800'])
@@ -425,7 +509,11 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       apiVersion: 1,
       build: [['sh', '-c', 'echo built >built']],
       commands: [
-        { command: ['sh', '-c', 'echo "$AIMUX_PLUGIN_ID $@"; echo oops >&2; exit 0', 'x'], id: 'hi', title: 'Hi' },
+        {
+          command: ['sh', '-c', 'echo "$AIMUX_PLUGIN_ID $@"; echo oops >&2; exit 0', 'x'],
+          id: 'hi',
+          title: 'Hi',
+        },
         { command: ['sh', '-c', 'echo no >&2; exit 5'], contexts: ['tab'], id: 'bad' },
       ],
       config: {
@@ -459,14 +547,31 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
         { apiVersion: 'x' },
         { apiVersion: 1.5, minAimuxVersion: 4 },
         { commands: {} },
-        { commands: [3, { id: 'x' }, { command: ['a'], id: '' }, { command: [], id: 'c' }, { command: ['a', 1], id: 'd' }] },
+        {
+          commands: [
+            3,
+            { id: 'x' },
+            { command: ['a'], id: '' },
+            { command: [], id: 'c' },
+            { command: ['a', 1], id: 'd' },
+          ],
+        },
         { build: 'x' },
         { build: [['a'], [], 'b'] },
         { config: [] },
         { config: { a: 1, b: { type: 'x' }, c: { default: '1', type: 'number' } } },
         { contributes: 1 },
         { contributes: { keymaps: 1 } },
-        { contributes: { keymaps: [1, { mode: 'a' }, { action: 'a', id: 3, key: 'k', mode: 'm' }, { action: 'a', key: 'k', mode: 'm' }] } },
+        {
+          contributes: {
+            keymaps: [
+              1,
+              { mode: 'a' },
+              { action: 'a', id: 3, key: 'k', mode: 'm' },
+              { action: 'a', key: 'k', mode: 'm' },
+            ],
+          },
+        },
         { panes: [{ command: ['x'], cwd: 3, id: 'p' }] },
         { services: [{ command: ['x'], id: 's', restart: 'x' }] },
         { entries: { ui: '/x' } },
@@ -504,7 +609,12 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       await c('bind', 'acme.plug', 'zz', 'x')
       await c('unbind', 'acme.plug', 'two')
       await c('keymaps', 'acme.plug')
-      s.note('registry', JSON.stringify(onlyPrograms(JSON.parse(readFileSync(join(configDir, 'aimux-plugins.json'), 'utf8')))))
+      s.note(
+        'registry',
+        JSON.stringify(
+          onlyPrograms(JSON.parse(readFileSync(join(configDir, 'aimux-plugins.json'), 'utf8')))
+        )
+      )
       await c('bind', 'acme.plug', 'hi', '--reset')
       await c('commands')
       await c('exec', 'acme.plug', 'hi', 'one', '--', '--two words')
@@ -528,11 +638,27 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       await c('uninstall', 'acme.plug')
       await c('update', 'acme.plug')
       await c('update')
-      const pinned = { config: { count: 9, wild: 1 }, enabled: true, id: 'acme.plug', keymaps: { hi: null, two: 'y' } }
-      put(join(configDir, 'aimux.config.ts'), `export default ${JSON.stringify({ plugins: [pinned, { id: 'acme.ghost' }] })}`)
+      const pinned = {
+        config: { count: 9, wild: 1 },
+        enabled: true,
+        id: 'acme.plug',
+        keymaps: { hi: null, two: 'y' },
+      }
+      put(
+        join(configDir, 'aimux.config.ts'),
+        `export default ${JSON.stringify({ plugins: [pinned, { id: 'acme.ghost' }] })}`
+      )
       put(
         join(configDir, 'aimux.toml'),
-        lines('[[plugins]]', 'id = "acme.plug"', 'enabled = true', 'config = { count = 9, wild = 1 }', 'keymaps = { hi = false, two = "y" }', '[[plugins]]', 'id = "acme.ghost"')
+        lines(
+          '[[plugins]]',
+          'id = "acme.plug"',
+          'enabled = true',
+          'config = { count = 9, wild = 1 }',
+          'keymaps = { hi = false, two = "y" }',
+          '[[plugins]]',
+          'id = "acme.ghost"'
+        )
       )
       await c('show', 'acme.plug')
       await c('set', 'acme.plug', 'count', '5')
@@ -540,17 +666,28 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       await c('disable', 'acme.plug')
       await c('unlink', 'acme.none')
       await c('unlink', 'acme.plug')
-      s.note('registry', JSON.stringify(onlyPrograms(JSON.parse(readFileSync(join(configDir, 'aimux-plugins.json'), 'utf8')))))
+      s.note(
+        'registry',
+        JSON.stringify(
+          onlyPrograms(JSON.parse(readFileSync(join(configDir, 'aimux-plugins.json'), 'utf8')))
+        )
+      )
 
       // From "GitHub": git is told to look here instead.
       const upstream = join(work, 'gh', 'acme', 'tools.git')
       const release = (version: string, more: Json = {}): void => {
-        put(join(upstream, 'sub', 'aimux-plugin.json'), JSON.stringify({ ...manifest, version, ...more }))
+        put(
+          join(upstream, 'sub', 'aimux-plugin.json'),
+          JSON.stringify({ ...manifest, version, ...more })
+        )
         sh(upstream, 'git add -A; git commit -qm x')
       }
       mkdirSync(upstream, { recursive: true })
       sh(upstream, 'git init -q')
-      sh(home, `git config --global url."file://${join(work, 'gh')}/".insteadOf https://github.com/`)
+      sh(
+        home,
+        `git config --global url."file://${join(work, 'gh')}/".insteadOf https://github.com/`
+      )
       release('1.2.0')
       await c('install', 'tools')
       await c('install', 'acme/none')
@@ -576,44 +713,119 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
 
   async completion(s) {
     const a = repo('alpha')
-    catalogue([project('p1', a, { name: 'Alpha' }), project('p2', a, { name: 'Twin' }), project('p3', a, { name: 'Twin' })])
-    put(join(work, 'plug', 'aimux-plugin.json'), JSON.stringify({
-      apiVersion: 1,
-      commands: [{ command: ['x'], id: 'x' }],
-      config: { count: { label: 'Count', type: 'number' }, loud: { type: 'boolean' } },
-      contributes: { keymaps: [{ action: 'x', key: 'x', mode: 'navigation' }] },
-      id: 'acme.plug',
-      version: '1',
-    }))
-    put(join(configDir, 'aimux-plugins.json'), JSON.stringify({
-      overrides: { 'acme.ghost': { enabled: false } },
-      plugins: [{ enabled: true, id: 'acme.plug', path: join(work, 'plug'), source: 'link' }],
-      version: 1,
-    }))
+    catalogue([
+      project('p1', a, { name: 'Alpha' }),
+      project('p2', a, { name: 'Twin' }),
+      project('p3', a, { name: 'Twin' }),
+    ])
+    put(
+      join(work, 'plug', 'aimux-plugin.json'),
+      JSON.stringify({
+        apiVersion: 1,
+        commands: [{ command: ['x'], id: 'x' }],
+        config: { count: { label: 'Count', type: 'number' }, loud: { type: 'boolean' } },
+        contributes: { keymaps: [{ action: 'x', key: 'x', mode: 'navigation' }] },
+        id: 'acme.plug',
+        version: '1',
+      })
+    )
+    put(
+      join(configDir, 'aimux-plugins.json'),
+      JSON.stringify({
+        overrides: { 'acme.ghost': { enabled: false } },
+        plugins: [{ enabled: true, id: 'acme.plug', path: join(work, 'plug'), source: 'link' }],
+        version: 1,
+      })
+    )
     for (const line of [
-      '', 'aimux', 'aimux ', 'aimux t', 'aimux re', 'aimux -', 'aimux --v', 'aimux zz', 'aimux tab ', 'aimux tab s', 'aimux nope ',
-      'aimux completion ', 'aimux completion b', 'aimux completion install ', 'aimux tab nope ', 'aimux tab send ', 'aimux tab send t ',
-      'aimux tab send --', 'aimux tab send --enter --', 'aimux tab send --prompt-file ', 'aimux tab send --prompt-file=', 'aimux tab send --enter=',
-      'aimux tab send --nope=', 'aimux tab send -- --', 'aimux tab snapshot t --format ', 'aimux tab snapshot t --format=j', 'aimux tab create --assistant ',
-      'aimux tab create --assistant c', 'aimux tab create --assistant=c', 'aimux tab create --project ', 'aimux tab create --project A',
-      'aimux tab wait t --status ', 'aimux project switch ', 'aimux project show --project T', 'aimux project create x --project ',
-      'aimux worker run --', 'aimux worker prompt ', 'aimux plugin show acme', 'aimux plugin set acme.plug ', 'aimux plugin set acme.plug l',
-      'aimux plugin bind acme.plug ', 'aimux plugin set acme.nope ', 'aimux skill path ', 'aimux plugin link ', 'aimux tab tail t --timeout ',
+      '',
+      'aimux',
+      'aimux ',
+      'aimux t',
+      'aimux re',
+      'aimux -',
+      'aimux --v',
+      'aimux zz',
+      'aimux tab ',
+      'aimux tab s',
+      'aimux nope ',
+      'aimux completion ',
+      'aimux completion b',
+      'aimux completion install ',
+      'aimux tab nope ',
+      'aimux tab send ',
+      'aimux tab send t ',
+      'aimux tab send --',
+      'aimux tab send --enter --',
+      'aimux tab send --prompt-file ',
+      'aimux tab send --prompt-file=',
+      'aimux tab send --enter=',
+      'aimux tab send --nope=',
+      'aimux tab send -- --',
+      'aimux tab snapshot t --format ',
+      'aimux tab snapshot t --format=j',
+      'aimux tab create --assistant ',
+      'aimux tab create --assistant c',
+      'aimux tab create --assistant=c',
+      'aimux tab create --project ',
+      'aimux tab create --project A',
+      'aimux tab wait t --status ',
+      'aimux project switch ',
+      'aimux project show --project T',
+      'aimux project create x --project ',
+      'aimux worker run --',
+      'aimux worker prompt ',
+      'aimux plugin show acme',
+      'aimux plugin set acme.plug ',
+      'aimux plugin set acme.plug l',
+      'aimux plugin bind acme.plug ',
+      'aimux plugin set acme.nope ',
+      'aimux skill path ',
+      'aimux plugin link ',
+      'aimux tab tail t --timeout ',
     ]) {
       const words = line.split(' ')
       await s.cli(['__complete', '--cword', String(words.length - 1), '--', ...words])
-      await s.cli(['__complete', '--no-descriptions', '--cword', String(words.length - 1), '--', ...words])
+      await s.cli([
+        '__complete',
+        '--no-descriptions',
+        '--cword',
+        String(words.length - 1),
+        '--',
+        ...words,
+      ])
     }
     await s.cli(['__complete'])
     await s.cli(['__complete', '--cword', 'x', '--', 'aimux'])
-    for (const argv of [[], ['--help'], ['bash'], ['zsh'], ['fish'], ['bash', '--command', 'bun x'], ['fish', '--command=y'], ['nope'], ['install'], ['install', '--shell', 'tcsh'], ['install', '--shell', 'bash'], ['install', '--shell=fish', '--command', 'q']]) {
+    for (const argv of [
+      [],
+      ['--help'],
+      ['bash'],
+      ['zsh'],
+      ['fish'],
+      ['bash', '--command', 'bun x'],
+      ['fish', '--command=y'],
+      ['nope'],
+      ['install'],
+      ['install', '--shell', 'tcsh'],
+      ['install', '--shell', 'bash'],
+      ['install', '--shell=fish', '--command', 'q'],
+    ]) {
       await s.cli(['completion', ...argv])
     }
     const site = join(home, 'zfuncs')
     mkdirSync(site)
     await s.cli(['completion', 'install'], { env: { SHELL: '/bin/zsh' } })
-    await s.cli(['completion', 'install'], { env: { FPATH: `/usr/share/zsh:${site}`, SHELL: '/bin/zsh' } })
-    for (const f of ['zfuncs/_aimux', '.local/share/zsh/site-functions/_aimux', '.local/share/bash-completion/completions/aimux', '.config/fish/completions/aimux.fish', '.config/aimux/completion-install.json'])
+    await s.cli(['completion', 'install'], {
+      env: { FPATH: `/usr/share/zsh:${site}`, SHELL: '/bin/zsh' },
+    })
+    for (const f of [
+      'zfuncs/_aimux',
+      '.local/share/zsh/site-functions/_aimux',
+      '.local/share/bash-completion/completions/aimux',
+      '.config/fish/completions/aimux.fish',
+      '.config/aimux/completion-install.json',
+    ])
       s.note(f, readFileSync(join(home, f), 'utf8'))
   },
 
@@ -623,7 +835,13 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
     await s.cli(['--doctor'], { env: { SHELL: '/bin/zsh' } })
     await s.cli(['completion', 'install', '--shell', 'zsh'])
     await s.cli(['doctor'], { env: { SHELL: '/bin/zsh' } })
-    put(join(configDir, 'aimux.json'), JSON.stringify({ customCommands: { claude: 'nowhere --x "a b"', codex: 'codex --y', grok: '' }, version: 2 }))
+    put(
+      join(configDir, 'aimux.json'),
+      JSON.stringify({
+        customCommands: { claude: 'nowhere --x "a b"', codex: 'codex --y', grok: '' },
+        version: 2,
+      })
+    )
     await s.cli(['doctor'])
     put(join(configDir, 'aimux.json'), '{"customCommands": 3')
     await s.cli(['doctor'])
@@ -662,28 +880,80 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       await s.cli(['worker', 'prompt', 'w1', 'quiet', '--timeout', '300', ...at])
       await s.cli(['worker', 'prompt', 'nobody', 'x', ...at])
       await s.cli(['worker', 'list', 'w1', '--project', 'p2'])
-      await s.cli(['worker', 'run', 'work', '--name', 'w2', '--assistant', 'codex', '--no-workspace', '--project', 'Beta'])
+      await s.cli([
+        'worker',
+        'run',
+        'work',
+        '--name',
+        'w2',
+        '--assistant',
+        'codex',
+        '--no-workspace',
+        '--project',
+        'Beta',
+      ])
       await s.cli(['worker', 'list', 'w2'])
       await s.cli(['worker', 'stop', 'w2', '--cleanup-workspace'])
       await s.cli(['worker', 'stop', 'w2'])
       const shown = await s.cli(['workspace', 'list', ...at])
       const path = String(shown.json.workspaces?.[1]?.path)
-      s.note('seeded', existsSync(join(path, '.env')) ? readFileSync(join(path, '.env'), 'utf8') : 'none')
+      s.note(
+        'seeded',
+        existsSync(join(path, '.env')) ? readFileSync(join(path, '.env'), 'utf8') : 'none'
+      )
       writeFileSync(join(path, 'dirt'), 'x')
       await s.cli(['worker', 'stop', 'w1', '--cleanup-workspace', ...at])
       await s.cli(['worker', 'stop', 'w1', '--cleanup-workspace', '--force', ...at])
       s.note('gone', String(existsSync(path)))
       await s.cli(['worker', 'prompt', 'w1', 'x', ...at])
-      await s.cli(['worker', 'run', 'leave', '--name', 'w3', '--assistant', 'claude', '--base', 'side', '--branch', 'b3', ...at])
-      await s.cli(['worker', 'run', 'x', '--name', 'w4', '--assistant', 'claude', '--base', 'nope', ...at])
-      await s.cli(['worker', 'run', 'x', '--name', 'w5', '--assistant', 'claude', '--workspace', 'nope', ...at])
+      await s.cli([
+        'worker',
+        'run',
+        'leave',
+        '--name',
+        'w3',
+        '--assistant',
+        'claude',
+        '--base',
+        'side',
+        '--branch',
+        'b3',
+        ...at,
+      ])
+      await s.cli([
+        'worker',
+        'run',
+        'x',
+        '--name',
+        'w4',
+        '--assistant',
+        'claude',
+        '--base',
+        'nope',
+        ...at,
+      ])
+      await s.cli([
+        'worker',
+        'run',
+        'x',
+        '--name',
+        'w5',
+        '--assistant',
+        'claude',
+        '--workspace',
+        'nope',
+        ...at,
+      ])
       await s.cli(['workspace', 'list', ...at])
     })
   },
 
   async workspaces(s) {
     const a = repo('alpha')
-    catalogue([project('p1', a, { name: 'Alpha' }), { createdAt: 'x', id: 'p5', lastOpenedAt: 'x', name: 'Bare', updatedAt: 'x' }])
+    catalogue([
+      project('p1', a, { name: 'Alpha' }),
+      { createdAt: 'x', id: 'p5', lastOpenedAt: 'x', name: 'Bare', updatedAt: 'x' },
+    ])
     await s.cli(['workspace', 'list', '--project', 'p1'], { env: { AIMUX_PROFILE: 'cmp' } })
     await stopAll()
     await withDaemon(s, async () => {
@@ -691,13 +961,47 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       const one = await s.cli(['workspace', 'create', '--name', 'one', ...at])
       await s.cli(['workspace', 'create', '--name', 'one', ...at])
       await s.cli(['workspace', 'create', '--name', 'x', '--branch', 'side', ...at])
-      await s.cli(['workspace', 'create', '--name', 'two', '--branch', 'b2', '--base', 'side', ...at])
+      await s.cli([
+        'workspace',
+        'create',
+        '--name',
+        'two',
+        '--branch',
+        'b2',
+        '--base',
+        'side',
+        ...at,
+      ])
       await s.cli(['workspace', 'create', '--name', 'z', '--base', 'nope', ...at])
       await s.cli(['workspace', 'create', '--name', 'z', '--project', 'p5'])
-      await s.cli(['tab', 'create', '--assistant', 'claude', '--workspace', String(one.json.id), ...at])
+      await s.cli([
+        'tab',
+        'create',
+        '--assistant',
+        'claude',
+        '--workspace',
+        String(one.json.id),
+        ...at,
+      ])
       await s.cli(['tab', 'create', '--assistant', 'claude', '--workspace', 'nope', ...at])
-      const fresh = await s.cli(['tab', 'create', '--assistant', 'claude', '--new-workspace', ...at])
-      await s.cli(['tab', 'create', '--assistant', 'codex', '--new-workspace=named', '--base', 'side', ...at])
+      const fresh = await s.cli([
+        'tab',
+        'create',
+        '--assistant',
+        'claude',
+        '--new-workspace',
+        ...at,
+      ])
+      await s.cli([
+        'tab',
+        'create',
+        '--assistant',
+        'codex',
+        '--new-workspace=named',
+        '--base',
+        'side',
+        ...at,
+      ])
       await s.cli(['workspace', 'list', ...at])
       await s.cli(['workspace', 'remove', String(one.json.id), ...at])
       await s.cli(['workspace', 'remove', String(one.json.id), '--force', ...at])
@@ -705,7 +1009,10 @@ const parts: Record<string, (s: Side) => Promise<void>> = {
       await s.cli(['workspace', 'remove', 'p1-main', ...at])
       await s.cli(['workspace', 'remove', 'nope', ...at])
       await s.cli(['workspace', 'list', ...at])
-      s.note('branches', Bun.spawnSync(['git', 'branch', '--list'], { cwd: a, env }).stdout.toString())
+      s.note(
+        'branches',
+        Bun.spawnSync(['git', 'branch', '--list'], { cwd: a, env }).stdout.toString()
+      )
     })
   },
 }
@@ -731,7 +1038,12 @@ async function stopAll(): Promise<void> {
 
 async function withDaemon(s: Side, body: () => Promise<void>): Promise<void> {
   const command = daemonSide === 'ts' ? ts : [join(root, 'bin', 'aimux')]
-  const child = Bun.spawn([...command, 'daemon'], { cwd: work, env, stderr: 'ignore', stdout: 'ignore' })
+  const child = Bun.spawn([...command, 'daemon'], {
+    cwd: work,
+    env,
+    stderr: 'ignore',
+    stdout: 'ignore',
+  })
   const end = Date.now() + 10_000
   while (!existsSync(join(run, 'aimux-cmp', 'daemon.pid'))) {
     if (Date.now() > end) throw new Error(`${s.name}: no daemon`)
@@ -780,7 +1092,8 @@ for (const [name, part] of Object.entries(parts)) {
     writeFileSync(join(root, 'ts'), shown(p))
     writeFileSync(join(root, 'blood'), shown(q))
     const diff = Bun.spawnSync(['diff', join(root, 'ts'), join(root, 'blood')], {})
-    for (const line of diff.stdout.toString().split('\n')) if (/^[<>]/.test(line)) log(`  ${line.slice(0, 900)}`)
+    for (const line of diff.stdout.toString().split('\n'))
+      if (/^[<>]/.test(line)) log(`  ${line.slice(0, 900)}`)
   }
 }
 rmSync(root, { force: true, recursive: true })

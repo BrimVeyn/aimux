@@ -117,7 +117,9 @@ priv fn workspace_list(a: Args) -> u8 needs { System } fails { Fail } {
     let tabs: Option<Vec<aimux.ipc.TabSummary>> = try {
         let d = connect()?
         if d.has("listTabs") { .Some(d.list_tabs(p.id)?.0) } else { .None }
-    } catch { _ => .None }
+    } catch {
+        aimux.ipc.Trouble.Unreachable { .. } | aimux.ipc.Trouble.Refused { .. } | aimux.ipc.Trouble.Lost { .. } => .None
+    }
     let tracked: Option<Vec<str>> = .None
     if p.primary() is .Some(primary) {
         let paths: Vec<str> = []

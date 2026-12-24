@@ -23,7 +23,7 @@ pub fn plugin_command(verb: str, a: Args) -> u8 needs { System } fails { Fail } 
             OK
         }
         "install" => plugin_install(a)?
-        "update" => plugin_update(a)?
+        "update" => plugin_update(a)
         "uninstall" => plugin_uninstall(id, a.on("purge"))?
         "enable" | "disable" => {
             let on = verb == "enable"
@@ -476,7 +476,7 @@ priv fn update_one(e: aimux.plugins.Entry, yes: bool, force: bool) -> Updated ne
     Updated { to, done: true }
 }
 
-priv fn plugin_update(a: Args) -> u8 needs { System } fails { Fail } {
+priv fn plugin_update(a: Args) -> u8 needs { System } {
     let id = a.word(0)
     let rows: Vec<str> = []
     let any = false

@@ -320,7 +320,7 @@ priv fn absolute(path: str) -> str needs { std.sys.Env } {
     if path.starts_with("/") { path.clone() } else { std.path.normalize("${aimux.paths.config_dir()}/$path") }
 }
 
-priv fn read_candidate(c: Candidate, r: Registry, by_id: Vec<aimux.config.PluginEntry>, mut out: Found) needs { std.sys.Env, std.sys.Fs } {
+priv fn read_candidate(c: Candidate, r: Registry, by_id: Vec<aimux.config.PluginEntry>, mut out: Found) needs { std.sys.Fs } {
     let m = try { read_manifest(c.root)? } catch {
         Invalid { message } => {
             out.issues.push(Trouble { id: c.id.clone(), message: "${c.root}: $message" })
@@ -418,7 +418,7 @@ pub fn environment(p: Plugin, context: str) -> Vec<(str, str)> needs { std.sys.E
     for s in p.settings { if s.value is .Some(v) { aimux.json.set(mut config, s.field.key, v.clone()) } }
     for e in p.extra { aimux.json.set(mut config, e.0, e.1.clone()) }
     [
-        ("AIMUX_BIN_PATH", try { std.sys.Process.self_path()? } catch { _ => "aimux" }),
+        ("AIMUX_BIN_PATH", std.sys.Process.self_path() ?? "aimux"),
         ("AIMUX_CONTEXT_JSON", context.clone()), ("AIMUX_ENV", "1"),
         ("AIMUX_PLUGIN_CONFIG", config.encode()), ("AIMUX_PLUGIN_CONFIG_DIR", config_dir(p.id)),
         ("AIMUX_PLUGIN_ID", p.id.clone()), ("AIMUX_PLUGIN_ROOT", p.root.clone()),
