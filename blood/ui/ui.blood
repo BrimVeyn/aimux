@@ -64,6 +64,8 @@ pub enum Drag {
     Select { tab: str, unit: aimux.input.Unit, start: aimux.input.Span },
     /// The program in this pane has the mouse until the button comes up.
     Program { tab: str },
+    /// A link in a pane whose program has the mouse and has not heard of the press.
+    Link { tab: str, down: aimux.input.Mouse },
 }
 
 pub struct Selection {
@@ -138,7 +140,7 @@ pub struct Ui {
     pub pointer: (i64, i64) = OFF_SCREEN,
     pub selection: Option<Selection> = .None,
     /// Where a link was pressed; it opens if the button comes up on the same cell.
-    pub link: Option<(str, i64, i64)> = .None,
+    pub link: Option<(aimux.input.Aim, i64, i64)> = .None,
     pub menu: Option<Menu> = .None,
     pub toasts: Vec<Toast> = [],
 
@@ -180,7 +182,8 @@ pub struct Ui {
     pub gauges: Vec<(str, (i64, i64))> = [],
     pub measuring: bool = false,
     /// A link opens then, unless a second click comes first.
-    pub open_at: Option<(i64, str)> = .None,
+    pub open_at: Option<(i64, aimux.input.Aim)> = .None,
+    pub links: Links = Links {},
     /// Scrolls a selection past the pane's edge: the way, the next step, and whether one is under way.
     pub edge_scroll: i64 = 0,
     pub edge_at: i64 = 0,

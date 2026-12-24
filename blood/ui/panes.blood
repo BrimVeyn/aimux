@@ -58,6 +58,7 @@ priv fn Ui.draw_pane(mut u: Ui, tab: str, r: aimux.state.Rect) {
     let here = u.app.active == .Some(tab.clone())
     terminal.push_clip(mut u.canvas.grid, u.canvas.within(inner))
     u.draw_screen(i, inner, here && u.app.focus is .Insert && !u.app.modal.is_open())
+    u.draw_links(tab, i, inner)
     terminal.pop_clip(mut u.canvas.grid)
 
     let problem = u.app.tabs[i].error.clone() ?? ""

@@ -171,7 +171,7 @@ pub fn run(version: str) -> u8 needs {
 }
 
 priv fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker)
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net, terminal.TermWakeSys }
+    needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net, terminal.TermWakeSys }
 {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
@@ -420,10 +420,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     if u.again_at != 0 && now >= u.again_at { u.again_at = 0; changed = true }
     if u.attach_at is .Some(t) && now >= t && !wire.outdated { u.attach_at = .None; u.attach(mut wire); changed = true }
     if u.search_at is .Some(t) && now >= t { u.search_at = .None; u.search_folders(); changed = true }
-    if u.open_at.clone() is .Some((t, url)) && now >= t {
-        u.open_at = .None
-        if url.starts_with("http://") || url.starts_with("https://") { u.start(.Run { argv: opener(url), cwd: "", about: "link" }) }
-    }
+    if u.open_at.clone() is .Some((t, aim)) && now >= t { u.open_at = .None; u.follow(aim, false) }
     if u.waits.len() > 0 { u.look_at_waits() }
     u.look_at_git()
     if u.suggest_at is .Some(t) && now >= t { u.suggest_at = .None; u.suggest(false) }
