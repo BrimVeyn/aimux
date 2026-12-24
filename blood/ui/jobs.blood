@@ -180,8 +180,12 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
             if is_newer(latest, current) { .Update { latest } } else { .Nothing }
         }
         .Copy { text } => {
-            let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: ["pbcopy"], stdin: text.clone(), timeout_ms: 5000 })
-            .Nothing
+            for argv in copiers(std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_)) {
+                if std.sys.which(argv[0], .BinaryOnly) is .None { continue }
+                let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: argv.clone(), stdin: text.clone(), timeout_ms: 5000 })
+                return .Nothing
+            }
+            .Failed { message: "Copy failed: install xclip, wl-clipboard, or xsel" }
         }
         .Run { argv, cwd, about } => {
             let said = aimux.proc.run(argv, cwd)
@@ -205,6 +209,17 @@ pub fn dial(replace: bool) -> Answer
     } catch {
         why => .Unreachable { message: why.message(), replacing: replace },
     }
+}
+
+/// What puts text on the clipboard, best first. On WSL that is the Windows one.
+pub fn copiers(wayland: bool) -> Vec<Vec<str>> {
+    let wl: Vec<str> = ["wl-copy"]
+    let x: Vec<Vec<str>> = [["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+    let out: Vec<Vec<str>> = [["pbcopy"], ["clip.exe"]]
+    if wayland { out.push(wl.clone()) }
+    for c in x { out.push(c.clone()) }
+    if !wayland { out.push(wl.clone()) }
+    out
 }
 
 /// `afplay` is the Mac's; elsewhere the first of the others that is installed.
@@ -326,4 +341,10 @@ priv fn find_repos(home: str) -> Vec<aimux.state.Directory> needs { std.sys.Proc
     }
     for (path, count) in parents { if count >= 2 && !(out.any { d => d.path == path }) { out.push(aimux.state.Directory { path: path.clone(), kind: .Folder }) } }
     out
+}
+
+/// Opens a link in the browser. Under WSL that one lives on the Windows side.
+pub fn opener(url: str) -> Vec<str> needs { std.sys.Env } {
+    let bin = if std.os.macos() { "open" } else if std.sys.Env.var("WSL_DISTRO_NAME") is .Some(_) { "explorer.exe" } else { "xdg-open" }
+    [bin, url.clone()]
 }

@@ -387,7 +387,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     if u.search_at is .Some(t) && now >= t { u.search_at = .None; u.search_folders(); changed = true }
     if u.open_at.clone() is .Some((t, url)) && now >= t {
         u.open_at = .None
-        if url.starts_with("http://") || url.starts_with("https://") { u.start(.Run { argv: ["open", url], cwd: "", about: "link" }) }
+        if url.starts_with("http://") || url.starts_with("https://") { u.start(.Run { argv: opener(url), cwd: "", about: "link" }) }
     }
     if u.waits.len() > 0 { u.look_at_waits() }
     u.scroll_edge()
