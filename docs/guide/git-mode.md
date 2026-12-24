@@ -51,9 +51,7 @@ Unchanged context is progressively folded; the view auto-focuses on the
 first change so reviewing a large file doesn't start from the top of an
 unchanged prologue.
 
-Syntax highlighting is provided by [shiki](https://shiki.style), using
-the shiki theme variant bound to the active aimux theme, so the diff
-colors stay consistent with the rest of the UI.
+Syntax highlighting uses the colors of the active theme.
 
 ### Markdown
 
@@ -65,7 +63,7 @@ Markdown colours, with the diff marked on top of them.
   words that changed highlighted (removed ones also struck through)
 - added and removed blocks are tinted, and signed `+` / `-` in the gutter;
   an edited one is signed `~`
-- code blocks are highlighted by shiki and diffed line by line; tables
+- code blocks are highlighted and diffed line by line; tables
   row by row
 - `v` switches between one interleaved document (`stacked`) and the two
   versions side by side, aligned block by block (`split`)
@@ -292,27 +290,21 @@ them automatically and aggregates their status into a single git panel.
 ### Configuration
 
 Multi-repo is **enabled by default** with a depth of 1. To change the depth
-or turn it off, set `multiRepo` in `aimux.config.ts`:
+or turn it off, in `aimux.toml`:
 
-```ts
-import { defineConfig } from '@brimveyn/aimux-config'
-
-export default defineConfig({
-  multiRepo: {
-    enabled: true, // default: true
-    maxDepth: 1, // default: 1 (direct children only)
-  },
-})
+```toml
+[multi_repo]
+enabled = true
+max_depth = 1
 ```
 
-- `maxDepth: 1` scans the direct children of `projectPath`. Use `2` (or
-  more) to descend further for deeply nested layouts.
-- Discovery is performed **once per session** (cached by `projectPath` +
-  `maxDepth`) so opening a project with many repos remains cheap.
+- `max_depth = 1` scans the direct children of the project's folder. Use `2` (up
+  to `5`) to descend further for deeply nested layouts.
+- Discovery is performed **once per session** (cached by folder and depth) so opening a project with many repos remains cheap.
 - Directory names starting with `.` and common build directories
   (`node_modules`, `target`, `dist`, `build`) are skipped.
 
-Set `enabled: false` to fall back to the single-repo behaviour: only
+Set `enabled = false` to fall back to the single-repo behaviour: only
 `projectPath` itself is polled, no prefix is shown, no discovery runs.
 
 ## Auto-commit
@@ -364,23 +356,15 @@ stability.
 
 ### Enabling it
 
-In your `aimux.config.ts`:
+In `aimux.toml`:
 
-```ts
-import { defineConfig } from '@brimveyn/aimux-config'
-
-export default defineConfig({
-  autoCommit: {
-    enabled: true, // default: false
-    // optional — override the model per provider
-    models: {
-      claude: 'claude-haiku-4-5',
-      codex: 'gpt-5-mini',
-    },
-    // optional — kill the headless call if it takes longer than this (ms)
-    timeoutMs: 60_000,
-  },
-})
+```toml
+[auto_commit]
+enabled = true
+# optional: how long the assistant may take, in milliseconds
+timeout_ms = 60000
+# optional: another model, by assistant
+models = { claude = "claude-haiku-4-5", codex = "gpt-5-mini" }
 ```
 
 When `enabled` is `false` (the default), the `[ Auto-commit ]` button is
@@ -410,5 +394,3 @@ you need during review stay one glance apart.
 The review ergonomics in git mode — the side-by-side diff, progressive
 context folding, and the focus on the first change — were directly
 inspired by [Pierre — diffs.com](https://diffs.com).
-
-Syntax highlighting is powered by [shiki](https://shiki.style).

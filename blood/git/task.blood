@@ -12,8 +12,6 @@ namespace aimux.git
 pub enum Request {
     Status { project: str, repos: Vec<Repo> = [], head_offset: i64 = 0, compare_ref: str = "" },
     Diff { cwd: str, file: FileChange, head_offset: i64 = 0, compare_ref: str = "" },
-    View { cwd: str, path: str, as_is: bool = false },
-    Files { cwd: str },
     Discover { project: str, max_depth: i64 = 1 },
     Branches { cwd: str },
     DefaultBranch { cwd: str },
@@ -45,8 +43,6 @@ pub enum Request {
 pub enum Answer {
     Status { result: StatusResult },
     Diff { diff: Diff },
-    View { view: FileView },
-    Files { files: Vec<RepoFile> },
     Repos { repos: Vec<Repo> },
     Names { names: Vec<str> },
     /// A branch, a commit or a ref; `None` when there is none.
@@ -72,8 +68,6 @@ priv fn perform(r: Request) -> Answer needs { std.sys.Process, std.sys.Env, std.
     match r {
         .Status { project, repos, head_offset, compare_ref } => return .Status { result: status_of(project, repos, head_offset, compare_ref) }
         .Diff { cwd, file, head_offset, compare_ref } => return .Diff { diff: diff(cwd, file, head_offset, compare_ref) }
-        .View { cwd, path, as_is } => return .View { view: view_file(cwd, path, as_is) }
-        .Files { cwd } => return .Files { files: repo_files(cwd)? }
         .Discover { project, max_depth } => return .Repos { repos: discover(project, max_depth) }
         .Branches { cwd } => return .Names { names: branches(cwd) }
         .DefaultBranch { cwd } => return .Name { name: default_branch(cwd) }
@@ -132,7 +126,7 @@ pub struct Task {
 }
 
 pub fn Task.start(r: Request) -> Task needs { std.sys.Process, std.sys.Env } {
-    let me = std.sys.Process.self_path() ?? "aimux"
+    let me = aimux.proc.own_path()
     Task { job: aimux.proc.Job.start(aimux.proc.Spec { argv: [me, "git-task"], stdin: std.json.encode(r) }) }
 }
 

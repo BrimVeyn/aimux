@@ -57,11 +57,11 @@ test "a user theme resolves references, pairs and ANSI numbers" {
 
 test "the host's answers" {
     let h = HostColors.new()
-    assert h.index(1) == 0xcd0000
-    assert h.index(16) == 0
-    assert h.index(255) == 0xeeeeee
+    assert h.palette[1] == 0xcd0000
+    assert h.palette[16] == 0
+    assert h.palette[255] == 0xeeeeee
     assert h.hear("4;1;rgb:ffff/0000/8080")
-    assert h.index(1) == 0xff0080
+    assert h.palette[1] == 0xff0080
     assert h.hear("11;rgb:10/20/30")
     assert !h.hear("52;c;")
     let t = Themes.new()

@@ -1,0 +1,364 @@
+/// The list of changed files, in the side bar and in git mode, and the pull request beside it.
+namespace aimux.ui
+
+/// The rows at the top: where the repository stands, and what the list shows.
+fn Ui.git_head(mut u: Ui, r: aimux.state.Rect, tabs: bool) -> i64 {
+    let m = u.git.mode
+    if u.git.path == "" || (m.error is .Some(_) && !tabs) { return 0 }
+    let p = u.palette()
+    let github = tabs && m.pane is .GitHub
+    let y = r.y
+
+    let right: Vec<Bit> = []
+    let marks: Vec<str> = []
+    if m.ahead > 0 { marks.push("↑${m.ahead}") }
+    if m.behind > 0 { marks.push("↓${m.behind}") }
+    if marks.len() > 0 && !github { right.push(bit(std.text.join(marks, " "), p.muted)) }
+    let toggles = !github && m.files.len() > 0
+    if toggles {
+        let tree = m.list is .Tree
+        right.push(bit(if right.len() > 0 { "   " } else { " " }, p.muted))
+        right.push(bit("tree", if tree { p.primary } else { p.muted }))
+        right.push(bit(" | ", p.muted))
+        right.push(bit("flat", if tree { p.muted } else { p.primary }))
+    }
+    let parts: Vec<(i64, i64, Spot)> = if toggles { [(-12, 12, .GitList)] } else { [] }
+
+    let pull = tabs && u.git.pull is .Some(.Found { .. })
+    if pull { u.draw_pull_row(area(r.x, y, r.w, 1)); y += 1 }
+    if tabs {
+        let on: Option<aimux.theme.Ink> = .Some(p.element)
+        let l = Line {
+            bits: [
+                Bit { text: " diff ", ink: if github { p.muted } else { p.text }, back: if github { .None } else { on } },
+                bit(" ", p.muted),
+                Bit { text: " github ", ink: if github { p.text } else { p.muted }, back: if github { on } else { .None } },
+            ],
+        }
+        // The tabs come first; what is beside them is cut.
+        let room = std.num.max(0, r.w - 15)
+        let wide = width_of(right)
+        if wide <= room { l.right = right.clone(); l.parts = parts.clone() } else { for b in clip_bits(right, room) { l.bits.push(b.clone()) } }
+        l.parts.push((0, 6, .GitTab { pane: .Diff }))
+        l.parts.push((7, 8, .GitTab { pane: .GitHub }))
+        u.canvas.line(r.x, y, r.w, l)
+        y += 1
+    }
+    if !pull && u.git.mode.error is .None {
+        let name = u.git.mode.branch.clone() ?? ""
+        let l = Line { bits: [bit("\u{e702} ", p.muted), if name == "" { bit("detached", p.muted) } else { Bit { text: name, ink: p.text, attr: BOLD } }] }
+        if !tabs { l.right = right.clone(); l.parts = parts.clone() }
+        u.canvas.line(r.x, y, r.w, l)
+        y += 1
+    }
+    let offset = u.git.mode.head_offset
+    let base = u.base_label()
+    if !tabs && (offset > 0 || base != "") {
+        let bits: Vec<Bit> = []
+        if offset > 0 {
+            bits.push(Bit { text: "HEAD~$offset", ink: p.warning, attr: BOLD })
+            bits.push(bit("  [ newer · ] older", p.muted))
+        }
+        if base != "" {
+            if offset > 0 { bits.push(bit("  ", p.muted)) }
+            bits.push(Bit { text: base, ink: p.primary, attr: BOLD })
+            bits.push(bit("  b: back", p.muted))
+        }
+        u.canvas.line(r.x, y, r.w, Line { bits })
+        y += 1
+    }
+    y + 1 - r.y
+}
+
+/// `vs main` while the files are compared with where the branch started.
+fn Ui.base_label(u: Ui) -> str { if u.git.mode.against_base && u.git.base != "" { "vs ${u.base_ref()}" } else { "" } }
+
+priv fn Ui.draw_pull_row(mut u: Ui, r: aimux.state.Rect) {
+    let .Some(.Found { pr, checks }) = u.git.pull.clone() else { return }
+    let p = u.palette()
+    let head = aimux.git.headline(pr, checks)
+    let cleanup = u.cleanup()
+    let going = u.is_going()
+    let merging = u.git.merging
+    let asking = u.git.confirming && !going
+    let label = head.label
+    if asking {
+        label = match cleanup {
+            "worktree" => "Remove this worktree?",
+            "branch" => "Switch to ${pr.base}?",
+            _ => "Merge this PR?",
+        }
+    }
+    if merging { label = "${u.spinner()} merging…" }
+    if going { label = "${u.spinner()} deleting…" }
+    let ink = if merging || going || asking { p.warning } else if head.tone == "ok" { p.success } else if head.tone == "blocked" { p.error } else { p.muted }
+    let number = "#${pr.number}"
+    let l = Line {
+        bits: [bit(" $number ", p.muted), bit("↗ ", p.primary)], fill: .Some(p.element),
+        parts: [(1, std.text.str_width(number).to_i64() + 2, .Link { url: pr.url.clone() })],
+    }
+    let used = width_of(l.bits)
+    let end: i64 = 1
+    if asking {
+        l.right = [Bit { text: "yes", ink: p.success, attr: BOLD }, bit(" no ", p.muted)]
+        l.parts.push((-7, 3, .PullYes))
+        l.parts.push((-3, 2, .PullNo))
+        end = 8
+    } else if !merging && !going && (cleanup != "" || head.action == "merge") {
+        let verb = if cleanup == "" { "Merge" } else { "Clean up" }
+        l.right = [Bit { text: verb.clone(), ink: p.primary, attr: BOLD }, bit(" ", p.muted)]
+        end = verb.len().to_i64() + 2
+        l.parts.push((1 - end, verb.len().to_i64(), .PullAsk))
+    }
+    l.bits.push(bit(prefix(label, std.num.max(0, r.w - used - end)), ink))
+    u.canvas.line(r.x, r.y, r.w, l)
+}
+
+fn Ui.draw_git(mut u: Ui, r: aimux.state.Rect) {
+    let used = u.git_head(r, true)
+    let body = area(r.x, r.y + used, r.w, r.h - used)
+    if u.git.mode.pane is .GitHub { u.draw_pull(body) } else { u.draw_files(body, false) }
+}
+
+/// One line of the list, before it is drawn.
+enum Item { Gap, Title { section: str, count: u64 }, Row { at: u64 } }
+
+fn Ui.draw_files(mut u: Ui, r: aimux.state.Rect, own: bool) {
+    let p = u.palette()
+    let m = u.git.mode
+    let marks: Option<Map<str, str>> = if m.hide_reviewed { .Some(m.reviewed.clone()) } else { .None }
+    let shown = aimux.diff.filter_files(m.files, m.active_filter(), marks)
+    let (word, ink) = if u.git.path == "" {
+        ("No active project", p.muted)
+    } else if m.error == .Some("not-a-repo") {
+        ("Not a git repository", p.muted)
+    } else if m.error is .Some(_) {
+        ("Git error", p.error)
+    } else if shown.len() == 0 {
+        (if own && (m.active_filter() != "" || m.hide_reviewed) { "No file matches" } else { "Working tree clean" }, p.muted)
+    } else {
+        ("", p.muted)
+    }
+    if word != "" { u.canvas.centred(r, 1, word, ink); return }
+
+    let items: Vec<Item> = []
+    let last = ""
+    let cursor: i64 = -1
+    for i in 0..m.rows.len() {
+        if m.rows[i].section != last {
+            last = m.rows[i].section.clone()
+            let count: u64 = 0
+            for f in shown { if m.files[f].section == last { count += 1 } }
+            if items.len() > 0 { items.push(.Gap) }
+            items.push(.Title { section: last.clone(), count })
+        }
+        if m.rows[i].key == m.selected { cursor = items.len().to_i64() }
+        items.push(.Row { at: i })
+    }
+    // The selected row stays in the middle, until the wheel moves the list.
+    let total = items.len().to_i64()
+    let seen = "${m.selected} $cursor"
+    if u.git.list.seen != seen && cursor >= 0 {
+        u.git.list.seen = seen
+        u.git.list.top = cursor - (r.h - 1) / 2
+    }
+    u.git.list.top = std.num.clamp(u.git.list.top, 0, std.num.max(0, total - r.h))
+
+    let wide_add: u64 = 1
+    let wide_cut: u64 = 1
+    for f in shown {
+        if m.files[f].added is .Some(n) { wide_add = std.num.max(wide_add, "$n".len()) }
+        if m.files[f].removed is .Some(n) { wide_cut = std.num.max(wide_cut, "$n".len()) }
+    }
+    for y in 0..std.num.min(r.h, total) {
+        let l = match items[(u.git.list.top + y).to_u64()] {
+            .Gap => blank(),
+            .Title { section, count } => Line { bits: [Bit { text: "${u.section_title(section)} ($count)", ink: p.text, attr: BOLD }] },
+            .Row { at } => u.file_line(at, wide_add, wide_cut),
+        }
+        u.canvas.line(r.x, r.y + y, r.w, l)
+    }
+}
+
+priv fn Ui.section_title(u: Ui, section: str) -> str {
+    match section {
+        "historical" => {
+            let base = u.base_label()
+            if base != "" { base } else { "HEAD~${u.git.mode.head_offset}" }
+        }
+        "staged" => "Staged Changes",
+        "unstaged" => "Changes",
+        _ => "Untracked",
+    }
+}
+
+priv fn padded(n: Option<i64>, width: u64) -> str {
+    let text = "${n ?? 0}"
+    while text.len() < width { text = " $text" }
+    text
+}
+
+/// A folder, or a file with its state and its counts.
+priv fn Ui.file_line(u: Ui, at: u64, wide_add: u64, wide_cut: u64) -> Line {
+    let p = u.palette()
+    let row = u.git.mode.rows[at]
+    let icons = u.config.flag("git.icons")
+    let out = Line { fill: if row.key == u.git.mode.selected { .Some(p.element) } else { .None }, spot: .Some(.GitRow { key: row.key.clone() }) }
+    let .Some(i) = row.file else {
+        out.bits.push(bit("   ", p.muted))
+        out.bits.push(bit(row.guide, p.muted))
+        if icons {
+            let (glyph, tone) = if row.closed { FOLDER_CLOSED } else { FOLDER_OPEN }
+            out.bits.push(bit("$glyph ", u.themes.token(tone)))
+        } else {
+            out.bits.push(bit(if row.closed { "▸ " } else { "▾ " }, p.muted))
+        }
+        out.bits.push(bit(row.name, p.muted))
+        out.parts.push((3, width_of(out.bits) - 3, .GitFold { key: row.key.clone() }))
+        return out
+    }
+    let f = u.git.mode.files[i]
+    let done = u.git.mode.is_reviewed(f)
+    let sign = if done { "✓" } else if f.section == "untracked" { "A" } else { f.status.clone() }
+    let ink = if done { p.success } else {
+        match f.status {
+            "A" => u.themes.token("diffAdded"),
+            "D" | "U" => u.themes.token("diffRemoved"),
+            "M" => p.warning,
+            _ => p.text,
+        }
+    }
+    out.bits.push(Bit { text: sign, ink, attr: BOLD })
+    out.bits.push(bit("  ", p.muted))
+    let flat = u.git.mode.list is .Flat
+    if flat {
+        let tag = repo_tag(u.git.repos, f.repo)
+        if tag != "" { out.bits.push(Bit { text: "$tag ", ink: p.primary, attr: BOLD }) }
+    }
+
+    if u.config.flag("git.diffCount") {
+        if f.added is .None && f.removed is .None {
+            out.right.push(bit(" —", p.muted))
+        } else {
+            out.right.push(bit(" +${padded(f.added, wide_add)}", u.themes.token("diffAdded")))
+            out.right.push(bit(" −${padded(f.removed, wide_cut)}", u.themes.token("diffRemoved")))
+        }
+    }
+
+    let name: Vec<Bit> = [bit(row.guide, p.muted)]
+    if icons {
+        let (glyph, tone) = file_icon(f.path)
+        name.push(bit("$glyph ", u.themes.token(tone)))
+    }
+    if f.renamed_from is .Some(from) && from != "" {
+        name.push(bit(aimux.state.last_part(from), p.muted))
+        if flat { name.push(bit(dir_after(from), p.muted)) }
+        name.push(bit(" → ", p.muted))
+    }
+    name.push(bit(aimux.state.last_part(f.path), p.text))
+    if flat { name.push(bit(dir_after(f.path), p.muted)) }
+    for b in name { out.bits.push(b.clone()) }
+    out
+}
+
+/// A path's folder, after a space.
+priv fn dir_after(path: str) -> str {
+    let name = aimux.state.last_part(path)
+    if name.len() + 1 >= path.len() { "" } else { " ${path[0..path.len() - name.len() - 1]}" }
+}
+
+/// The shortest start of a repository's name that no other one shares. The project's own has none.
+pub fn repo_tag(repos: Vec<aimux.git.Repo>, path: str) -> str {
+    let name = ""
+    for r in repos { if r.path == path && !r.is_root { name = r.name.clone() } }
+    if name == "" { return "" }
+    let size: u64 = 0
+    while size < name.len() {
+        size = grapheme_end(name, size)
+        let start = name[0..size]
+        let same: u64 = 0
+        for r in repos { if !r.is_root && r.name.starts_with(start) { same += 1 } }
+        if same == 1 { return start.clone() }
+    }
+    name
+}
+
+fn Canvas.centred(mut c: Canvas, r: aimux.state.Rect, down: i64, text: str, ink: aimux.theme.Ink) {
+    let w = std.text.str_width(text).to_i64()
+    if down < r.h { let _ = c.text(r.x + std.num.max(0, (r.w - w) / 2), r.y + down, r.w, text, ink, PLAIN) }
+}
+
+// The pull request ------------------------------------------------------------------------------
+
+const WORKFLOW_FROM: i64 = 34
+const BODY_LINES: u64 = 5
+const BODY_CHARS: u64 = 260
+
+/// How long a check took.
+pub fn check_time(ms: Option<i64>) -> str {
+    let .Some(n) = ms else { return "—" }
+    let s = (n + 500) / 1000
+    if s < 60 { return "${s}s" }
+    let rest = s % 60
+    "${s / 60}m${if rest < 10 { "0" } else { "" }}${rest}s"
+}
+
+priv fn Ui.draw_pull(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let .Some(result) = u.git.pull.clone() else { u.canvas.centred(r, 1, "…", p.muted); return }
+    let (pr, checks) = match result {
+        .NoGh => { u.canvas.centred(r, 1, "gh CLI not found", p.muted); return }
+        .NoRequest => { u.canvas.centred(r, 1, "No pull request", p.muted); return }
+        .Failed { message } => { u.draw_gh_trouble(r, message); return }
+        .Found { pr, checks } => (pr, checks),
+    }
+    let w = r.w - 2
+    let lines: Vec<Line> = []
+    for t in wrap_text(pr.title, w) { lines.push(Line { bits: [Bit { text: t.trim_end().clone(), ink: if u.git.pull_old { p.muted } else { p.text }, attr: BOLD }] }) }
+    let files = if pr.changed_files == 1 { "1 file" } else { "${pr.changed_files} files" }
+    lines.push(Line { bits: [bit("+${pr.additions} ", p.success), bit("-${pr.deletions} ", p.error), bit(files, p.muted)] })
+    let (short, cut) = aimux.git.clamp_body(pr.body, BODY_LINES, BODY_CHARS)
+    let body = if u.git.whole_body { pr.body.trim_end().clone() } else { short }
+    if body != "" {
+        lines.push(blank())
+        for t in wrap_text(body.replace("\r", ""), w) { lines.push(line(t, p.muted)) }
+        if cut { lines.push(Line { bits: [bit(if u.git.whole_body { "▴ less" } else { "▾ more" }, p.primary)], spot: .Some(.Body) }) }
+    }
+    lines.push(blank())
+    lines.push(line("Checks", p.muted))
+    if checks.len() == 0 { lines.push(line("No checks", p.muted)) }
+    for c in checks {
+        let (glyph, ink) = match c.state {
+            "pass" => ("✓", p.success),
+            "fail" => ("✗", p.error),
+            "cancel" => ("⊘", p.muted),
+            "pending" => (u.spinner(), p.warning),
+            _ => ("○", p.muted),
+        }
+        let more = if w >= WORKFLOW_FROM && c.workflow != "" { " ${c.workflow}" } else { "" }
+        lines.push(Line { bits: [bit("$glyph ", ink), bit(c.name, p.text)], right: [bit("$more ${check_time(c.duration_ms)}", p.muted)], spot: .Some(.Link { url: c.url.clone() }) })
+    }
+    let room = std.num.max(0, r.h - 2)
+    u.git.side_top = std.num.clamp(u.git.side_top, 0, std.num.max(0, lines.len().to_i64() - room))
+    for y in 0..std.num.min(room, lines.len().to_i64() - u.git.side_top) {
+        u.canvas.line(r.x + 1, r.y + 1 + y, w, lines[(u.git.side_top + y).to_u64()])
+    }
+}
+
+/// GitHub refused: which account asked, and the way to another.
+priv fn Ui.draw_gh_trouble(mut u: Ui, r: aimux.state.Rect, message: str) {
+    let p = u.palette()
+    let y: i64 = 1
+    let lines = wrap_text("✗ $message", r.w - 2)
+    let widest: i64 = 0
+    for t in lines { widest = std.num.max(widest, std.text.str_width(t.trim_end()).to_i64()) }
+    // The lines begin together, and the block is what stands in the middle.
+    for t in lines { let _ = u.canvas.text(r.x + std.num.max(1, (r.w - widest + 1) / 2), r.y + y, r.w - 1, t.trim_end(), p.error, PLAIN); y += 1 }
+    for a in u.git.accounts.clone() { if a.active { u.canvas.centred(r, y, "signed in as ${a.user}", p.muted); y += 1 } }
+    let .Some(next) = aimux.git.next_account(u.git.accounts) else { return }
+    let switching = u.git.switching
+    let text = if switching { "${u.spinner()} switching…" } else { "↺ Switch to ${next.user}" }
+    let ink = if switching { p.warning } else { p.primary }
+    u.canvas.centred(r, y + 1, text, ink)
+    u.canvas.spot(area(r.x, r.y + y + 1, r.w, 1), .SwitchAccount)
+}

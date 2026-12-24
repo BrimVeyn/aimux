@@ -13,9 +13,11 @@ test "folders and names match by their letters in order" {
     assert is_like("README", "readme") && is_like("README", "READ") && !is_like("readme", "Read")
 }
 
-test "only a later release is newer" {
-    assert is_newer("1.10.0", "1.9.9") && is_newer("2.0.0", "1.99.99") && is_newer("1.2.4-beta.1", "1.2.3")
-    assert !is_newer("1.2.3", "1.2.3") && !is_newer("1.2.2", "1.2.3") && !is_newer("1.2", "1.1.0") && !is_newer("", "1.0.0")
+test "the clipboard program follows the system and the display" {
+    let mac = Desk { mac: true, wayland: true }
+    assert copiers(mac).len() == 1 && copiers(mac)[0][0] == "pbcopy"
+    assert copiers(Desk { wayland: true })[0][0] == "wl-copy" && copiers(Desk {})[0][0] == "xclip"
+    assert copiers(Desk { wsl: true, wayland: true })[0][0] == "clip.exe" && pasters(Desk { wsl: true })[0][0] == "powershell.exe"
 }
 
 test "text wraps between words and never past the width" {
@@ -43,4 +45,55 @@ test "an editor gets the line only when there is one" {
     assert editor_args(vim, "a b", .Some("3")) == ["+3", "a b"] && editor_args(vim, "a", .None) == ["a"]
     assert editor_args(code, "a", .Some("3")) == ["-g", "a:3"] && editor_args(code, "a", .None) == ["-g", "a"]
     assert editor_args(idea, "a", .Some("3")) == ["--line", "3", "a"] && editor_args(idea, "a", .None) == ["a"]
+}
+
+test "each player is told the volume its own way" {
+    assert player_args("/usr/bin/afplay", "/s/a.wav", 35.0) == ["/usr/bin/afplay", "-v", "0.35", "/s/a.wav"]
+    assert player_args("/usr/bin/paplay", "/s/a.wav", 50.0).contains("--volume=32768")
+    assert player_args("/usr/bin/mpv", "/s/a.wav", 50.0).contains("--volume=50")
+    assert player_args("/usr/bin/aplay", "/s/a.wav", 50.0) == ["/usr/bin/aplay", "/s/a.wav"]
+}
+
+test "a commit message is read whatever comes around it" {
+    let (title, body) = read_commit("Sure:\nTITLE: fix the thing\nBODY:\n\none\ntwo\n") ?? ("", "")
+    assert title == "fix the thing"
+    assert body == "one\ntwo"
+    assert read_commit("BODY:\nno title") is .None
+    assert (read_commit("TITLE: alone") ?? ("", "x")).1 == ""
+}
+
+test "pages are listed in runs and compared one by one" {
+    assert runs_of([2, 3, 4, 7]) == "2–4, 7"
+    assert runs_of([]) == ""
+    assert differing(["a", "b"], ["a", "c", "d"]) == [2u64, 3]
+}
+
+test "sizes read like sizes" {
+    assert show_bytes(12) == "12 B"
+    assert show_bytes(1536) == "1.5 KB"
+}
+
+test "a tight tile gives up its name before its number" {
+    let t = aimux.usage.Tile { glyph: "▤", label: "Prompts", value: "20 281" }
+    assert tile_name(t, 19) == "Prompts "
+    assert tile_name(t, 12) == "P… "
+    assert tile_name(t, 9) == ""
+}
+
+test "a sprite says its state and its time per frame" {
+    assert sprite_name("working@150") == .Some(("working", .Some(150)))
+    assert sprite_name("idle@0") == .Some(("idle", .Some(150)))
+    assert sprite_name("done.gif") == .Some(("done", .None))
+    assert sprite_name("notes.txt") == .None && sprite_name("idle@") == .None && sprite_name("busy@20") == .None
+}
+
+test "code is known by its number and its file by the tool" {
+    assert code_line("  12  let a") == .Some((2, 6, false))
+    assert code_line("  12 -   let a") == .Some((2, 9, true))
+    assert code_line("  12 -1") == .Some((2, 5, false))
+    assert code_line("12 of them") == .Some((0, 3, false))
+    assert code_line("  12") == .None && code_line("plain") == .None
+    assert tool_file("⏺ Update(src/a.ts)") == .Some("src/a.ts")
+    assert tool_file("⏺ MultiEdit(b.py)") == .Some("b.py")
+    assert tool_file("Reread(a)") == .None && tool_file("Read()") == .None && tool_file("Read(a") == .None
 }

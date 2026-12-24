@@ -1,211 +1,84 @@
 ---
 title: Architecture
-description: App, daemon, terminal-manager, and state flow.
+description: The processes aimux is made of, what each owns, and where the code is.
 ---
 
 # Architecture
 
-This page is for developers who need the runtime model behind `aimux`, not just
-the user-facing workflows.
-
-## High-level Split
-
-`aimux` is intentionally split into three major runtime roles:
-
-- the app UI
-- the IPC daemon
-- the terminal manager
-
-## App UI
-
-The TUI process:
-
-- renders the interface
-- loads resolved config
-- registers keymap handlers
-- manages the app state tree
-- talks to the backend through the app protocol
-
-Important files:
-
-- `src/index.tsx`
-- `src/app.tsx`
-- `src/ui/`
-- `src/input/`
-
-## IPC Daemon
-
-The daemon owns:
-
-- the app-facing socket
-- protocol negotiation
-- reconnect behavior between app processes and the long-lived runtime
-
-Important files:
-
-- `src/daemon/`
-- `src/session-backend/bootstrap.ts`
-
-## Terminal Manager
-
-The terminal manager owns:
-
-- PTYs
-- headless terminal emulators
-- live project state
-
-This is why a daemon restart does not need to kill live tabs.
-
-Important files:
-
-- `src/terminal-manager/`
-- `src/pty/`
-
-## Config Flow
-
-1. `src/index.tsx` resolves the active runtime profile
-2. `src/config/loader.ts` loads `aimux.config.ts` or `aimux.config.js`
-3. `@brimveyn/aimux-config` resolves user config against defaults
-4. `src/app.tsx` consumes the resolved config and app-managed JSON state
-
-Important nuance:
-
-- `resolvedConfig.keymaps` is registered by the runtime
-- `resolvedConfig.projectBar` is consumed at startup
-- several other resolved top-level fields are currently exported but not fully
-  consumed by the runtime
-
-## Persistence Flow
-
-### App-managed config
-
-- `src/config.ts`
-- file: `aimux.json`
-
-Stores UI/runtime preferences such as theme ID, project bar state, git panel
-state, custom commands, and legacy project data.
-
-### Project catalog
-
-- `src/state/project-catalog.ts`
-- `src/state/project-persistence.ts`
-- file: `aimux-projects.json`
-
-Stores named projects and their persisted snapshots.
-
-### Snippet catalog
-
-- `src/state/snippet-catalog.ts`
-- file: `aimux-snippets.json`
-
-Stores the snippet list used by the snippet picker.
-
-## Keymap Runtime Model
-
-`@brimveyn/aimux-config` defines the typed builder and shipped defaults.
-
-At runtime:
-
-1. the config package returns a `ResolvedKeymapConfig`
-2. `src/app.tsx` passes that config into the mode registration pipeline
-3. help UI and displayed bindings are generated from the resolved keymap
-
-Important files:
-
-- `packages/aimux-config/src/defaults.ts`
-- `packages/aimux-config/src/keymap-builder.ts`
-- `packages/aimux-config/src/resolver.ts`
-- `src/input/keymap/describe-bindings.ts`
-- `src/input/keymap/key-chord.ts`
-
-## Theme Runtime Model
-
-Theme state lives in three places:
-
-- `aimux.json.themeId` — the theme last confirmed in the picker, persisted per
-  profile.
-- `AimuxUserConfig.theme` / `.themes` — declarative initial theme and
-  user-defined themes from `aimux.config.ts`.
-- The in-memory `THEMES` registry — the shipped shiki + house themes merged
-  with user themes at startup via `registerUserThemes()`.
-
-On boot the runtime picks the active id as: persisted `themeId` (if known)
-→ `resolvedConfig.theme` → `aimux`. Shiki themes load on demand via
-`ensureShikiTheme()`; user-defined themes are registered with shiki by
-synthesizing a TextMate theme from their palette.
-
-## Assistant Status Detection
-
-The daemon runs a continuous polling loop that classifies every live tab as
-`idle`, `working`, or `waiting-input` by scanning the last few lines of each
-tab's viewport through heuristics adapted from
-[herdr](https://github.com/ogulcancelik/herdr).
-
-### Data flow
-
-1. `src/pty/assistant-status-detection-loop.ts` — the loop; calls
-   `AssistantStatusDetector` per tab, emits `onTabStatus` / `onProjectStatus`
-   callbacks when the classification changes.
-2. `src/daemon/daemon.ts` — owns the `tabRegistry` (tab → viewport / sessionId
-   map) and feeds it to the loop; broadcasts `tabStatus` and `projectStatus`
-   IPC events to all connected clients.
-3. Client-side (`src/app-runtime/backend-runtime-events.ts`) dispatches
-   `set-tab-activity` and `set-project-status` state actions on receipt.
-
-### Atomic attach
-
-When a client attaches, the daemon runs `classifyNow` synchronously before
-sending the `attachResult` response. The result payload embeds the current
-tab activities and project statuses (`initialProjectStatuses`) so the client
-applies them in a single `hydrate-project` dispatch — preventing the race
-where separate `tabStatus` / `projectStatus` events arrived before the tab
-existed in client state.
-
-### Viewport sequencing
-
-Every `render` event increments a monotonic `viewportSeq` on the registry
-entry. When `rememberTab` is called after an `attachSession` await, it
-checks the existing entry's `viewportSeq` and refuses to clobber a fresher
-viewport that arrived via `render` while the call was in flight.
-
-Important files:
-
-- `src/pty/assistant-status-detection-loop.ts`
-- `src/pty/assistant-status-detector.ts`
-- `src/daemon/daemon.ts`
-- `src/app-runtime/backend-runtime-events.ts`
-
-## Breaking Updates
-
-When the daemon reports an incompatible protocol version during handshake,
-the app renders a `BreakingUpdateScreen` modal (blocking the UI) and asks
-the user to confirm before restarting the terminal manager. This prevents
-silent terminal-state loss on automatic daemon restarts.
-
-Important files:
-
-- `src/ui/breaking-update-screen.tsx`
-- `src/session-backend/bootstrap.ts`
-- `src/index.tsx`
-
-## IPC Protocol Versioning
-
-The IPC protocol version is declared in `src/ipc/protocol.ts`:
-
-- `IPC_PROTOCOL_VERSION` — the version this build speaks
-- `IPC_PROTOCOL_MIN_VERSION` — the oldest version this build accepts
-
-A mismatch triggers a daemon restart (and the breaking-update confirmation
-flow if the version gap is incompatible).
-
-## Profiles and Isolation
-
-Profiles isolate both config files and runtime sockets.
-
-Important files:
-
-- `src/profile-paths.ts`
-- `src/daemon/runtime-paths.ts`
-
-This is the mechanism that allows repository dev mode to use a `dev` profile
-without colliding with a global installation.
+aimux is one program that runs as three processes:
+
+```text
+UI ─────────┐
+            ├── daemon ── terminal manager ── claude, codex, sh, …
+aimux tab … ┘
+```
+
+| Process          | Started as               | Owns                                                               | When it stops                               |
+| ---------------- | ------------------------ | ------------------------------------------------------------------ | ------------------------------------------- |
+| UI               | `aimux`                  | The screen, the keyboard, layouts, `aimux.json`                    | Tabs go on running                          |
+| Daemon           | `aimux daemon`           | The list of tabs, projects and workspaces, assistant status, hooks | Tabs go on running; the next one finds them |
+| Terminal manager | `aimux terminal-manager` | Every pseudo-terminal, its program and its screen                  | Every program ends                          |
+
+The UI and the commands start the daemon when there is none, and the daemon the terminal manager. The
+terminal manager does as little as possible, so that it rarely needs replacing: this is why
+`aimux update` can restart the daemon without touching your tabs.
+
+They talk over Unix sockets in the [runtime directory](../reference/runtime-paths.md), which belongs to
+one profile and one user. Two profiles share nothing.
+
+## The code
+
+Everything is under `blood/`:
+
+| Directory                           | What is in it                                                    |
+| ----------------------------------- | ---------------------------------------------------------------- |
+| `main.blood`                        | The entry: which process or command to be. The version.          |
+| `ui/`, `state/`, `input/`, `theme/` | The interface: drawing, what it knows, keys and mouse, colors    |
+| `git/`, `diff/`                     | Git and `gh`; patches, side-by-side rows, rendered Markdown      |
+| `settings/`, `usage/`               | The settings screen; quotas and usage history                    |
+| `daemon/`                           | The daemon                                                       |
+| `status/`                           | Tells from a screen what an assistant is doing                   |
+| `hooks/`                            | Claude Code's hooks, naming tabs and branches                    |
+| `plugins/`                          | Runs plugins' programs                                           |
+| `tm/`                               | The terminal manager                                             |
+| `ipc/`                              | The messages between UI and daemon, and starting a daemon        |
+| `cli/`                              | Every command, completion, `doctor`, `update`                    |
+| `config/`                           | `aimux.toml`, keys, and the actions there are                    |
+| `catalog/`                          | The files aimux writes: projects, preferences, snippets, plugins |
+| `core/`                             | Paths, processes, files, JSON                                    |
+| `release/`                          | Archives, `install.sh`, the toolchain, workflows                 |
+
+Tests are in `*_tests.blood` beside what they test.
+
+## A key press
+
+1. The UI reads it from the terminal and looks it up in the keymap of the current mode.
+2. In a terminal, a key that is not bound is encoded as the program expects and sent through the daemon
+   to the terminal manager, which writes it to the pseudo-terminal.
+3. The program answers. The terminal manager feeds the output to its emulator and sends the screen to
+   the daemon.
+4. The daemon passes it to every UI that shows this tab, and the UI draws what changed.
+
+## Assistant status
+
+The daemon reads the last lines of each assistant's screen and says whether it is working, waiting for
+an answer, or idle. The rules, one set per assistant, are adapted from
+[herdr](https://github.com/ogulcancelik/herdr). For Claude, the
+[hooks](../guide/claude-integration.md) are more exact, and win while they speak.
+
+## Protocol versions
+
+Each side opens with the version it speaks, declared in `ipc/` for the UI and in `tm/protocol.blood` for
+the terminal manager. Version 2.0 speaks those of the last 1.x, which is how a 2.0 daemon takes over the
+tabs of a 1.x terminal manager.
+
+A message that gains an optional member keeps the version. One that changes its meaning needs a new one,
+and a terminal manager that is left behind then has to be restarted, which ends its tabs.
+
+## Files
+
+- `aimux.toml` is yours. aimux reads it at start and never writes it.
+- `aimux.json`, `aimux-projects.json`, `aimux-snippets.json` and `plugins.json` are aimux's. They are
+  replaced whole, through a temporary file, so that a crash leaves the old or the new one.
+
+See [Config and state](../concepts/config-and-state.md).

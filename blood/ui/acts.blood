@@ -28,7 +28,7 @@ pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
         .RenameProject { project } => u.app.open_project_name(project, false),
         .DeleteProject { project } => u.delete_project(project, false),
         .RenameWorkspace { project, workspace } => u.app.open_rename_workspace(project, workspace),
-        .DeleteWorkspace { project, workspace } => u.ask_delete(project, workspace, "", true, true),
+        .DeleteWorkspace { project, workspace } => u.ask_delete(project, workspace, ""),
         .MoveWidget { id, side, index } => { u.app.bars.move_widget(id, side, index); u.keep_bars() }
         .ToggleWidget { id } => { u.app.bars.toggle_widget(id); u.keep_bars() }
         .AddWidget { side, id } => {
@@ -108,10 +108,10 @@ pub fn Ui.bar_menu(u: Ui, side: aimux.state.Side) -> Vec<(str, Act)> {
 priv fn Ui.missing(u: Ui, side: aimux.state.Side) -> Vec<(str, Act)> {
     let out: Vec<(str, Act)> = []
     for w in u.bar(side).widgets {
-        if !w.visible && aimux.state.is_drawable(w.id) { out.push(("Show ${widget_label(w.id)}", .ToggleWidget { id: w.id.clone() })) }
+        if !w.visible && w.is_drawable() { out.push(("Show ${u.widget_label(w.id)}", .ToggleWidget { id: w.id.clone() })) }
     }
     for id in WIDGETS {
-        if u.app.bars.side_of(id) is .None { out.push(("Add ${widget_label(id)}", .AddWidget { side, id: id.clone() })) }
+        if u.app.bars.side_of(id) is .None { out.push(("Add ${u.widget_label(id)}", .AddWidget { side, id: id.clone() })) }
     }
     out
 }

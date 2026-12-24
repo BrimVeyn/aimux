@@ -136,6 +136,7 @@ pub fn Ui.launch_tab(mut u: Ui, assistant: str, prompt: str, workspace: Option<s
     let tab = u.new_tab(assistant, place)
     let id = tab.id.clone()
     u.app.add_tab(move tab)
+    u.counters.add(aimux.usage.TABS_OPENED, 1)
     u.app.focus = .Insert
     let args = aimux.state.prompt_args(assistant, u.app.custom_commands, prompt)
     u.start_tab(id, Start { size: u.pane_size(), cwd: u.folder_of(id), more: if args is .Some(a) { a.clone() } else { [] } })
@@ -200,7 +201,7 @@ pub fn Ui.open_new_tab(mut u: Ui) {
 pub fn Ui.launch_selected(mut u: Ui) needs { Local } {
     if u.app.modal.kind != .NewTab || u.app.modal.launching { return }
     let options = u.app.new_tab_options()
-    let .Some(chosen) = options.get_cloned(u.app.modal.selected) else { return }
+    let .Some(chosen) = options.get_view(u.app.modal.selected) else { return }
     let .Some(pending) = u.app.modal.pending.clone() else {
         let prompt = u.app.modal.prompt.clone()
         u.app.close_modal()
@@ -248,7 +249,7 @@ pub fn Ui.open_split_picker(mut u: Ui, axis: aimux.state.Axis) {
 pub fn Ui.confirm_split(mut u: Ui) needs { Local } {
     let axis = u.app.modal.axis
     let options = u.app.new_tab_options()
-    let .Some(chosen) = options.get_cloned(u.app.modal.selected) else { return }
+    let .Some(chosen) = options.get_view(u.app.modal.selected) else { return }
     u.app.close_modal()
     u.split_with(chosen.id, axis, (u.app.active_workspace().map { move it => it.id.clone() }))
 }
@@ -267,6 +268,7 @@ priv fn Ui.split_with(mut u: Ui, assistant: str, axis: aimux.state.Axis, workspa
     let tab = u.new_tab(assistant, workspace)
     let id = tab.id.clone()
     u.app.split_pane(axis, move tab, aimux.ids.prefixed("group"))
+    u.counters.add(if axis is .Vertical { aimux.usage.SPLITS_VERTICAL } else { aimux.usage.SPLITS_HORIZONTAL }, 1)
     let size = u.pane_size()
     if u.app.group_of(id) is .Some(g) {
         for (t, r) in u.app.groups[g].tree.rects(u.places().panes) { if t == id { size = program_size(r) } }
@@ -416,6 +418,7 @@ pub fn Ui.paste_snippet(mut u: Ui, everywhere: bool) {
     let .Some(i) = at else { return }
     let .Some(open) = u.app.active.clone() else { return }
     let text = u.app.snippets[i].content.clone()
+    u.counters.add(aimux.usage.SNIPPETS_FIRED, 1)
     let tabs: Vec<str> = [open.clone()]
     if everywhere && u.app.group_of(open) is .Some(g) { tabs = u.app.groups[g].tree.tabs() }
     for t in tabs { u.paste_into(t, text) }

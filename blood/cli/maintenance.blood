@@ -116,10 +116,10 @@ priv struct Build {
     digest: str = "",
 }
 
-/// Asks GitHub for the latest release and the archive made for this machine,
+/// Asks GitHub, or whoever `AIMUX_RELEASE_API` names, for the latest release and the archive made for this machine,
 /// `aimux-<system>-<arch>.tar.gz`.
 priv fn latest() -> Option<Build> needs { System } {
-    let c = aimux.proc.run(["curl", "-fsSL", "--max-time", "20", RELEASES.clone()], "")
+    let c = aimux.proc.run(["curl", "-fsSL", "--max-time", "20", std.sys.Env.var("AIMUX_RELEASE_API") ?? RELEASES], "")
     if !c.ok() { return .None }
     let v = std.json.Value.parse(c.stdout) ?? { return .None }
     let tag = aimux.json.get_text(v, "tag_name") ?? ""
@@ -134,8 +134,14 @@ priv fn latest() -> Option<Build> needs { System } {
     .Some(b)
 }
 
-/// Fetches a build, checks it, and puts its binary in the place of this one and its skills where
-/// `skill_path` finds them. The archive holds `bin/aimux` and `share/aimux/skills`.
+/// The version `update` would bring, when it is a later one and made for this machine.
+pub fn newer_release() -> Option<str> needs { System } {
+    let b = latest()?
+    if b.url is .Some(_) && aimux.plugins.compare_versions(b.version, aimux.VERSION) > 0 { .Some(b.version.clone()) } else { .None }
+}
+
+/// Fetches a build, checks it, and puts its binary in the place of this one, and its skills and
+/// other files beside it. The archive holds `bin/aimux`, and `skills`, `sounds` and `sprites` in `share/aimux`.
 priv fn put_in_place(b: Build, url: str) needs { System } fails { Fail } {
     let here = try { std.sys.Process.self_path()? } catch { _ => fail broken("cannot tell where aimux is installed") }
     here = std.sys.Fs.resolve(here) ?? here
@@ -160,12 +166,13 @@ priv fn put_in_place(b: Build, url: str) needs { System } fails { Fail } {
     let fresh = "$staging/bin/aimux"
     let works = aimux.proc.run([fresh.clone(), "version"], "")
     if !works.ok() { fail broken("the new version does not run here: ${works.reason()}") }
-    let skills = "$staging/share/aimux/skills"
-    if aimux.files.is_dir(skills) {
-        let share = "${std.path.parent(dir) ?? "."}/share/aimux"
+    let share = "${std.path.parent(dir) ?? "."}/share/aimux"
+    for part in ["skills", "sounds", "sprites"] {
+        let new = "$staging/share/aimux/$part"
+        if !aimux.files.is_dir(new) { continue }
         std.sys.Fs.make_dir_all(share) ?? ()
-        std.sys.Fs.remove_tree("$share/skills") ?? ()
-        std.sys.Fs.rename(skills, "$share/skills") ?? ()
+        std.sys.Fs.remove_tree("$share/$part") ?? ()
+        std.sys.Fs.rename(new, "$share/$part") ?? ()
     }
     try { std.sys.Fs.rename(fresh, here)? } catch {
         std.sys.IoError { kind, .. } => fail broken("cannot replace $here: ${aimux.files.why(kind)}")

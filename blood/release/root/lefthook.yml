@@ -1,0 +1,21 @@
+pre-commit:
+  parallel: true
+  commands:
+    check:
+      root: blood/
+      glob: '*.blood'
+      run: blood check
+    scripts:
+      glob: '*.sh'
+      run: shellcheck -S warning {staged_files}
+
+pre-push:
+  commands:
+    lint:
+      root: blood/
+      run: blood lint
+    test:
+      root: blood/
+      # Git gives its hooks GIT_DIR and GIT_INDEX_FILE, and every `git` the tests run in their own
+      # repositories would inherit them: commits would land in THIS repository.
+      run: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_PREFIX -u GIT_COMMON_DIR blood test

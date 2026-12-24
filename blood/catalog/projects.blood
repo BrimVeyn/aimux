@@ -116,7 +116,7 @@ pub fn load_projects() -> Projects needs { std.sys.Env, std.sys.Fs, std.sys.Proc
 /// Saves what loading repaired, unless the file is no longer the one `seen`: asking git took a while,
 /// and what another aimux saved meanwhile is newer.
 priv fn write_back(projects: Vec<ProjectRecord>, seen: Option<str>) needs { std.sys.Env, std.sys.Fs } {
-    if aimux.files.read(projects_path()) == seen { let _ = try save_projects(projects) }
+    if aimux.files.read(projects_path()) == seen { save_projects(projects) ?? () }
 }
 
 priv fn changed(projects: Vec<ProjectRecord>, before: Vec<std.json.Value>) -> bool {

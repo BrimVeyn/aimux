@@ -1,0 +1,504 @@
+/// Pictures: images and PDF pages in git mode, and those a Markdown document embeds. The terminal
+/// draws them itself, by the Kitty graphics protocol; aimux sends a PNG once and says where it goes.
+namespace aimux.ui
+
+/// Something to turn into a PNG, in a worker.
+pub enum Source {
+    /// The contents, in base64.
+    Data { text: str, page: u64 },
+    File { path: str },
+}
+
+/// What came of it. `data` is a PNG in base64.
+pub enum Drawing {
+    Ready { data: str, width: i64, height: i64 },
+    Refused { reason: str },
+}
+
+pub struct Picture {
+    pub name: str,
+    pub drawing: Option<Drawing> = .None,
+    /// How the terminal calls it, once it was sent.
+    pub id: u64 = 0,
+    /// Where it is on the screen: column, row, and the cells it takes.
+    pub at: Option<aimux.state.Rect> = .None,
+}
+
+/// What is known of the two sides of a PDF.
+pub struct Pages {
+    pub key: str,
+    pub before: u64 = 0,
+    pub after: u64 = 0,
+    pub counted: bool = false,
+    pub compared: bool = false,
+    pub changed: Vec<u64> = [],
+    pub page: u64 = 1,
+    /// The user turned a page, so the first changed one no longer opens by itself.
+    pub moved: bool = false,
+    pub turned_at: i64 = 0,
+}
+
+pub struct Media {
+    pub pictures: Vec<Picture> = [],
+    /// Asked for while drawing the frame: the picture, and the cells it may take.
+    pub wanted: Vec<(str, aimux.state.Rect)> = [],
+    pub pages: Option<Pages> = .None,
+    /// The pixels of a cell.
+    pub cell: (f64, f64) = CELL,
+    pub draws: bool = false,
+    pub tmux: bool = false,
+    /// Ids the terminal can forget, and how many were given out.
+    pub gone: Vec<u64> = [],
+    pub sent: u64 = 0,
+    /// Escapes that wait for the next frame.
+    pub ahead: Vec<str> = [],
+    pub called: str = "",
+}
+
+const CELL: (f64, f64) = (1.0, 2.0)
+/// Ids below are left to the programs inside.
+const FIRST_ID: u64 = 0x200000
+const CHUNK: u64 = 4096
+const LARGEST_FILE: u64 = 5242880
+const DOTS: u64 = 150
+const LISTED: u64 = 8
+
+/// Whether the terminal aimux runs in draws pictures, as far as its environment tells.
+fn Media.find_out(mut m: Media) needs { std.sys.Env } {
+    let name = aimux.env.get("TERM_PROGRAM") ?? ""
+    let term = aimux.env.get("TERM") ?? ""
+    m.called = if name != "" { name.clone() } else if term != "" { term.clone() } else { "unknown terminal" }
+    m.tmux = (aimux.env.get("TMUX") ?? "") != ""
+    let low = std.text.ascii_lower_str("$name $term")
+    m.draws = low.contains("ghostty") || low.contains("kitty") || low.contains("wezterm")
+        || (aimux.env.get("KITTY_WINDOW_ID") ?? "") != "" || (aimux.env.get("GHOSTTY_RESOURCES_DIR") ?? "") != ""
+}
+
+/// Whether that PDF is the one being read.
+priv fn Media.reads(m: Media, key: str) -> bool { if m.pages is .Some(g) { g.key == key } else { false } }
+
+priv fn Media.banner(m: Media, what: str) -> str {
+    if m.draws { return if m.tmux { "tmux: requires allow-passthrough on" } else { "" } }
+    if m.called == "iTerm.app" { return "$what preview unavailable in iTerm2 (open externally to view)." }
+    "$what preview requires a Kitty-compatible terminal (Kitty, Ghostty, WezTerm). Detected: ${m.called}."
+}
+
+// Making one -------------------------------------------------------------------------------------
+
+priv fn as_png(bytes: Vec<u8>) -> Drawing {
+    if image.probe(bytes.view_of(), image.Caps.default()) is .Some(h) {
+        if h.format == .Png { return .Ready { data: std.enc.base64_str(bytes.view_of(), .Standard), width: h.w.to_i64(), height: h.h.to_i64() } }
+    }
+    let made: Option<Drawing> = try converted(bytes)
+    made ?? .Refused { reason: if is_svg(bytes) { "failed to render SVG" } else { "this kind of image cannot be drawn" } }
+}
+
+/// An SVG drawn wide enough for any screen of cells, and every other kind as it is.
+priv fn converted(bytes: Vec<u8>) -> Drawing fails { svg.Error, image.Error } {
+    if is_svg(bytes) {
+        let s = svg.render(bytes.view_of(), 1024, 0)?
+        let (w, h) = (s.width.to_u32(), s.height.to_u32())
+        let png = image.png_encode(image.Image { w, h, pixels: move s.pixels })?
+        return .Ready { data: std.enc.base64_str(png.view_of(), .Standard), width: w.to_i64(), height: h.to_i64() }
+    }
+    let picture = image.decode(bytes.view_of(), image.Caps.default())?
+    let png = image.png_encode(picture)?
+    .Ready { data: std.enc.base64_str(png.view_of(), .Standard), width: picture.w.to_i64(), height: picture.h.to_i64() }
+}
+
+priv fn is_svg(bytes: Vec<u8>) -> bool {
+    let start = std.text.from_utf8_lossy(bytes.view_of()[0..std.num.min(256, bytes.len())])
+    start.contains("<svg")
+}
+
+fn draw_source(s: Source) -> Drawing needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    match s {
+        .File { path } => {
+            let read: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, LARGEST_FILE)
+            let bytes = read ?? { return .Refused { reason: "cannot be read" } }
+            let all: Vec<u8> = []
+            for b in bytes.view_of() { all.push(b) }
+            as_png(all)
+        }
+        .Data { text, page } => {
+            let read: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard)
+            let bytes = read ?? { return .Refused { reason: "cannot be read" } }
+            if page == 0 { return as_png(bytes) }
+            pdf_page(bytes, page) ?? .Refused { reason: "could not render this PDF (install poppler)" }
+        }
+    }
+}
+
+/// Runs `then` on a file with those contents, in a directory of its own that goes away after.
+priv fn beside(bytes: Vec<u8>) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let dir = "${aimux.env.get("TMPDIR") ?? "/tmp"}/${aimux.ids.prefixed("aimux-pdf")}".replace("//", "/")
+    let made: Option<()> = try std.sys.Fs.create_dir(dir)
+    if made is .None { return .None }
+    let kept: Option<()> = try std.sys.Fs.write_atomic("$dir/in.pdf", bytes.view_of())
+    if kept is .None { return .None }
+    .Some(dir)
+}
+
+priv fn pdf_page(bytes: Vec<u8>, page: u64) -> Option<Drawing> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let dir = beside(bytes) ?? { return .None }
+    let made: Option<Drawing> = .None
+    let ways: Vec<Vec<str>> = [
+        ["pdftoppm", "-png", "-r", "$DOTS", "-f", "$page", "-l", "$page", "-singlefile", "$dir/in.pdf", "$dir/out"],
+        ["magick", "-density", "$DOTS", "$dir/in.pdf[${page - 1}]", "$dir/out.png"],
+    ]
+    for argv in ways {
+        if !aimux.proc.run_spec(aimux.proc.Spec { argv: argv.clone(), timeout_ms: 8000 }).ok() { continue }
+        let read: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded("$dir/out.png", 67108864)
+            let png = read ?? { continue }
+        let all: Vec<u8> = []
+        for b in png.view_of() { all.push(b) }
+        made = .Some(as_png(all))
+        break
+    }
+    std.sys.Fs.remove_tree(dir) ?? ()
+    made
+}
+
+/// How many pages, and what each one holds: its text and its look, as hashes.
+pub struct Reading { pub count: u64, pub texts: Option<Vec<str>>, pub looks: Option<Vec<str>> }
+
+priv fn read_pdf(text: Option<str>) -> Reading needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let none = Reading { count: 0, texts: .Some([]), looks: .Some([]) }
+    let .Some(base) = text else { return none }
+    let read: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(base).view_of(), .Standard)
+            let bytes = read ?? { return none }
+    let dir = beside(bytes) ?? { return none }
+    let out = Reading { count: 0, texts: .None, looks: .None }
+    for l in aimux.proc.run_spec(aimux.proc.Spec { argv: ["pdfinfo", "$dir/in.pdf"], timeout_ms: 8000 }).stdout.split("\n") {
+        if l.starts_with("Pages:") {
+            let n: Option<u64> = try std.text.parse_u64(l[6..l.len()].trim())
+            out.count = n ?? 0
+        }
+    }
+    if out.count == 0 { out.count = page_objects(bytes) }
+    let words = aimux.proc.run_spec(aimux.proc.Spec { argv: ["pdftotext", "-enc", "UTF-8", "$dir/in.pdf", "-"], timeout_ms: 20000 })
+    if words.ok() {
+        let all: Vec<str> = []
+        for p in words.stdout.split("\u{c}") { all.push(aimux.git.diff_hash(p)) }
+        all.truncate(std.num.max(all.len(), 1) - 1)
+        out.texts = .Some(all)
+    }
+    // Small enough to go through a long document in a second, large enough to see a digit change.
+    if aimux.proc.run_spec(aimux.proc.Spec { argv: ["pdftoppm", "-r", "36", "-l", "500", "$dir/in.pdf", "$dir/p"], timeout_ms: 20000 }).ok() {
+        let all: Vec<str> = []
+        let digits = "${std.num.min(out.count, 500)}".len()
+        let wide = "${out.count}".len()
+        for n in 1..std.num.min(out.count, 500) + 1 {
+            let name = "$n"
+            while name.len() < std.num.max(digits, wide) { name = "0$name" }
+            let read: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded("$dir/p-$name.ppm", 67108864)
+            let look = read ?? { break }
+            let h = std.hash.Xxh64.new(0)
+            h.update(look.view_of())
+            all.push("${h.finish()}")
+        }
+        if all.len() > 0 { out.looks = .Some(all) }
+    }
+    std.sys.Fs.remove_tree(dir) ?? ()
+    out
+}
+
+/// Without `pdfinfo`: crude, since a PDF can hide its pages in compressed objects.
+priv fn page_objects(bytes: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let parts = text.split("/Type")
+    for p in parts {
+        let t = p.trim_start()
+        if t.starts_with("/Page") && !t.starts_with("/Pages") { n += 1 }
+    }
+    n
+}
+
+/// The pages of one list that differ from the other, 1 first.
+pub fn differing(a: Vec<str>, b: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..std.num.max(a.len(), b.len()) { if a.get_cloned(i) != b.get_cloned(i) { out.push(i + 1) } }
+    out
+}
+
+fn compare_pdf(key: str, before: Option<str>, after: Option<str>) -> Pages needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let a = read_pdf(before)
+    let b = read_pdf(after)
+    let changed: Vec<u64> = []
+    if a.texts is .Some(x) && b.texts is .Some(y) { changed = differing(x, y) }
+    if a.looks is .Some(x) && b.looks is .Some(y) {
+        for p in differing(x, y) { if !(changed.any { c => c == p }) { changed.push(p) } }
+        changed.sort_by { x, y => x.cmp(y) }
+    }
+    Pages { key: key.clone(), before: a.count, after: b.count, counted: true, compared: true, changed }
+}
+
+// Asking -----------------------------------------------------------------------------------------
+
+/// Has a picture made unless it was already.
+fn Ui.want_picture(mut u: Ui, name: str, source: Source) {
+    if !u.media.draws || u.media.find(name) is .Some(_) { return }
+    u.media.pictures.push(Picture { name: name.clone() })
+    u.start(.Draw { name: name.clone(), source: source.clone() })
+}
+
+fn Ui.hear_picture(mut u: Ui, name: str, drawing: Drawing) {
+    let .Some(at) = u.media.find(name) else { return }
+    u.media.pictures[at].drawing = .Some(drawing.clone())
+    if name.starts_with("page|") { u.git.page.made_for = NOT_MADE }
+}
+
+fn Ui.hear_pages(mut u: Ui, pages: Pages) {
+    let .Some(now) = u.media.pages else { return }
+    if now.key != pages.key { return }
+    let next = pages.clone()
+    next.page = if !now.moved && pages.changed.len() > 0 { pages.changed[0] } else { now.page }
+    next.moved = now.moved
+    u.media.pages = .Some(next)
+}
+
+/// A file was read again: what was drawn of it is out of date.
+fn Ui.forget_pictures(mut u: Ui, key: str) {
+    if u.media.pages is .Some(p) && p.key == key { u.media.pages = .None }
+    u.media.drop("$key|")
+    u.media.drop("page|")
+}
+
+priv fn Media.find(m: Media, name: str) -> Option<u64> {
+    for i in 0..m.pictures.len() { if m.pictures[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Lets go of the pictures whose name begins like that.
+fn Media.drop(mut m: Media, start: str) {
+    for p in m.pictures { if p.id > 0 && p.name.starts_with(start) { m.gone.push(p.id) } }
+    m.pictures.retain { p => !p.name.starts_with(start) }
+}
+
+// On the screen ----------------------------------------------------------------------------------
+
+/// Where a picture goes in a room: as large as it is, or smaller when it does not fit.
+priv fn Media.fit(m: Media, r: aimux.state.Rect, w: i64, h: i64, fills: bool) -> aimux.state.Rect {
+    let (cw, ch) = m.cell
+    let across = r.w.to_f64() * cw / w.to_f64()
+    let down = r.h.to_f64() * ch / h.to_f64()
+    let scale = std.num.min(across, down)
+    if !fills && scale > 1.0 { scale = 1.0 }
+    let cols = std.num.clamp(std.f64.floor(w.to_f64() * scale / cw).to_i64(), 1, std.num.max(1, r.w))
+    let rows = std.num.clamp(std.f64.floor(h.to_f64() * scale / ch).to_i64(), 1, std.num.max(1, r.h))
+    if !fills { return area(r.x, r.y, cols, rows) }
+    area(r.x + (r.w - cols) / 2, r.y + (r.h - rows) / 2, cols, rows)
+}
+
+/// Puts a picture in a room of the screen, or says why there is none.
+fn Ui.place_picture(mut u: Ui, name: str, r: aimux.state.Rect, fills: bool) {
+    if r.w < 1 || r.h < 1 { return }
+    let p = u.palette()
+    let why = ""
+    if !u.media.draws { why = "(no preview)" }
+    let size: Option<(i64, i64)> = .None
+    if u.media.find(name) is .Some(at) && u.media.pictures[at].drawing is .Some(d) {
+        match d {
+            .Ready { width, height, .. } => size = .Some((width, height)),
+            .Refused { reason } => why = "($reason)",
+        }
+    }
+    if size is .Some((w, h)) { u.media.wanted.push((name.clone(), u.media.fit(r, w, h, fills))); return }
+    if why != "" { u.canvas.centred(r, r.h / 2, why, if u.media.draws { p.warning } else { p.muted }) }
+}
+
+/// The escapes that bring the terminal's pictures in line with the frame just drawn.
+fn Media.changes(mut m: Media, hidden: bool) -> str {
+    let out = std.text.Builder.new()
+    for id in m.gone { out.push_str(wrapped(m.tmux, "\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\")) }
+    m.gone = []
+    for s in m.ahead { out.push_str(s) }
+    m.ahead = []
+    if hidden { m.wanted = [] }
+    let tmux = m.tmux
+    for i in 0..m.pictures.len() {
+        let place: Option<aimux.state.Rect> = .None
+        let next = FIRST_ID + m.sent
+        for (n, r) in m.wanted { if n == m.pictures[i].name { place = .Some(r) } }
+        if place == m.pictures[i].at { continue }
+        m.pictures[i].at = place
+        let .Some(r) = place else {
+            out.push_str(wrapped(tmux, "\u{1b}_Ga=d,d=i,i=${m.pictures[i].id},q=2;\u{1b}\\"))
+            continue
+        }
+        if m.pictures[i].id == 0 {
+            m.pictures[i].id = next
+            m.sent += 1
+            if m.pictures[i].drawing is .Some(d) && d is .Ready { data, .. } { upload(mut out, data, next, tmux) }
+        }
+        out.push_str("\u{1b}7\u{1b}[${r.y + 1};${r.x + 1}H")
+        out.push_str(wrapped(tmux, "\u{1b}_Ga=p,i=${m.pictures[i].id},p=1,c=${r.w},r=${r.h},C=1,q=2;\u{1b}\\"))
+        out.push_str("\u{1b}8")
+    }
+    m.wanted = []
+    out.finish()
+}
+
+/// The screen was wiped, and the pictures with it.
+fn Media.wiped(mut m: Media) {
+    for p in mut m.pictures { p.at = .None }
+}
+
+/// tmux hands on what is wrapped for it, every escape doubled.
+priv fn wrapped(tmux: bool, seq: str) -> str {
+    if !tmux { return seq.clone() }
+    "\u{1b}Ptmux;${seq.replace("\u{1b}", "\u{1b}\u{1b}")}\u{1b}\\"
+}
+
+/// Sends a PNG in pieces. The id is emptied first: pictures outlive the program that sent them.
+fn upload(mut out: std.text.Builder, data: str, id: u64, tmux: bool) {
+    out.push_str(wrapped(tmux, "\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\"))
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + CHUNK, data.len())
+        let more: u64 = if end < data.len() { 1 } else { 0 }
+        let head = if at == 0 { "q=2,a=t,t=d,f=100,i=$id,m=$more" } else { "m=$more,q=2" }
+        out.push_str(wrapped(tmux, "\u{1b}_G$head;${data[at..end]}\u{1b}\\"))
+        at = end
+    }
+}
+
+// The two views ----------------------------------------------------------------------------------
+
+/// An image or a PDF, before and after.
+fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
+    let p = u.palette()
+    let old = ""
+    let path = ""
+    let pdf = false
+    let sides: [Option<str>; 2] = [.None, .None]
+    let sizes: [u64; 2] = [0, 0]
+    let first = !u.media.reads(key)
+    if u.git.mode.docs.get_view_str(key) is .Some(doc) {
+        path = doc.diff.path.clone()
+        old = doc.diff.old_path ?? ""
+        pdf = doc.diff.kind == .Pdf
+        sizes = [byte_size(doc.diff.before), byte_size(doc.diff.after)]
+        // Copied only for the job that needs it.
+        let page = if pdf { if u.media.pages is .Some(g) && g.key == key { g.page } else { 1 } } else { 0 }
+        for i in [0u64, 1] {
+            let has = if i == 0 { doc.diff.before is .Some(_) } else { doc.diff.after is .Some(_) }
+            let name = "$key|$i|$page"
+            if has && u.media.draws && u.media.find(name) is .None || pdf && first {
+                sides[i] = if i == 0 { doc.diff.before.clone() } else { doc.diff.after.clone() }
+            }
+        }
+    }
+    let top = r.y
+    if old != "" { let _ = u.canvas.text(r.x + 1, top, r.w - 2, "renamed: $old → $path", p.muted, PLAIN); top += 1 }
+    let banner = u.media.banner(if pdf { "PDF" } else { "Image" })
+    for l in wrap_text(banner, r.w - 2) {
+        if banner == "" { break }
+        let _ = u.canvas.text(r.x + 1, top, r.w - 2, l, if u.media.draws { p.muted } else { p.warning }, PLAIN)
+        top += 1
+    }
+    let page: u64 = 0
+    let counts: [u64; 2] = [0, 0]
+    let counted = false
+    if pdf {
+        if first {
+            u.media.pages = .Some(Pages { key: key.clone() })
+            u.start(.ReadPdf { key: key.clone(), before: sides[0].clone(), after: sides[1].clone() })
+        }
+        if u.media.pages is .Some(g) {
+            page = g.page
+            counts = [g.before, g.after]
+            counted = g.counted
+            let total = std.num.max(1, std.num.max(g.before, g.after))
+            u.canvas.line(r.x + 1, top, r.w - 2, Line { bits: [bit("page ${g.page} / $total", p.text), bit(" · ${g.summary()}", p.muted)] })
+        }
+        top += 1
+    }
+    let shown: Vec<u64> = []
+    for i in [0u64, 1] { if sizes[i] > 0 { shown.push(i) } }
+    let room = area(r.x, top, r.w, r.y + r.h - top)
+    let half = if shown.len() > 1 { room.w / 2 } else { room.w }
+    for k in 0..shown.len() {
+        let i = shown[k]
+        let name = "$key|$i|$page"
+        if sides[i] is .Some(text) { u.want_picture(name, .Data { text: text.clone(), page }) }
+        let x = room.x + if k == 1 { half } else { 0 }
+        let box = area(x + 1, room.y + 1, (if k == 1 { room.w - half } else { half }) - 2, room.h - 2)
+        let _ = u.canvas.text(box.x, box.y, box.w, if i == 0 { "old (HEAD)" } else { "new (working)" }, p.text, PLAIN)
+        let inner = area(box.x, box.y + 1, box.w, box.h - 2)
+        let meta = "${if pdf { "pdf" } else { format_name(path) }} · ${show_bytes(sizes[i])}"
+        if pdf {
+            if counted { meta = "$meta · ${counts[i]} pages" }
+            if counted && page > counts[i] { u.canvas.centred(inner, inner.h / 2, "(no page $page)", p.muted) } else { u.place_picture(name, inner, true) }
+        } else {
+            if u.git.mode.docs.get_view_str(key) is .Some(doc) {
+                if picture_size(if i == 0 { doc.diff.before } else { doc.diff.after }) is .Some((w, h)) { meta = "$meta · $w×$h" }
+            }
+            u.place_picture(name, inner, false)
+        }
+        let _ = u.canvas.text(box.x, box.y + box.h - 1, box.w, meta, p.muted, PLAIN)
+    }
+}
+
+priv fn byte_size(base: Option<str>) -> u64 {
+    let .Some(t) = base else { return 0 }
+    let pad: u64 = if t.ends_with("==") { 2 } else if t.ends_with("=") { 1 } else { 0 }
+    t.len() / 4 * 3 - std.num.min(pad, t.len())
+}
+
+/// The dimensions, which are in the first bytes of most formats and in the first pieces of a JPEG.
+priv fn picture_size(base: Option<str>) -> Option<(u32, u32)> {
+    let .Some(t) = base else { return .None }
+    for most in [4096u64, 262144, t.len() / 4 * 4] {
+        if most > t.len() { continue }
+        let read: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(t[0..most]).view_of(), .Standard)
+            let bytes = read ?? { return .None }
+        if image.probe(bytes.view_of(), image.Caps.default()) is .Some(h) { return .Some((h.w, h.h)) }
+        if is_svg(bytes) { return .None }
+    }
+    .None
+}
+
+priv fn format_name(path: str) -> str {
+    let dot = path.rfind(".") ?? { return "image" }
+    let end = std.text.ascii_lower_str(path[dot + 1..path.len()].clone())
+    if end == "jpg" { "jpeg" } else { end }
+}
+
+priv fn Pages.summary(g: Pages) -> str {
+    if !g.compared { return "comparing pages…" }
+    if g.changed.len() == 0 { return "no visual changes" }
+    let list = if g.changed.len() > LISTED { "${g.changed.len()} pages changed" } else { "changed: ${runs_of(g.changed)}" }
+    "${if g.changed.any({ c => c == g.page }) { "changed" } else { "unchanged" }} · $list"
+}
+
+/// `2, 3, 4, 7` as `2–4, 7`.
+pub fn runs_of(pages: Vec<u64>) -> str {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < pages.len() {
+        let j = i
+        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 { j += 1 }
+        out.push(if i == j { "${pages[i]}" } else { "${pages[i]}–${pages[j]}" })
+        i = j + 1
+    }
+    std.text.join(out, ", ")
+}
+
+/// Every scroll turns one page of a PDF. Whether one is what git mode shows.
+fn Ui.turn_page(mut u: Ui, by: i64) -> bool {
+    let .Some(f) = u.git.mode.selected_file() else { return false }
+    let key = aimux.diff.key_of(f)
+    let .Some(g) = u.media.pages else { return false }
+    if g.key != key || !(u.app.focus is .Git) { return false }
+    // A wheel sends many at once.
+    if u.now - g.turned_at < 150 { return true }
+    let next = g.clone()
+    let total = std.num.max(1, std.num.max(g.before, g.after)).to_i64()
+    next.page = std.num.clamp(g.page.to_i64() + if by > 0 { 1 } else { 0 - 1 }, 1, total).to_u64()
+    next.moved = true
+    next.turned_at = u.now
+    u.media.pages = .Some(next)
+    true
+}

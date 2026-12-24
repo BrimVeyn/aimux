@@ -34,7 +34,7 @@ pub struct GitMode {
     /// Joins folders that hold a single folder.
     pub join: bool = true,
     /// The share of the width the list takes.
-    pub ratio: f64 = 0.3,
+    pub ratio: f64 = 0.35,
     pub closed: Set<str> = Set.new(),
     /// The filter in force, and the one being typed while its bar is open.
     pub filter: str = "",
@@ -330,7 +330,7 @@ pub fn GitMode.move_file(mut m: GitMode, path: str, from: str, to: str) -> bool 
     let before = m.keys()
     let moved = m.files[i].clone()
     let follows = m.selected == key_of(moved)
-    if to.len() == 0 || twin { let _ = try m.files.remove(i) } else {
+    if to.len() == 0 || twin { let _ = m.files.remove(i) ?? { return false } } else {
         m.files[i].section = to.clone()
     }
     m.files = sort_files(m.files)

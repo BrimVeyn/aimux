@@ -25,26 +25,54 @@ pub struct Order {
 }
 
 pub enum Job {
+    /// Reaches the daemon, starting it if need be; `replace` ends the one that runs first.
+    Connect { replace: bool },
+    /// What a start of aimux leaves on the machine: its shell completion and, when asked for, Claude's hooks.
+    Settle { claude_hooks: bool },
+    /// Reads the history the stats screen adds up.
+    ReadStats,
+    LoadSprites,
+    /// Asks git, or tells it to do something.
+    Git { path: str, about: About, request: aimux.git.Request },
+    Draw { name: str, source: Source },
+    /// Counts the pages of the two sides of a PDF and compares them.
+    ReadPdf { key: str, before: Option<str>, after: Option<str> },
+    /// Has an assistant write the commit message for the changes `mark` names.
+    Suggest { path: str, mark: str, assistant: str, model: Option<str>, staged: bool, tail: str, timeout_ms: u64 },
+    /// Plays a sound with whichever player there is.
+    Play { path: str, volume: f64 },
     Measure { of: Vec<Measure> },
     /// The branches a workspace can start from.
     Bases { project: str, path: str },
     Create { order: Order },
     /// Asks a model for a title and a branch, and gives them to the workspace.
     Name { project: str, workspace: str, path: str, branch: str, prompt: str, assistant: str, model: Option<str>, rules: str },
-    Remove { project: str, workspace: aimux.catalog.WorkspaceRecord, repo: str, force: bool, close_tabs: bool },
+    Remove { project: str, workspace: aimux.catalog.WorkspaceRecord, repo: str },
     Move { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, stash: bool, keep_conflicts: bool },
     CountChanges { folders: Vec<(str, str)> },
     FindRepos { home: str },
     /// Fills in a snippet: its shell variables and the clipboard.
     Expand { tab: str, content: str, vars: Vec<aimux.catalog.SnippetVar>, values: Vec<(str, str)>, clipboard: bool },
     PruneBranches { repos: Vec<str> },
-    CheckUpdate { current: str },
+    CheckUpdate,
     /// Copies to the system's clipboard.
     Copy { text: str },
     Run { argv: Vec<str>, cwd: str, about: str },
+    /// A plugin's command; `about` names it if it fails.
+    RunCommand { spec: aimux.proc.Spec, about: str },
 }
 
 pub enum Answer {
+    Connected { client: aimux.ipc.Client },
+    /// The daemon that runs is not one this version can use.
+    Outdated,
+    Git { path: str, about: About, said: aimux.git.Answer },
+    Drawn { name: str, drawing: Drawing },
+    Pages { pages: Pages },
+    Stats { data: aimux.usage.StatsData },
+    Sprites { all: Vec<Sprite> },
+    Suggested { mark: str, message: Option<(str, str)> },
+    Unreachable { message: str, replacing: bool },
     Measured { asked: Vec<str>, drift: Vec<(str, Drift)> },
     Bases { project: str, branches: Vec<str>, preferred: Option<str> },
     Steps { steps: Vec<str> },
@@ -53,7 +81,7 @@ pub enum Answer {
     NotCreated { workspace: str, reason: str },
     Named { project: str, workspace: str, title: str, branch: Option<str> },
     Removed { project: str, workspace: str },
-    NotRemoved { project: str, workspace: str, reason: str, close_tabs: bool },
+    NotRemoved { project: str, workspace: str, reason: str },
     Moved { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, outcome: aimux.git.Moved },
     Changes { counts: Vec<(str, u64)> },
     Repos { folders: Vec<aimux.state.Directory> },
@@ -65,10 +93,44 @@ pub enum Answer {
 }
 
 /// Whether it changes a repository. Those run one at a time, in order.
-pub fn Job.changes_git(j: Job) -> bool { j is .Create { .. } | .Remove { .. } | .Move { .. } | .PruneBranches { .. } }
+pub fn Job.changes_git(j: Job) -> bool {
+    if j is .Git { about, .. } { return about is .Change { .. } | .Commit { .. } | .AutoCommit { .. } | .Push | .Checkout }
+    j is .Create { .. } | .Remove { .. } | .Move { .. } | .PruneBranches { .. }
+}
 
-pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
     match job {
+        // The dialler has it; see `dial`.
+        .Connect { .. } => .Nothing,
+        .Git { path, about, request } => .Git { path: path.clone(), about: about.clone(), said: aimux.git.answer(request) },
+        .Draw { name, source } => .Drawn { name: name.clone(), drawing: draw_source(source) },
+        .ReadPdf { key, before, after } => .Pages { pages: compare_pdf(key, before, after) },
+        .Suggest { path, mark, assistant, model, staged, tail, timeout_ms } => {
+            let message: Option<(str, str)> = .None
+            if commit_prompt(path, staged, tail) is .Some(prompt) && aimux.hooks.one_shot(assistant, prompt, model) is .Some(argv) {
+                let said = aimux.proc.run_spec(aimux.proc.Spec { argv: argv.clone(), cwd: path.clone(), timeout_ms })
+                if said.ok() { message = read_commit(said.stdout) }
+            }
+            .Suggested { mark: mark.clone(), message }
+        }
+        .Settle { claude_hooks } => {
+            aimux.cli.install_completion_once()
+            let _ = aimux.usage.start_rollup_if_due(aimux.usage.now_ms())
+            if claude_hooks && !aimux.hooks.install_claude_hooks() {
+                return .Failed { message: "could not add the hooks to Claude's settings.json" }
+            }
+            .Nothing
+        }
+        .LoadSprites => .Sprites { all: load_sprites() }
+        .ReadStats => .Stats { data: aimux.usage.StatsData.load(aimux.usage.now_ms()) }
+        .Play { path, volume } => {
+            for name in PLAYERS {
+                let .Some(bin) = std.sys.which(name, .BinaryOnly) else { continue }
+                let _ = aimux.proc.run(player_args(bin, path, volume), "")
+                break
+            }
+            .Nothing
+        }
         .Measure { of } => {
             let drift: Vec<(str, Drift)> = []
             let asked: Vec<str> = []
@@ -104,13 +166,13 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
             }
             .Named { project: project.clone(), workspace: workspace.clone(), title: naming.title.clone(), branch: taken }
         }
-        .Remove { project, workspace, repo, force, close_tabs } => {
+        .Remove { project, workspace, repo } => {
             try {
-                remove(workspace, repo, force)?
+                remove(workspace, repo)?
                 .Removed { project: project.clone(), workspace: workspace.id.clone() }
             } catch {
                 aimux.git.Failed { message } => .NotRemoved {
-                    project: project.clone(), workspace: workspace.id.clone(), reason: message, close_tabs,
+                    project: project.clone(), workspace: workspace.id.clone(), reason: message,
                 }
             }
         }
@@ -132,7 +194,7 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
                 let text = if said.ok() { said.stdout.clone() } else { "" }
                 all.push((v.name.clone(), if v.trim ?? true { text.trim().clone() } else { text }))
             }
-            if clipboard { all.push(("clipboard", aimux.proc.run(["pbpaste"], "").stdout)) }
+            if clipboard { all.push(("clipboard", paste_from_system())) }
             // The local time, which only the system knows.
             let now = aimux.proc.run(["date", "+%Y %m %d %H %M %S"], "").stdout.trim().split(" ")
             let (text, caret) = aimux.input.expand(content, all, now)
@@ -143,18 +205,14 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
             for r in repos { count += aimux.git.prune_orphans(r) }
             .Pruned { count }
         }
-        .CheckUpdate { current } => {
-            let said = aimux.proc.run_spec(aimux.proc.Spec {
-                argv: ["curl", "-fsS", "--max-time", "5", "https://registry.npmjs.org/@brimveyn/aimux/latest"], timeout_ms: 6000,
-            })
-            if !said.ok() { return .Nothing }
-            let v = std.json.Value.parse(said.stdout) ?? { return .Nothing }
-            let latest = aimux.json.get_text(v, "version") ?? ""
-            if is_newer(latest, current) { .Update { latest } } else { .Nothing }
-        }
+        .CheckUpdate => if aimux.cli.newer_release() is .Some(latest) { .Update { latest } } else { .Nothing }
         .Copy { text } => {
-            let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: ["pbcopy"], stdin: text.clone(), timeout_ms: 5000 })
-            .Nothing
+            if copy_to_system(text) is .Some(message) { .Failed { message } } else { .Nothing }
+        }
+        .RunCommand { spec, about } => {
+            let said = aimux.proc.run_spec(spec)
+            if said.timed_out { return .Failed { message: "$about: timed out" } }
+            if said.ok() { .Nothing } else { .Failed { message: "$about: ${said.reason()}" } }
         }
         .Run { argv, cwd, about } => {
             let said = aimux.proc.run(argv, cwd)
@@ -165,17 +223,35 @@ pub fn work(job: Job, tell: (move Answer) -> ()) -> Answer needs { std.sys.Proce
     }
 }
 
-/// Whether version `a` comes after `b`; a pre-release counts as its release.
-pub fn is_newer(a: str, b: str) -> bool {
-    let left = a.split(".")
-    let right = b.split(".")
-    if left.len() < 3 { return false }
-    for i in 0..3 {
-        let x = std.num.parse_u64((left[i].split("-")).get_cloned(0) ?? "") ?? 0
-        let y = std.num.parse_u64((right.get_cloned(i) ?? "0").split("-").get_cloned(0) ?? "") ?? 0
-        if x != y { return x > y }
+/// Reaches the daemon beside the screen: starting it takes a moment, and one that hangs takes longer.
+pub fn dial(replace: bool) -> Answer
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    try {
+        if replace { return .Connected { client: aimux.ipc.replace()? } }
+        match move aimux.ipc.open()? {
+            .Ready { client } => .Connected { client: move client },
+            .Outdated { .. } => .Outdated,
+        }
+    } catch {
+        why => .Unreachable { message: why.message(), replacing: replace },
     }
-    false
+}
+
+/// `afplay` is the Mac's; elsewhere the first of the others that is installed.
+const PLAYERS: [str; 5] = ["afplay", "paplay", "aplay", "ffplay", "mpv"]
+
+/// How to play `path` at `volume` percent. `aplay` cannot be told how loud.
+pub fn player_args(bin: str, path: str, volume: f64) -> Vec<str> {
+    let percent = std.f64.floor(std.num.clamp(volume, 0.0, 100.0) + 0.5)
+    let file = path.clone()
+    match std.path.file_name(bin) ?? bin {
+        "afplay" => [bin.clone(), "-v", "${percent / 100.0}", file],
+        "paplay" => [bin.clone(), "--volume=${std.f64.floor(percent / 100.0 * 65536.0 + 0.5).to_i64()}", file],
+        "ffplay" => [bin.clone(), "-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", "${percent.to_i64()}", file],
+        "mpv" => [bin.clone(), "--no-video", "--really-quiet", "--volume=${percent.to_i64()}", file],
+        _ => [bin.clone(), file],
+    }
 }
 
 priv fn measure(m: Measure) -> Option<Drift> needs { std.sys.Process, std.sys.Env } {
@@ -226,19 +302,19 @@ priv fn create(o: Order, tell: (move Answer) -> ()) -> aimux.catalog.WorkspaceRe
     }
 }
 
-priv fn remove(w: aimux.catalog.WorkspaceRecord, repo: str, force: bool)
+priv fn remove(w: aimux.catalog.WorkspaceRecord, repo: str)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { aimux.git.Failed } {
     let ours = w.source is .AimuxTemp && w.created_by_aimux
     let inside = aimux.worktrees.is_inside_root(w.path)
     if ours && inside {
         if aimux.files.exists(w.path) {
             aimux.worktrees.check_path(w.path)?
-            aimux.git.remove_worktree(repo, w.path, force)?
+            aimux.git.remove_worktree(repo, w.path, true)?
         } else {
             aimux.git.prune_worktrees(repo)
         }
     } else if w.source is .External {
-        aimux.git.remove_worktree(repo, w.path, force)?
+        aimux.git.remove_worktree(repo, w.path, true)?
     } else if w.source is .AimuxTemp || w.created_by_aimux {
         fail aimux.git.Failed { message: "refusing unsafe workspace delete: ${w.path}" }
     }
@@ -268,4 +344,10 @@ priv fn find_repos(home: str) -> Vec<aimux.state.Directory> needs { std.sys.Proc
     }
     for (path, count) in parents { if count >= 2 && !(out.any { d => d.path == path }) { out.push(aimux.state.Directory { path: path.clone(), kind: .Folder }) } }
     out
+}
+
+/// Opens a link in the browser. Under WSL that one lives on the Windows side.
+pub fn opener(url: str) -> Vec<str> needs { std.sys.Env } {
+    let bin = if std.os.macos() { "open" } else if std.sys.Env.var("WSL_DISTRO_NAME") is .Some(_) { "explorer.exe" } else { "xdg-open" }
+    [bin, url.clone()]
 }

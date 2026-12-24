@@ -1,7 +1,7 @@
 /// Hooks and readouts, with real programs in a directory of their own.
 namespace aimux.plugins
 
-priv fn setup(name: str, manifest: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn setup(name: str, manifest: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let dir = "/tmp/aimux-plugins-${std.sys.Process.pid()}-$name"
     std.sys.Fs.make_dir_all("$dir/p")?
     aimux.files.write("$dir/p/aimux-plugin.json", manifest)?

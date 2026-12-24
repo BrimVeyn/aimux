@@ -116,3 +116,10 @@ test "keys are lowered to the bytes programs expect" {
     assert aimux.chords.to_bytes("<C-c><Up>é<CR>")?.to_str()? == "\x03\x1b[Aé\r"
     assert (try aimux.chords.to_bytes("<Home>")).is_err()
 }
+
+test "a pressed key is written the way it is read" {
+    for keys in ["<C-n>", "<leader>p", "<leader><C-w>", "gg", "?"] {
+        let chords = aimux.chords.parse(keys, .Some("ctrl+w"))
+        assert aimux.chords.parse(aimux.chords.write(chords, "ctrl+w"), .Some("ctrl+w")) == chords
+    }
+}

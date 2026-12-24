@@ -26,14 +26,18 @@ Active profile directory:
 
 ## Files Under the Active Profile Directory
 
-| Path                  | Purpose                               |
-| --------------------- | ------------------------------------- |
-| `aimux.config.ts`     | preferred typed config file           |
-| `aimux.config.js`     | fallback typed config file            |
-| `aimux.json`          | app-managed runtime preferences       |
-| `aimux-projects.json` | project catalog and project snapshots |
-| `aimux-snippets.json` | snippet catalog                       |
-| `sounds/`             | your own notification sounds          |
+| Path                   | Purpose                                                   |
+| ---------------------- | --------------------------------------------------------- |
+| `aimux.toml`           | your configuration, optional                              |
+| `aimux.json`           | preferences and state of the interface                    |
+| `aimux-projects.json`  | projects, workspaces and saved tabs                       |
+| `aimux-snippets.json`  | snippets written in the app                               |
+| `aimux-plugins.json`   | linked and installed plugins, their switches and settings |
+| `plugins/<id>/`        | installed plugins                                         |
+| `plugins-config/<id>/` | files a plugin wants you to edit                          |
+| `plugins-state/<id>/`  | what a plugin keeps, and its `plugin.log`                 |
+| `sounds/`              | your own notification sounds                              |
+| `sprites/`             | your own activity sprites                                 |
 
 Any audio file dropped in `sounds/` (`.wav`, `.m4a`, `.mp3`, `.aiff`, `.ogg`,
 `.flac`) is offered alongside the shipped ones under **Settings → Notifications
@@ -56,14 +60,16 @@ Data that belongs to one project rather than to the whole profile:
 Keyed by project id rather than name, so renaming a project keeps its data. See
 [../guide/workspaces.md](../guide/workspaces.md) for the setup script itself.
 
-## Config Loader Search Order
+## The Installation
 
-The user config loader checks these files in order:
+| Path                          | Purpose                                |
+| ----------------------------- | -------------------------------------- |
+| `~/.local/bin/aimux`          | the program: interface, daemon and CLI |
+| `~/.local/share/aimux/skills` | the skills `aimux skill list` shows    |
+| `~/.local/share/aimux/sounds` | the shipped notification sounds        |
 
-1. `aimux.config.ts`
-2. `aimux.config.js`
-
-If neither exists, the runtime uses the defaults from `@brimveyn/aimux-config`.
+`aimux update` replaces them. With another `AIMUX_PREFIX` at installation they are
+in its `bin/` and `share/`.
 
 ## Runtime Directory
 
@@ -103,6 +109,7 @@ Inside the runtime directory:
 | ----------------------- | ---------------------------------- |
 | `daemon.sock`           | app-facing daemon socket           |
 | `terminal-manager.sock` | long-lived terminal manager socket |
+| `daemon.pid`            | the daemon's process id            |
 
 Examples for the default profile when `XDG_RUNTIME_DIR=/run/user/1000`:
 
@@ -120,7 +127,7 @@ it writes the live URL to a stable file inside the runtime directory:
 | ----------------- | --------------------------------------------------------------- |
 | `claude-hook.url` | Current HTTP URL of the daemon's Claude hook server (mode 0600) |
 
-The shipped hook bridge reads this file on every invocation, so PTYs that
+The hook command reads this file on every invocation, so PTYs that
 outlive a daemon restart automatically reach the new daemon's port.
 
 Example for a sanitized profile name `Dev Sandbox`:
@@ -142,7 +149,6 @@ The runtime also checks for obvious socket-security issues such as:
 
 - missing socket
 - path is not a socket
-- socket owned by a different user
 - socket writable by group or others
 
 ## Related Docs

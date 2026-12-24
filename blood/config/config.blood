@@ -1,4 +1,4 @@
-/// `aimux.toml`: what the user writes, over what aimux starts with. See `docs/reference/config.md`.
+/// `aimux.toml`: what the user writes, over what aimux starts with. See `docs/reference/config-reference.md`.
 namespace aimux.config
 
 /// An assistant the user added or changed: what to start for it.
@@ -41,7 +41,6 @@ pub struct Config {
     pub editor_args: Option<Vec<str>> = .None,
     pub editor_terminal: Option<Vec<str>> = .None,
     pub rename_models: Vec<(str, str)> = [],
-    pub usage_enabled: Option<bool> = .None,
     pub usage_claude_plan: Option<str> = .None,
     pub usage_codex_weekly_limit: Option<f64> = .None,
     pub usage_tools: Option<Vec<str>> = .None,
@@ -208,7 +207,6 @@ priv fn read_all(mut r: Reader, mut c: Config) {
     c.show_paths = r.flag("git_pane.path.enabled")
     c.editor_args = r.texts("external_editor.args")
     c.editor_terminal = r.texts("external_editor.terminal")
-    c.usage_enabled = r.flag("status_bar.ai_usage.enabled")
     c.usage_claude_plan = r.choice("status_bar.ai_usage.claude_plan", ["auto", "pro", "max5", "max20"])
     c.usage_codex_weekly_limit = r.number("status_bar.ai_usage.codex_weekly_limit", 0.0, 1000000000000.0)
     c.usage_tools = r.texts("status_bar.ai_usage.tools")

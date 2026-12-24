@@ -1,0 +1,26 @@
+# Blood: fetched packages, the program and what a release is made of
+.blood/
+/blood/aimux
+dist/
+
+# logs and coverage
+*.log
+coverage/
+
+# secrets
+.env
+.env.*
+!.env.example
+
+# editors, assistants, the Finder
+.idea/
+.claude/
+.cursor/
+.opencode/
+.gemini/
+.antigravitycli/
+.DS_Store
+
+# local notes and recordings
+/docs/superpowers/
+/demo.*

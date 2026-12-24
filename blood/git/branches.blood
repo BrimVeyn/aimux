@@ -130,7 +130,7 @@ pub fn is_forceable(message: str) -> bool {
 }
 
 /// Commits a branch has that its base has not, and the other way round.
-@derive(std.Json, Eq, Show)
+@derive(Copy, std.Json, Eq, Show)
 pub struct Divergence {
     pub ahead: i64,
     pub behind: i64,
@@ -149,7 +149,7 @@ pub fn merge_base(repo: str, base: str, ref: str) -> Option<str> needs { std.sys
     ask(repo, ["merge-base", base.clone(), ref.clone()])
 }
 
-@derive(std.Json, Eq, Show)
+@derive(Copy, std.Json, Eq, Show)
 pub struct Shortstat {
     pub added: i64,
     pub removed: i64,

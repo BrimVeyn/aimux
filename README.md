@@ -5,8 +5,6 @@ shell tabs side by side in one TUI, across several projects at once, with
 git worktrees per branch, an in-app diff and pull-request review, split panes,
 snippets, themes, plugins, and fully configurable keymaps.
 
-![Built with Bun](https://img.shields.io/badge/runtime-Bun-f9f1e1)
-![TypeScript](https://img.shields.io/badge/lang-TypeScript-3178c6)
 ![MIT License](https://img.shields.io/badge/license-MIT-blue)
 
 ![aimux demo](assets/demo.gif)
@@ -19,74 +17,58 @@ snippets, themes, plugins, and fully configurable keymaps.
 - split panes with pane focus and resize shortcuts
 - persistent projects with saved layout and tab state
 - profile-isolated config, catalogs, daemon sockets, and runtime state
-- typed keymap customization through `@brimveyn/aimux-config`
+- one config file, `aimux.toml`, for keys and everything else
 - snippets catalog and snippet picker
 - configurable git pane (embedded in the sidebar or as a standalone pane) and a
   dedicated [git mode](docs/guide/git-mode.md) for review / stage / commit /
-  push with a split or stacked diff view and shiki-powered highlighting
+  push with a split or stacked, highlighted diff view
 - the same pane's `github` tab (`g`) reads the branch's open pull request
   through `gh` — title, body, and every CI check with its state and duration
 - [git worktrees](docs/guide/workspaces.md) for running agents on parallel
   branches — create per-branch workspaces, review each against its base, and
   squash-move a workspace's work into another
-- a [plugin system](docs/guide/plugins.md) with its own typed API, plus
-  `aimux plugin` to search, install and link them
+- [plugins](docs/guide/plugins.md) in any language: commands, panes, hooks, and
+  readouts in the status bar
 - built-in help generated from the resolved keymap
-- theme picker with 67 built-in themes (shiki catalog + aimux house themes) and a `/` filter
+- theme picker with 34 built-in [themes](docs/guide/themes.md), each dark and light
 
 ## Install
 
 ```bash
-bun install -g @brimveyn/aimux
+curl -fsSL https://github.com/BrimVeyn/aimux/releases/latest/download/install.sh | sh
 ```
 
-Requires [Bun](https://bun.sh).
+For macOS 15 or newer on Apple silicon, and Linux (glibc 2.34 or newer) on x64 and arm64. It installs
+under `~/.local`, without root, and checks what it downloads. `aimux update` installs later versions.
+
+Coming from 1.x, which needed Bun? Read [Moving from 1.x](docs/guide/moving-from-1x.md).
 
 Shell completion (bash, zsh, fish) installs itself the first time you launch
-the TUI — one file in your shell's completions directory, no dotfile edits.
+the TUI: one file in your shell's completions directory, no dotfile edits.
 Run `aimux doctor` to see where it landed, or
 `aimux completion install --shell zsh` to place it yourself. Opt out with
 `AIMUX_NO_COMPLETION_INSTALL=1`. See [docs/reference/cli.md](docs/reference/cli.md#aimux-completion).
 
 ## Quick Start
 
-Create the default profile and install the typed config package into it:
-
-```bash
-mkdir -p ~/.config/aimux/default
-cd ~/.config/aimux/default
-bun init -y
-bun add -d @brimveyn/aimux-config
-```
-
-Create `~/.config/aimux/default/aimux.config.ts`:
-
-```ts
-import { defineConfig, actions } from '@brimveyn/aimux-config'
-
-export default defineConfig({
-  projectBar: {
-    initialPosition: 'top',
-    initialVisible: true,
-  },
-
-  keymaps: (k) =>
-    k.mode('navigation', (m) => m.map('<C-g>', actions.projectPicker, 'Project picker')),
-})
-```
-
-Typed config is startup intent, not app-managed persisted state. Fields like
-`projectBar.initialVisible` and `projectBar.initialPosition` are reapplied on
-every launch, so runtime UI changes for those fields do not stick while the
-config entry remains set.
-
-Then start the app:
-
 ```bash
 aimux
 ```
 
-On first launch, use the project picker flow to create your first project.
+Create your first project in the picker, then open a tab with `Ctrl+N`.
+
+No configuration is needed. To change something, use the settings screen (`Ctrl+W ,`) or write
+`~/.config/aimux/default/aimux.toml`:
+
+```toml
+[project_bar]
+initial_visible = true
+
+[keymaps.navigation]
+"<C-g>" = { action = "project-picker", desc = "Project picker" }
+```
+
+What is in `aimux.toml` is applied at every launch. `aimux doctor` checks it.
 
 For the full setup path, see [`docs/getting-started.md`](docs/getting-started.md).
 
@@ -113,16 +95,16 @@ profile. See [`docs/concepts/profiles.md`](docs/concepts/profiles.md).
 
 `aimux` uses multiple files per profile:
 
-- `aimux.config.ts` or `aimux.config.js` - typed user config
+- `aimux.toml` - your config
 - `aimux.json` - app-managed preferences and runtime state
 - `aimux-projects.json` - project catalog and project snapshots
 - `aimux-snippets.json` - snippet catalog
 
 Rule of thumb:
 
-- `aimux.config.ts` declares startup intent
+- `aimux.toml` says how aimux starts
 - `aimux.json` stores app-managed runtime preferences
-- runtime actions never rewrite `aimux.config.ts`
+- aimux never writes `aimux.toml`
 
 See [`docs/concepts/config-and-state.md`](docs/concepts/config-and-state.md).
 
@@ -142,12 +124,8 @@ See [`docs/guide/projects.md`](docs/guide/projects.md).
 
 ### Keymaps
 
-Keymaps are defined through `@brimveyn/aimux-config` and merged with shipped
-defaults at startup.
-
-Important runtime fact:
-
-- the shipped leader key is `Ctrl+W`
+Your keys, under `[keymaps]` in `aimux.toml`, are merged with the shipped ones. The
+shipped leader key is `Ctrl+W`.
 
 See [`docs/guide/keymaps.md`](docs/guide/keymaps.md).
 
@@ -176,7 +154,7 @@ aimux worker doctor
 aimux worker run --name investigate --assistant claude "inspect this repository"
 aimux project list
 aimux tab create --assistant claude --new-workspace
-aimux plugin search git
+aimux plugin list
 aimux profile list
 aimux completion install --shell zsh
 aimux version
@@ -210,6 +188,7 @@ See [`docs/developer/architecture.md`](docs/developer/architecture.md).
 ## Documentation Map
 
 - [`docs/getting-started.md`](docs/getting-started.md)
+- [`docs/guide/moving-from-1x.md`](docs/guide/moving-from-1x.md)
 - [`docs/concepts/config-and-state.md`](docs/concepts/config-and-state.md)
 - [`docs/concepts/profiles.md`](docs/concepts/profiles.md)
 - [`docs/guide/projects.md`](docs/guide/projects.md)
@@ -225,41 +204,35 @@ See [`docs/developer/architecture.md`](docs/developer/architecture.md).
 - [`docs/guide/usage-history.md`](docs/guide/usage-history.md)
 - [`docs/reference/cli.md`](docs/reference/cli.md)
 - [`docs/reference/config-reference.md`](docs/reference/config-reference.md)
-- [`docs/reference/plugin-api.md`](docs/reference/plugin-api.md)
 - [`docs/reference/runtime-paths.md`](docs/reference/runtime-paths.md)
 - [`docs/developer/architecture.md`](docs/developer/architecture.md)
 - [`docs/developer/plugins.md`](docs/developer/plugins.md)
-- [`docs/developer/aimux-config-internals.md`](docs/developer/aimux-config-internals.md)
 
 ## Development
 
+aimux is written in [Blood](https://blood.dev). `blood/release/toolchain.sh` installs the version it is
+built with into `~/.blood`, and checks it.
+
 ```bash
 git clone https://github.com/BrimVeyn/aimux && cd aimux
-bun install
+sh blood/release/toolchain.sh
+export PATH="$HOME/.blood/bin:$PATH"
 
-bun run dev
-bun run start
-bun test
-bun run check
-bun run lint
-bun run knip
+cd blood
+blood pkg fetch
+blood check && blood lint && blood test
+blood build aimux.main -o aimux
+AIMUX_PROFILE=dev ./aimux
 ```
 
-The GIF at the top is reproducible: `bun run demo` seeds a throwaway `demo`
-profile and records [`assets/demo.tape`](assets/demo.tape) with
-[vhs](https://github.com/charmbracelet/vhs). The tape's header says what it
-needs.
-
-The repository dev scripts use `AIMUX_PROFILE=dev`, so local development does
-not collide with a globally installed `aimux` instance.
+`AIMUX_PROFILE=dev` keeps what you try apart from the aimux you use. `sh release/smoke.sh ./aimux`, in
+`blood/`, runs the build in a throwaway home and checks that tabs start and survive a daemon restart.
 
 ## References
 
 - [Pierre — diffs.com](https://diffs.com) — inspiration for the git-mode diff
   review experience: the split / stacked layout, progressive context folding,
   and focusing on the first change rather than the top of the file.
-- [shiki](https://shiki.style) — syntax highlighting for the git diff view
-  and the source of the bundled theme catalog.
 - [herdr](https://github.com/ogulcancelik/herdr) by @ogulcancelik — the
   per-CLI assistant status heuristics (working / waiting-input / idle)
   used in the project bar are adapted from herdr's `detect.rs` rule tables.

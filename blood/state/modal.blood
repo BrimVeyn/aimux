@@ -23,6 +23,15 @@ pub enum ModalKind {
     UpdateAvailable,
     /// The running terminal manager is too old and has to restart.
     BreakingUpdate,
+    /// Typed in place, over the list of changed files.
+    GitFilter,
+    GitCommit,
+    SettingSearch,
+    /// `about` is the setting's id and `reason` its name.
+    SettingText,
+    /// The keys pressed so far are in `files`, what they already do in `problem`, their mode in `scope`.
+    SettingKey,
+    Quotas,
 }
 
 /// Where a flash-jump label leads.
@@ -100,12 +109,12 @@ pub struct Modal {
     pub dirty: Option<Vec<(str, u64)>> = .None,
     pub files: Vec<str> = [],
     pub stash: bool = false,
-    pub force: bool = false,
-    pub close_tabs: bool = false,
     pub reason: str = "",
     pub labels: Vec<Label> = [],
     pub version: str = "",
     pub latest: str = "",
+    /// GitCommit: `edit`, `confirm` or `generating`.
+    pub stage: str = "",
 }
 
 pub fn Modal.is_open(m: Modal) -> bool { m.kind != .None }
@@ -117,13 +126,13 @@ pub fn Modal.text(m: Modal) -> str { if m.part < m.fields.len() { m.fields[m.par
 pub fn Modal.takes_text(m: Modal) -> bool { m.fields.len() > 0 || m.kind is .FlashJump }
 
 /// It is drawn over a view that keeps its place, instead of returning to the panes.
-pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump }
+pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove | .FlashJump | .GitFilter }
 
 /// The status bar calls the ones without a text field `MODAL`.
-pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate }
+pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate | .Quotas }
 
 pub fn App.open_modal(mut a: App, move m: Modal) {
-    if !m.kind.is_overlay() { m.back = if a.focus is .Settings { .Settings } else { .Navigation } }
+    if !m.kind.is_overlay() { m.back = if a.focus is .Settings | .Git { a.focus } else { .Navigation } }
     a.modal = move m
 }
 
@@ -231,11 +240,11 @@ pub fn App.option_count(a: App) -> u64 {
         .SnippetPicker => a.matching_snippets(m.text()).len(),
         .CreateProject => if m.part == 0 { m.directories.len() } else { 0 },
         .CreateWorkspace => if m.part == 1 { a.bases().len() } else { 0 },
-        .ThemePicker | .Help => m.count,
+        .ThemePicker | .Help | .SettingSearch => m.count,
         .WorkspaceMove => a.move_targets().len(),
         .UpdateAvailable => 2,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
-            | .BreakingUpdate => 0,
+            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .SettingKey | .Quotas => 0,
     }
 }
 
@@ -274,7 +283,7 @@ pub enum Edit { Backspace, Delete }
 priv fn App.after_edit(mut a: App) {
     match a.modal.kind {
         .NewTab => if a.modal.editing is .None { a.modal.selected = 0 }
-        .ProjectPicker | .SnippetPicker | .ThemePicker | .SplitPicker | .Help => a.modal.selected = 0
+        .ProjectPicker | .SnippetPicker | .ThemePicker | .SplitPicker | .Help | .SettingSearch => a.modal.selected = 0
         .CreateWorkspace => {
             a.modal.problem = .None
             if a.modal.part == 1 {
@@ -284,7 +293,8 @@ priv fn App.after_edit(mut a: App) {
             }
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
-            | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate => {}
+            | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate | .GitFilter | .GitCommit
+            | .SettingText | .SettingKey | .Quotas => {}
     }
 }
 

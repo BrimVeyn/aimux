@@ -58,7 +58,16 @@ pub fn Ui.draw_status(mut u: Ui, r: aimux.state.Rect) {
     bits.push(Bit { text: right.clone(), ink, back: .Some(tile) })
 
     let version = " v${u.version} "
-    let tail = std.text.str_width(version).to_i64() + std.text.str_width(left).to_i64()
+    // Chips keep their tile on a see-through bar, as the version does.
+    let chips: Vec<Bit> = []
+    let usage = if u.usage_on() { u.usage_text() } else { "" }
+    if usage != "" { chips.push(Bit { text: " $usage ", ink: if usage == "…" { p.muted } else { p.text }, back: .Some(p.panel) }) }
+    for s in u.status_readouts() { chips.push(Bit { text: " $s ", ink: p.text, back: .Some(p.panel) }) }
+    if chips.len() > 0 { chips.insert(0, Bit { text: left.clone(), ink: p.panel, back: if clear { .None } else { .Some(filler) } }) ?? () }
+    // The program that talks most is cut first: the version stays, and the quotas with it.
+    let most = std.num.max(0, r.w - width_of(bits) - 24)
+    let chip_width = std.num.min(width_of(chips), most)
+    let tail = std.text.str_width(version).to_i64() + std.text.str_width(left).to_i64() + chip_width
     let used = width_of(bits)
     let project = (u.project().map { move it => it.name.clone() }) ?? "no project"
     let path = (u.project().and_then { move it => it.active_path() }) ?? ""
@@ -67,14 +76,23 @@ pub fn Ui.draw_status(mut u: Ui, r: aimux.state.Rect) {
         let shown = u.colors_of(path) ?? u.short_path(path)
         about.push(Bit { text: "  ·  $shown", ink: p.muted, back: .Some(tile) })
     }
+    if u.app.focus is .Git && !u.modal_focus() {
+        if u.git.mode.head_offset > 0 { about.push(Bit { text: "  ·  HEAD~${u.git.mode.head_offset}", ink: p.muted, back: .Some(tile) }) }
+        if u.git.mode.against_base { about.push(Bit { text: "  ·  vs base", ink: p.muted, back: .Some(tile) }) }
+    }
     about.push(Bit { text: " ", ink: p.muted, back: .Some(tile) })
     // What does not fit is cut, never the version.
     let room = std.num.max(0, r.w - used - tail - std.text.str_width(right).to_i64())
     let _ = u.canvas.bits(r.x, r.y, r.w, bits)
     let x = r.x + used + u.canvas.bits(r.x + used, r.y, room, about)
     if !clear { let _ = u.canvas.text(x, r.y, 1, right, p.panel, PLAIN) }
-    let end: Vec<Bit> = [bit(left, ink), Bit { text: version, ink: p.on_primary, back: .Some(ink) }]
-    let _ = u.canvas.bits(r.x + r.w - tail, r.y, tail, end)
+    let at = r.x + r.w - tail
+    if chip_width > 0 {
+        let _ = u.canvas.bits(at, r.y, chip_width, chips)
+        if usage != "" { u.canvas.spot(area(at, r.y, std.num.min(chip_width, std.text.str_width("$left $usage ").to_i64()), 1), .Quotas) }
+    }
+    let end: Vec<Bit> = [Bit { text: left, ink, back: if chip_width > 0 { .Some(p.panel) } else { .None } }, Bit { text: version, ink: p.on_primary, back: .Some(ink) }]
+    let _ = u.canvas.bits(at + chip_width, r.y, tail - chip_width, end)
 
     if r.h > 1 { let _ = u.canvas.text(r.x + 10, r.y + 1, r.w - 11, u.hints(), p.muted, PLAIN) }
 }
@@ -89,6 +107,14 @@ priv fn Ui.colors_of(u: Ui, path: str) -> Option<str> {
 priv const HINTS: u64 = 6
 
 /// The first few keys of the mode, then the one for help.
+const STAGING: [str; 4] = ["Stage", "Unstage/delete", "Commit", "Push"]
+const OBVIOUS: [str; 4] = ["Sections", "Settings of the section", "Next", "Prev"]
+
+priv fn is_one_of(word: str, words: [str; 4]) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
 priv fn Ui.hints(u: Ui) -> str {
     let mode = u.hint_mode()
     if mode == "" { return "" }
@@ -100,6 +126,9 @@ priv fn Ui.hints(u: Ui) -> str {
             if help == "" { help = "${d.keys} Help" }
             continue
         }
+        // What was committed cannot be staged, and what is on the settings screen says itself.
+        if mode == "git-mode" && u.git.mode.head_offset > 0 && is_one_of(d.description, STAGING) { continue }
+        if mode == "settings" && is_one_of(d.description, OBVIOUS) { continue }
         if shown.len() < HINTS && !(shown.any { s => s.ends_with(" ${d.description}") }) { shown.push("${d.keys} ${d.description}") }
     }
     let right = std.text.join(shown, "  ·  ")
@@ -110,6 +139,6 @@ priv fn Ui.hints(u: Ui) -> str {
 priv fn Ui.hint_mode(u: Ui) -> str {
     if !u.modal_focus() { return u.focus_mode() }
     // Their keys are all in the corner of the screen.
-    if u.app.modal.kind is .CreateWorkspace | .DeleteConfirm | .SplitPicker | .ThemePicker { return "" }
+    if u.app.modal.kind is .CreateWorkspace | .DeleteConfirm | .SplitPicker | .ThemePicker | .SettingSearch | .SettingText | .Quotas { return "" }
     if u.app.modal.kind is .NewTab { "modal.new-tab.command-edit" } else { u.mode() }
 }

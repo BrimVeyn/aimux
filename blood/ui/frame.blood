@@ -53,15 +53,9 @@ pub fn Ui.draw(mut u: Ui) {
     u.draw_toasts()
 }
 
-/// The full-screen views: git, settings and stats. A later stage draws them here.
+/// The full-screen views.
 priv fn Ui.draw_view(mut u: Ui, r: aimux.state.Rect) {
-    let p = u.palette()
-    let name = match u.app.focus {
-        .Git => "Git mode",
-        .Settings => "Settings",
-        _ => "Stats",
-    }
-    let line = "$name is not available in this build yet."
-    let x = r.x + std.num.max(0, (r.w - std.text.str_width(line).to_i64()) / 2)
-    let _ = u.canvas.text(x, r.y + r.h / 2, r.w, line, p.muted, PLAIN)
+    if u.app.focus is .Git { u.draw_git_view(r); return }
+    if u.app.focus is .Settings { u.draw_settings(r); return }
+    u.draw_stats(r)
 }

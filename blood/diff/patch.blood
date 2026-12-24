@@ -214,31 +214,6 @@ pub fn parse(text: str) -> Option<Patch> {
     .Some(p)
 }
 
-/// A file shown as it is: every line kept, read by `parse` like any diff. Empty for an empty file.
-pub fn whole_file(path: str, content: str) -> str {
-    if content.len() == 0 { return "" }
-    let body = if content.ends_with("\n") { content[0..content.len() - 1] } else { content[0..content.len()] }
-    let count: u64 = 1
-    let at: u64 = 0
-    loop {
-        at = std.bytes.find_byte(body, at, body.len(), '\n')
-        if at >= body.len() { break }
-        count += 1
-        at += 1
-    }
-    let out = std.text.Builder.with_capacity(content.len() + count + path.len() * 2 + 64)
-    out.push_str("--- a/$path\n+++ b/$path\n@@ -1,$count +1,$count @@\n")
-    let from: u64 = 0
-    while from <= body.len() {
-        let nl = std.bytes.find_byte(body, from, body.len(), '\n')
-        out.push_str(" ")
-        out.push_str(body[from..nl])
-        out.push_str("\n")
-        from = nl + 1
-    }
-    out.finish()
-}
-
 /// The widest line number, in digits, two at least.
 pub fn Patch.gutter(p: Patch) -> u64 {
     let most: u64 = 1

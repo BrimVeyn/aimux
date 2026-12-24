@@ -37,6 +37,7 @@ pub struct Registry {
     pub entries: Vec<Entry> = [],
     pub raw: std.json.Value,
     pub issues: Vec<str> = [],
+    priv broken: bool = false,
 }
 
 pub fn load_registry() -> Registry needs { std.sys.Env, std.sys.Fs } {
@@ -47,11 +48,13 @@ pub fn load_registry() -> Registry needs { std.sys.Env, std.sys.Fs } {
         .Ok(v) => v.clone()
         .Err(why) => {
             r.issues.push("$path is $why")
+            r.broken = true
             return r
         }
     }
     if !raw.is_object() {
         r.issues.push("$path: expected a JSON object")
+        r.broken = true
         return r
     }
     if aimux.json.has(raw, "version") && aimux.json.get_num(raw, "version") != .Some(1.0) {
@@ -119,7 +122,7 @@ pub fn Registry.override(r: Registry, id: str) -> std.json.Value {
 /// Writes the registry, in order. A file that could not be read is set aside first.
 priv fn Registry.save(r: Registry) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let path = registry_path()
-    let _ = aimux.json.base_of(path, { v => !v.get_view("version").is_some() || aimux.json.get_num(v, "version") == .Some(1.0) })?
+    if r.broken { let _ = std.sys.Fs.copy_file(path, "$path.unreadable") ?? 0 }
     let rows = aimux.json.items(aimux.json.get(r.raw, "plugins"))
     rows.sort_by { a, b => aimux.git.locale_cmp(aimux.json.get_text(a, "id") ?? "", aimux.json.get_text(b, "id") ?? "") }
     let overrides = aimux.json.into_members(aimux.json.get(r.raw, "overrides"))
@@ -415,7 +418,7 @@ pub fn environment(p: Plugin, context: str) -> Vec<(str, str)> needs { std.sys.E
     for s in p.settings { if s.value is .Some(v) { aimux.json.set(mut config, s.field.key, v.clone()) } }
     for e in p.extra { aimux.json.set(mut config, e.0, e.1.clone()) }
     [
-        ("AIMUX_BIN_PATH", std.sys.Process.self_path() ?? "aimux"),
+        ("AIMUX_BIN_PATH", aimux.proc.own_path()),
         ("AIMUX_CONTEXT_JSON", context.clone()), ("AIMUX_ENV", "1"),
         ("AIMUX_PLUGIN_CONFIG", config.encode()), ("AIMUX_PLUGIN_CONFIG_DIR", config_dir(p.id)),
         ("AIMUX_PLUGIN_ID", p.id.clone()), ("AIMUX_PLUGIN_ROOT", p.root.clone()),

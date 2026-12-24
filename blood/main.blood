@@ -1,6 +1,7 @@
 namespace aimux
 
-pub const VERSION: str = "0.1.0"
+/// The one place the version is written. A release is tagged `v` and this.
+pub const VERSION: str = "2.0.0"
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -15,6 +16,7 @@ pub fn main() -> u8 {
         if command == "usage-rollup" { return aimux.usage.run_rollup() }
         if command == "usage-task" { return aimux.usage.serve_task(args.get_cloned(1) ?? "") }
         if aimux.cli.takes(command) { return aimux.cli.main(args) }
+        if command == "plugin-pane" { return aimux.plugins.run_pane(args) }
         if command == "git-task" { return aimux.git.serve_task() }
         if command == "detach" { return aimux.ipc.detach(args.get_cloned(1) ?? "") }
         if command == "" {

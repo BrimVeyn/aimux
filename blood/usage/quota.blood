@@ -37,7 +37,7 @@ pub struct Window {
     pub window_seconds: Option<f64>,
 }
 
-@derive(std.Json, Eq, Show)
+@derive(Copy, std.Json, Eq, Show)
 pub struct SnapshotTokens {
     pub cache: i64 = 0,
     pub input: i64 = 0,

@@ -219,6 +219,20 @@ for (let seed = 1; seed <= seeds; seed++) {
     env: { HOME: mineHome, PATH: '/usr/bin:/bin', SHELL: '/bin/zsh' },
   })
   const mine = JSON.parse(run.stdout.toString())
+  // One row is ours alone, the switch of what was a plugin there: taken out, and the rest renumbered.
+  const added = 'statusBar.aiUsage.enabled'
+  const extra = mine.found[0].findIndex((h: string) => h.endsWith(`:${added}`))
+  const moved = (n: number): number => (n > extra ? n - 1 : n)
+  mine.found = mine.found.map((hits: string[]) =>
+    hits
+      .filter((h) => !h.endsWith(`:${added}`))
+      .map((h) => `${moved(Number.parseInt(h, 10))}${h.slice(h.indexOf(':'))}`)
+  )
+  for (const way of ['down', 'up']) {
+    mine[way] = mine[way].filter((_: number, i: number) => i !== extra).map(moved)
+  }
+  for (const s of mine.sections) s.rows = s.rows.filter((r: any) => r.id !== added)
+  mine.after = mine.after.map((rows: string[][]) => rows.filter((r) => r[0] !== added))
 
   // ---- The rows. What names the config file or a path is told in this program's own words.
   const own = new Set([

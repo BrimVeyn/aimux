@@ -279,13 +279,6 @@ pub fn Prefs.project_snapshot(p: Prefs) -> Option<std.json.Value> {
     if v.is_object() && is_snapshot(v) { .Some(v) } else { .None }
 }
 
-/// What the settings screen stored for a row: a flag, a number or a text. `None` means the user never
-/// touched it, which is not the same as off.
-pub fn Prefs.setting(p: Prefs, id: str) -> Option<std.json.Value> {
-    let v = aimux.json.get(aimux.json.get(p.raw, "settings"), id)
-    if v.is_bool() || v.is_str() || v.is_number() { .Some(v) } else { .None }
-}
-
 /// Stores a row's value, or with `None` goes back to the default.
 pub fn Prefs.set_setting(mut p: Prefs, id: str, value: Option<std.json.Value>) {
     let v = aimux.json.get(p.raw, "settings")

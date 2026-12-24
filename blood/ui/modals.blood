@@ -5,13 +5,13 @@ const MEDIUM: i64 = 48
 const LARGE: i64 = 56
 
 /// The lines of a scrolling list and where its selection is.
-priv struct List {
+struct List {
     lines: Vec<Line> = [],
     at: i64 = 0,
     size: i64 = 1,
 }
 
-priv fn List.add(mut l: List, active: bool, lines: Vec<Line>) {
+fn List.add(mut l: List, active: bool, lines: Vec<Line>) {
     if active {
         l.at = l.lines.len().to_i64()
         l.size = lines.len().to_i64()
@@ -45,11 +45,16 @@ priv fn Ui.heading(u: Ui, title: str, under: str, width: i64) -> Vec<Line> {
 }
 
 pub fn Ui.draw_modal(mut u: Ui) {
-    if !u.app.modal.is_open() || u.app.modal.kind is .FlashJump { return }
+    if !u.app.modal.is_open() || u.app.modal.kind is .FlashJump | .GitFilter { return }
     let screen = area(0, 0, u.canvas.cols(), u.canvas.rows())
     let wide = std.f64.round(screen.w.to_f64() * 0.6).to_i64()
     let (width, lines) = match u.app.modal.kind {
-        .None | .FlashJump => return,
+        .None | .FlashJump | .GitFilter => return,
+        .GitCommit => (wide, u.commit_lines(wide)),
+        .SettingSearch => (wide, u.setting_search_lines(wide)),
+        .SettingText => (MEDIUM, u.name_lines(u.app.modal.reason)),
+        .SettingKey => (MEDIUM, u.setting_key_lines()),
+        .Quotas => (QUOTAS_WIDTH, u.quotas_modal()),
         .NewTab => (MEDIUM, u.new_tab_lines()),
         .SplitPicker => (MEDIUM, u.new_tab_lines()),
         .ProjectPicker => (LARGE, u.project_picker_lines()),
@@ -72,7 +77,7 @@ pub fn Ui.draw_modal(mut u: Ui) {
 }
 
 /// Title, filter, list and footer.
-priv fn Ui.picker(mut u: Ui, width: i64, title: str, none: str, list: List, footer: str, footer_ink: aimux.theme.Ink) -> Vec<Line> {
+fn Ui.picker(mut u: Ui, width: i64, title: str, none: str, list: List, footer: str, footer_ink: aimux.theme.Ink) -> Vec<Line> {
     let p = u.palette()
     let out: Vec<Line> = [line(title, p.text), blank(), entry(p, u.app.modal.fields[0], "Type to filter..."), blank()]
     if list.lines.len() == 0 {
@@ -425,7 +430,8 @@ priv fn Ui.move_confirm_lines(mut u: Ui) -> Vec<Line> {
     }
     for l in paragraph(ask, p.text, MEDIUM - 4) { out.push(l.clone()) }
     out.push(blank())
-    out.push(line(if stash { "Enter / y to stash & move · Esc / n to cancel" } else { "Enter / y to keep markers · Esc / n to cancel" }, p.muted))
+    let keys = if stash { "Enter / y to stash & move · Esc / n to cancel" } else { "Enter / y to keep markers · Esc / n to cancel" }
+    for l in paragraph(keys, p.muted, MEDIUM - 4) { out.push(l.clone()) }
     out
 }
 
@@ -454,7 +460,7 @@ priv fn Ui.breaking_lines(u: Ui) -> Vec<Line> {
     let p = u.palette()
     let out = u.heading("Breaking update", "The terminal manager has to restart. Each tab comes back when you open it.", MEDIUM)
     out.push(blank())
-    for l in item(p, 0, true, ItemText { title: [bit("Restart terminal manager", p.on_primary)] }) { out.push(l.clone()) }
+    out.push(Line { bits: [bit("  Restart terminal manager", p.on_primary)], fill: .Some(p.primary), spot: .Some(.Option { index: 0 }) })
     out.push(blank())
     out.push(line("Enter to restart", p.muted))
     out
