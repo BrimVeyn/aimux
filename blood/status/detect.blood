@@ -1,0 +1,105 @@
+/// Tells what an assistant is doing from its screen. The rules for each program are adapted from
+/// herdr by @ogulcancelik (https://github.com/ogulcancelik/herdr, MIT), as in
+/// `src/pty/assistant-status-detector.ts`.
+namespace aimux.status
+
+priv const TAIL_LINES: u64 = 10
+
+/// A program with no rules of its own counts as working while its screen has just changed.
+priv const CHANGE_NS: u64 = 600000000
+
+priv const CLAUDE_SPINNERS: str = "·✱✲✳✴✵✶✷✸✹✺✻✼✽✾✿❀❁❂❃❇❈❉❊❋✢✣✤✥✦✧✨⊛⊕⊙◉◎◍⁂⁕※⍟☼★☆"
+priv const KIMI_SPINNERS: str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏🌑🌒🌓🌔🌕🌖🌗🌘"
+
+/// Whether any of `phrases`, separated by `|`, occurs in `text`.
+priv fn says(text: str, phrases: str) -> bool {
+    let from: u64 = 0
+    while from < phrases.len() {
+        let end = std.text.find_byte_in(phrases, from, phrases.len(), '|')
+        if text.contains(phrases[from..end]) { return true }
+        from = end + 1
+    }
+    false
+}
+
+/// `since` is when the tail last changed.
+pub fn classify(assistant: str, command: str, look: Look, since: u64, now: u64) -> aimux.ipc.Activity {
+    if assistant == "terminal" || is_shell(command) { return .Idle }
+    let tail = look.tail(TAIL_LINES)
+    let low = std.text.lower(tail)
+    match assistant {
+        "claude" => claude(low, look),
+        "codex" => rank(
+            says(low, "press enter to confirm|[y/n]|enter to submit answer"),
+            says(low, "esc to interrupt|• working ("),
+        ),
+        "opencode" => rank(
+            says(low, "permission required|△ permission")
+                || (low.contains("enter submit") && low.contains("esc dismiss")),
+            says(low, "esc interrupt|esc to interrupt|esc again to interrupt"),
+        ),
+        "grok" => rank(
+            says(low, "waiting on answers|pprove|omment|uit plan|enter :select|enter to select|enter submit|do you want|would you like|permission required|permission to|approve?|allow?")
+                || (low.contains("approve") && says(low, "comment|quit|plan")),
+            says(low, "thought for|thinking…|thinking ...|esc to interrupt|esc interrupt|esc: interrupt"),
+        ),
+        "kimi" => rank(
+            says(low, "run this command?|write this file?|apply these edits?|stop this task?|ready to build with this plan?|approve for project|approve for this project|type feedback|waiting for authorization|sign in to kimi|do you want|would you like|permission required|permission to|approve?|allow?|↑/↓ select|↵ confirm")
+                || (low.contains("approve ") && low.contains("?")),
+            says(low, "working...|working…| · tip:|thinking…|thinking...") || has_any_of(tail, KIMI_SPINNERS),
+        ),
+        _ => rank(
+            says(low, "[y/n]|(y/n)|yes/no|y/n?|confirm?|continue?|proceed?|press enter to continue|press any key|allow?|approve?|do you want|would you like|permission required|enter to select"),
+            now - since < CHANGE_NS,
+        ),
+    }
+}
+
+/// Waiting on the user outranks working.
+priv fn rank(waiting: bool, working: bool) -> aimux.ipc.Activity {
+    if waiting { .WaitingInput } else if working { .Working } else { .Idle }
+}
+
+/// Prompts always land at the bottom, so they are looked for in the tail: further up, a "Do you
+/// want…" from the transcript would pass for one. Signs of work get the whole screen, as the todo list
+/// pushes them above the tail.
+priv fn claude(low: str, look: Look) -> aimux.ipc.Activity {
+    let waiting = says(low, "do you want|would you like|tab to amend|enter to select")
+        || (low.contains("esc to cancel") && low.contains("to navigate"))
+    if waiting { return .WaitingInput }
+    let screen = std.text.lower(look.tail(look.lines.len()))
+    rank(false, says(screen, "esc/ctrl+c to interrupt|esc to interrupt|ctrl+c to interrupt|esc interrupt") || claude_spins(look))
+}
+
+/// A live status line is `✱ Thinking…`: the glyph first, and an ellipsis on the same line. A finished
+/// one (`✱ Baked for 10s`) has none, and a `·` in the middle of a line is only a separator.
+priv fn claude_spins(look: Look) -> bool {
+    for line in look.lines {
+        let text = line.trim_start()
+        if text.len() == 0 { continue }
+        let first = text[0..std.text.decode_char(text, 0).len]
+        if CLAUDE_SPINNERS.contains(first) && says(text, "…|...") { return true }
+    }
+    false
+}
+
+priv fn has_any_of(text: str, marks: str) -> bool {
+    for c in marks.chars() {
+        if text.contains(std.text.from_scalar(c)) { return true }
+    }
+    false
+}
+
+/// Whether a command line runs a shell, which is never "working".
+pub fn is_shell(command: str) -> bool {
+    let words = command.split_whitespace()
+    if words.len() == 0 { return false }
+    let path = std.text.ascii_lower_str(words[0])
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    if name.ends_with(".exe") { name = name[0..name.len() - 4].clone() }
+    let shells: Vec<str> = [
+        "bash", "zsh", "fish", "sh", "dash", "ash", "ksh", "tcsh", "csh", "nu", "pwsh", "powershell", "elvish", "xonsh",
+    ]
+    shells.contains(name)
+}

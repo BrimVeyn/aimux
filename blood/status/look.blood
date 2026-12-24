@@ -1,0 +1,66 @@
+/// What a screen says, as the status rules read it: its text, without colours.
+namespace aimux.status
+
+/// The live screen's lines, right-trimmed, with the blank ones at the bottom dropped: full-screen
+/// programs often leave the last rows empty and put their status bar higher up.
+@derive(Eq, Show)
+pub struct Look {
+    pub lines: Vec<str> = [],
+    /// The last line of the view with anything on it, which is not the live screen's when the view
+    /// is scrolled away.
+    pub last_line: Option<str> = .None,
+}
+
+/// Reads the text out of a `TerminalSnapshot`.
+pub fn Look.read(viewport: [u8]) -> Look {
+    try { read_look(std.json.Cursor.new(viewport))? } catch { std.json.Bad { .. } => Look {} }
+}
+
+priv fn read_look(c: std.json.Cursor) -> Look fails { std.json.Bad } {
+    let view: Vec<str> = []
+    let tail: Option<Vec<str>> = .None
+    let at = 0.0
+    let base = 0.0
+    let fields = c
+    while fields.next_field()? is .Some(f) {
+        if f.key_eq("lines") { view = read_text(f.value)? }
+        else if f.key_eq("tailLines") { tail = .Some(read_text(f.value)?) }
+        else if f.key_eq("viewportY") { at = f.value.as_f64()? }
+        else if f.key_eq("baseY") { base = f.value.as_f64()? }
+    }
+    let last: Option<str> = .None
+    if view.len() > 0 { last = .Some(view[view.len() - 1].trim_start()) }
+    if at != base && tail is .Some(rows) { view = rows.clone() }
+    Look { lines: move view, last_line: last }
+}
+
+/// The rows as text, up to the last one that is not blank.
+priv fn read_text(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let kept: u64 = 0
+    let rows = c
+    while rows.next_elem()? is .Some(row) {
+        let line = ""
+        let spans = row.field("spans")?
+        while spans.next_elem()? is .Some(span) { line.push(span.field("text")?.as_str()?) }
+        let text = trim_right(line)
+        if text.len() > 0 { kept = out.len() + 1 }
+        out.push(move text)
+    }
+    out.truncate(kept)
+    out
+}
+
+/// Claude ends its empty prompt with a no-break space, which is blank here like any other.
+priv fn trim_right(line: str) -> str {
+    let text = line.trim_end()
+    while text.ends_with("\u{a0}") { text = text[0..text.len() - 2].trim_end() }
+    text
+}
+
+/// The last `count` lines, joined.
+pub fn Look.tail(l: Look, count: u64) -> str {
+    let n = l.lines.len()
+    let from = if n > count { n - count } else { 0 }
+    std.text.join(l.lines.slice(from, n), "\n")
+}
