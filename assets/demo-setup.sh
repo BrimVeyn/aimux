@@ -61,7 +61,8 @@ cat > "$HOME/.config/aimux/demo/aimux.json" <<'JSON'
 }
 JSON
 
-aimux() { bun run "$repo/src/index.tsx" "$@"; }
+(cd "$repo" && blood build aimux.main --release -o aimux)
+aimux() { "$repo/aimux" "$@"; }
 
 aimux project create aimux          --project "$DEMO_PROJECT_1" > /dev/null
 aimux project create aimux-docs     --project "$DEMO_PROJECT_2" > /dev/null

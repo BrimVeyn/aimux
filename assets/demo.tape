@@ -48,13 +48,13 @@ Enter
 # hand every agent its parent's session markers — and they say so on screen.
 Type "unset ${!CLAUDE@}"
 Enter
-Type "AIMUX_PROFILE=demo bun run src/index.tsx restart-terminal-manager"
+Type "AIMUX_PROFILE=demo ./aimux restart-terminal-manager"
 Enter
 Sleep 8s
 Type "clear"
 Enter
 
-Type "AIMUX_PROFILE=demo bun run src/index.tsx"
+Type "AIMUX_PROFILE=demo ./aimux"
 Enter
 Wait+Screen@90s /NORMAL/
 Sleep 2s
@@ -156,7 +156,7 @@ Sleep 8s
 Down
 Enter
 Sleep 5s
-Type "Run bun --version"
+Type "Run git --version"
 Enter
 Sleep 10s
 Ctrl+Z

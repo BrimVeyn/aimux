@@ -28,7 +28,7 @@ one profile and one user. Two profiles share nothing.
 
 ## The code
 
-Everything is under `blood/`:
+The code is under `src/`:
 
 | Directory                           | What is in it                                                 |
 | ----------------------------------- | ------------------------------------------------------------- |
@@ -45,9 +45,9 @@ Everything is under `blood/`:
 | `config/`                           | `aimux.toml`, keys, and the actions there are                 |
 | `catalog/`                          | The files aimux writes: projects, preferences, snippets       |
 | `core/`                             | Paths, processes, files, JSON                                 |
-| `release/`                          | Archives, `install.sh`, the toolchain, workflows              |
 
-Tests are in `*_tests.blood` beside what they test.
+Tests are in `*_tests.blood` beside what they test. `release/` holds what builds, installs and tries a
+release, and `assets/` the sounds and sprites it ships.
 
 ## A key press
 
@@ -81,3 +81,18 @@ and a terminal manager that is left behind then has to be restarted, which ends 
   replaced whole, through a temporary file, so that a crash leaves the old or the new one.
 
 See [Config and state](../concepts/config-and-state.md).
+
+## The terminal emulator
+
+Panes are emulated by Blood's `vt`. Versions 1.x used xterm.js, and `vt` differs from it on a few points.
+`vt` follows xterm and Ghostty where xterm.js does not:
+
+- `CSI S` keeps the lines it scrolls off in the history, and `CSI T` fills with the current background.
+- A saved cursor is restored to its place on the screen, not to a line of the history.
+- Erasing while a wrap is pending clears the last cell; a tab there does not keep the wrap pending.
+- The line being typed reflows on a resize like any other.
+- History is counted in bytes: a tab keeps at least 1000 lines, and often more.
+- After part of a wrapped line is erased, the two may disagree on whether it is still one line.
+
+`vt` also implements the Kitty keyboard and graphics protocols, sixel and in-band resize. A pane does
+not offer them, because the UI cannot deliver them yet: `replies.blood` keeps `vt` from saying yes.

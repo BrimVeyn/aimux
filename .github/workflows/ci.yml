@@ -5,40 +5,78 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # release.yml runs this same workflow, and publishes the archives it leaves.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-
+  aimux:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    # Debian 12 for its glibc: what is built there starts on glibc 2.34 and newer.
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            container: debian:bookworm-slim
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: debian:bookworm-slim
+          - platform: darwin-arm64
+            runner: macos-15
+            container: ''
+    env:
+      # Blood asks for AVX2 on x86-64 unless told; the release is for any x86-64.
+      BLOOD_CPU: ${{ matrix.platform == 'linux-x64' && 'generic' || '' }}
+    defaults:
+      run:
+        shell: sh
     steps:
+      - name: Install what Blood needs
+        if: matrix.container != ''
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            binutils ca-certificates clang-16 curl file git libc6-dev procps
+          ln -s /usr/bin/clang-16 /usr/local/bin/clang
+
       - uses: actions/checkout@v4
-        with:
-          # The protocol-discipline check reads the branch's commit messages
-          # looking for a BREAKING: marker. The default shallow checkout has
-          # none of them, so a MIN bump would always look unexplained.
-          fetch-depth: 0
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+      - name: Install Blood
+        run: |
+          sh release/toolchain.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - run: bun install --frozen-lockfile
+      - name: Fetch the packages
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
 
       - name: Lint
-        run: bun run lint
-
-      - name: Format check
-        run: bun run format:check
-
-      - name: Type check
-        run: bun run check
+        run: blood lint
 
       - name: Test
-        run: bun test
+        run: blood test
 
-      - name: Protocol discipline check
-        # `fetch-depth: 0` above gives us the history; this still names the ref
-        # explicitly because a PR checkout has no local `origin/main` branch.
-        run: |
-          git fetch --no-tags origin main:refs/remotes/origin/main || true
-          bun run lint:protocol
+      - name: Build
+        run: blood build aimux.main --release -o aimux
+
+      - name: Run it
+        run: sh release/smoke.sh ./aimux
+
+      - name: Pack it
+        run: sh release/package.sh ./aimux ${{ matrix.platform }} dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aimux-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7

@@ -207,23 +207,22 @@ See [`docs/developer/architecture.md`](docs/developer/architecture.md).
 
 ## Development
 
-aimux is written in [Blood](https://blood.dev). `blood/release/toolchain.sh` installs the version it is
+aimux is written in [Blood](https://blood.dev). `release/toolchain.sh` installs the version it is
 built with into `~/.blood`, and checks it.
 
 ```bash
 git clone https://github.com/BrimVeyn/aimux && cd aimux
-sh blood/release/toolchain.sh
+sh release/toolchain.sh
 export PATH="$HOME/.blood/bin:$PATH"
 
-cd blood
 blood pkg fetch
 blood check && blood lint && blood test
 blood build aimux.main -o aimux
 AIMUX_PROFILE=dev ./aimux
 ```
 
-`AIMUX_PROFILE=dev` keeps what you try apart from the aimux you use. `sh release/smoke.sh ./aimux`, in
-`blood/`, runs the build in a throwaway home and checks that tabs start and survive a daemon restart.
+`AIMUX_PROFILE=dev` keeps what you try apart from the aimux you use. `sh release/smoke.sh ./aimux` runs the build in a throwaway home and checks that tabs start and survive a daemon restart.
+`release/try.sh` builds and runs this checkout in a profile of its own, beside the aimux you use.
 
 ## References
 
