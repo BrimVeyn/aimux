@@ -14,7 +14,9 @@ its prompt and stops there: you write what you want about them, and you press `E
 | `Leader+a` | Attach the screenshot or recording that was just saved         |
 | `Leader+g` | Open the captures: yours and the ones aimux took, newest first |
 
-They work in `navigation` and in `terminal-input`, and you can [change them](keymaps.md#sharing-images).
+On macOS, `Control+Option+S` does what `Leader+s` does from [any application](#from-any-application).
+
+The keys in the table work in `navigation` and in `terminal-input`, and you can [change them](keymaps.md#sharing-images).
 
 ## Take a picture
 
@@ -26,6 +28,46 @@ Screen & System Audio Recording**. Allow the terminal aimux runs in, then restar
 that is what is missing.
 
 On Linux it uses `grim` with `slurp` on Wayland, `maim` on X11, else `gnome-screenshot` or `spectacle`.
+
+## From any application
+
+On macOS, press `Control+Option+S` in your browser, or wherever you are, while aimux is open somewhere.
+Draw the area, or press `Space` for a window. You stay where you are: the picture waits in the prompt of
+the assistant that was last in front in aimux, and a sound and a notification say which one. When it
+cannot go there, they say why, and the picture is among the [captures](#the-captures).
+
+The notifications come from Script Editor, as macOS calls it. If you see none, allow them in **System
+Settings › Notifications**. The sound follows the volume of aimux's own, and is off when that is.
+
+To change the combination, set **Capture shortcut** in the [settings](settings.md) or in `aimux.toml`:
+
+```toml
+[captures]
+shortcut = "Control+Command+P"   # "" for none
+```
+
+It takes `Control`, `Option`, `Shift` and `Command`, with a letter, a digit, a sign, `Space`, or `F1` to
+`F20`. One of them has to be `Control` or `Command`, except with an F key. The letter is the one printed on
+your key, whatever the layout. It needs no permission of macOS beyond the one above.
+
+- Closing aimux gives the combination back.
+- With several aimux open, the one opened first has it. The next one says so, and takes over when the first
+  is closed.
+- aimux tells you when macOS uses the combination itself. It cannot see other applications: if one of them
+  reacts too, choose another combination.
+
+### On Linux, and from other tools
+
+`aimux capture` does the same, on both systems. On Linux aimux cannot take a shortcut by itself, so give this
+command one in the settings of your desktop:
+
+- **GNOME**: Settings › Keyboard › View and Customize Shortcuts › Custom Shortcuts
+- **KDE Plasma**: System Settings › Shortcuts › Add New › Command
+- **Sway**: `bindsym Ctrl+Mod1+s exec aimux capture`; **Hyprland**: `bind = CTRL ALT, S, exec, aimux capture`
+
+Raycast, Shortcuts and the like can run it too. They may not know your `PATH`: give them what
+`command -v aimux` prints. With a [profile](../reference/cli.md), add `--profile NAME`. What
+became of the capture is notified with `notify-send` on Linux.
 
 ## New screenshots and recordings
 
