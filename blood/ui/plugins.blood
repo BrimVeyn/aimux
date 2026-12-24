@@ -110,17 +110,11 @@ priv fn Ui.open_plugin_pane(mut u: Ui, p: aimux.plugins.Plugin, x: aimux.plugins
     tab.title = x.title.clone() ?? x.id.clone()
     let words: Vec<str> = [aimux.proc.own_path(), "plugin-pane", p.id.clone(), x.id.clone()]
     if dir != "" { words.push(dir) }
-    tab.command = std.text.join([quoted(w) for w in words], " ")
+    tab.command = std.text.join([aimux.assistants.shell_quote(w) for w in words], " ")
     u.app.add_tab(move tab)
     u.app.focus = .Insert
     u.start_tab(id, Start { size: u.pane_size(), cwd: u.folder_of(id), rename: false })
     u.save()
-}
-
-priv fn quoted(word: str) -> str {
-    let plain = word.len() > 0
-    for c in word.chars() { if !(std.text.is_alphanumeric(c) || c == '/' || c == '.' || c == '-' || c == '_') { plain = false } }
-    if plain { word.clone() } else { "'${word.replace("'", "'\\''")}'" }
 }
 
 // Readouts ------------------------------------------------------------------------------------------

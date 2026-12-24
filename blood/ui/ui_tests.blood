@@ -71,3 +71,10 @@ test "sizes read like sizes" {
     assert show_bytes(12) == "12 B"
     assert show_bytes(1536) == "1.5 KB"
 }
+
+test "a tight tile gives up its name before its number" {
+    let t = aimux.usage.Tile { glyph: "▤", label: "Prompts", value: "20 281" }
+    assert tile_name(t, 19) == "Prompts "
+    assert tile_name(t, 12) == "P… "
+    assert tile_name(t, 9) == ""
+}

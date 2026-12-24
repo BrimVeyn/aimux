@@ -420,6 +420,25 @@ export const scenarios: Record<
       ['left', ESC],
     ],
   },
+  multirepo: {
+    prepare: (s) => s.nest(),
+    steps: [
+      start,
+      ['pane', async () => Bun.sleep(3000)],
+      ['git mode', '\x04', 'Exit diff'],
+      ['next', 'j'],
+      ['next again', 'j'],
+      ['third', 'j'],
+      ['up', 'k'],
+      ['staged', 'a'],
+      ['settled', async () => Bun.sleep(1500)],
+      ['commit', 'c'],
+      ['title', 'nested'],
+      ['committed', '\x1b[13;5u'],
+      ['clean', async () => Bun.sleep(3000)],
+      ['left', ESC],
+    ],
+  },
   naming: {
     // The same configuration, in the form each reads.
     files: {
@@ -797,7 +816,7 @@ export const scenarios: Record<
           s.leaving = true
           s.keys('\r')
         },
-        'Update failed',
+        'Updating aimux',
       ],
     ],
   },

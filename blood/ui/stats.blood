@@ -176,15 +176,19 @@ priv fn Line.flatten(mut l: Line, width: i64) {
 
 priv fn Paint.rule(i: Paint, width: i64) -> Line { line(std.text.repeat("─", std.num.max(0, width).to_u64()), i.subtle) }
 
+/// What a tile says before its number, in `each` columns. Where it is tight the name gives way: the number is what one
+/// came for.
+pub fn tile_name(t: aimux.usage.Tile, each: i64) -> str {
+    let room = each - 4 - std.text.str_width(t.value).to_i64()
+    let label = if std.text.str_width(t.label).to_i64() <= room { t.label.clone() } else { cut(t.label, room) }
+    if label == "" || label == "…" { "" } else { "$label " }
+}
+
 priv fn Paint.tiles(i: Paint, tiles: Vec<aimux.usage.Tile>, usable: i64) -> Line {
     let out = Line {}
     let each = usable / std.num.max(1, tiles.len().to_i64())
     for t in tiles {
-        // Where it is tight the name gives way: the number is what one came for.
-        let value = std.text.str_width(t.value).to_i64()
-        let room = each - 1 - value
-        let label = if std.text.str_width(t.label).to_i64() + 3 <= room { t.label.clone() } else { cut(t.label, room - 3) }
-        let name = if label == "" || label == "…" { "" } else { "$label " }
+        let name = tile_name(t, each)
         out.bits.push(bit("${t.glyph} ", i.p.primary))
         out.bits.push(bit(name, i.p.muted))
         out.bits.push(bit(pad_to(t.value, each - 2 - std.text.str_width(name).to_i64()), i.p.text))

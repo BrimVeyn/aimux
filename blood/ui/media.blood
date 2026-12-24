@@ -153,7 +153,7 @@ priv fn pdf_page(bytes: Vec<u8>, page: u64) -> Option<Drawing> needs { std.sys.F
         made = .Some(as_png(all))
         break
     }
-    std.sys.Fs.remove_tree(dir) catch { _ => {} }
+    std.sys.Fs.remove_tree(dir) ?? ()
     made
 }
 
@@ -197,7 +197,7 @@ priv fn read_pdf(text: Option<str>) -> Reading needs { std.sys.Fs, std.sys.Env, 
         }
         if all.len() > 0 { out.looks = .Some(all) }
     }
-    std.sys.Fs.remove_tree(dir) catch { _ => {} }
+    std.sys.Fs.remove_tree(dir) ?? ()
     out
 }
 

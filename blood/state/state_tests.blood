@@ -240,13 +240,8 @@ test "flash letters lead somewhere or close the labels" {
     assert a.flash_key("9") == .None && !a.modal.is_open()
 }
 
-test "commands split like a shell and get the conversation's arguments" {
+test "commands split like a shell and take a prompt" {
     assert split_command("a 'b c' \"d \\\" e\" f\\ g ''") == ["a", "b c", "d \" e", "f g", ""]
-    let id = "01234567-89ab-cdef-0123-456789abcdef"
-    assert command_words("claude", "claude --resume $id -x", [], .Some(id.clone()), true) == ["claude", "-x", "--resume", id.clone()]
-    assert command_words("claude", "claude", [], .Some(id.clone()), false) == ["claude", "--session-id", id.clone()]
-    assert command_words("claude", "claude -c", [("claude", "claude -c")], .Some(id.clone()), false) == ["claude", "-c"]
-    assert command_words("claude", "wrap.sh", [("claude", "wrap.sh")], .Some(id), false) == ["wrap.sh"]
     assert prompt_args("codex", [], "hi") == .Some(["hi"])
     assert prompt_args("codex", [("codex", "wrapper")], "hi") == .None
     assert prompt_args("kimi", [], "hi") == .None

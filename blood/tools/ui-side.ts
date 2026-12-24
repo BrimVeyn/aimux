@@ -581,6 +581,26 @@ esac
     this.put('notes/todo.txt', 'écrire à 日本語\n')
   }
 
+  /** Two repositories inside the project's, one of them without changes. */
+  nest(): void {
+    for (const name of ['one', 'two']) {
+      const dir = join(this.root, 'w', name)
+      mkdirSync(dir)
+      const git = (...a: string[]): void => {
+        Bun.spawnSync(['git', ...a], { cwd: dir, env: this.env() })
+      }
+      git('init', '-qb', 'trunk')
+      writeFileSync(join(dir, 'a.txt'), 'a\nb\n')
+      git('add', '.')
+      git('commit', '-qm', 'first')
+      if (name === 'one') {
+        writeFileSync(join(dir, 'a.txt'), 'a\nc\n')
+        writeFileSync(join(dir, 'new.txt'), 'n\n')
+      }
+    }
+    this.put('top.txt', 'top\n')
+  }
+
   /** A repository of pictures: changed, new and deleted ones, a PDF, and a page that shows one. */
   paint(): void {
     const own = join(import.meta.dir, '..', '..', 'assets', 'demo-images')
