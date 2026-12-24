@@ -1,0 +1,42 @@
+namespace aimux.shortcut
+
+priv fn chord(text: str) -> Chord { match Chord.parse(text) { .Ok(c) => c.clone(), .Err(_) => Chord {} } }
+
+priv fn why(text: str) -> str { match Chord.parse(text) { .Ok(c) => "ok ${c.show()}", .Err(e) => e } }
+
+test "a combination is read however it is spelled" {
+    for text in ["Control+Option+S", "ctrl + alt + s", "⌃+⌥+S", "Option+Control+s"] { assert why(text) == "ok Control+Option+S" }
+    assert why("cmd+shift+f5") == "ok Shift+Command+F5"
+    assert why("Control++") == "ok Control++"
+    assert why("Control+space") == "ok Control+Space"
+    assert why("F19") == "ok F19"
+    assert why("Control+é") == "ok Control+É"
+}
+
+test "what cannot be a combination is told in words" {
+    assert why("Control+Option") == "it has no key beside Control+Option"
+    assert why("Option+S").starts_with("it needs Control or Command")
+    assert why("Shift+S").starts_with("it needs Control or Command")
+    assert why("Hyper+S").starts_with("\"Hyper\" is not one of")
+    assert why("Control+Enter").starts_with("\"Enter\" is not a key")
+    assert why("Control+F21").starts_with("\"F21\" is not a key")
+}
+
+test "modifiers and fixed keys are those of Carbon" {
+    let c = chord("Control+Option+S")
+    assert c.modifiers() == 6144 && c.fixed() is .None
+    assert chord("F19").fixed() == .Some(80)
+    assert chord("Control+Option+Shift+Command+Space").modifiers() == MODIFIERS
+    // A letter is a letter, though it begins like F5.
+    assert chord("Control+F").fixed() is .None
+    assert c.file_name() != chord("Control+Option+/").file_name()
+    assert !chord("Control+/").file_name().contains("/")
+}
+
+test "the key is the one with the letter on it, wherever the layout has it" {
+    assert find_key("a", { code, way => match code { 0 => "q", 12 => "a", _ => "" } }) == .Some(12)
+    assert find_key("1", { code, way => if code == 18 { if way == 1 { "1" } else { "&" } } else { "" } }) == .Some(18)
+    // Russian: no Latin letter but on the layout beside it.
+    assert find_key("s", { code, way => if code == 1 { if way == 2 { "s" } else { "ы" } } else { "" } }) == .Some(1)
+    assert find_key("ß", { code, way => "" }) is .None
+}
