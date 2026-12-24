@@ -76,6 +76,10 @@ look() { printf 'wait %s\nsay == %s\nlook\n' "${2:-500}" "$1"; }
 run() { printf 'type sh %s/draw %s\\r\n' "$root" "$1"; }
 tab() { aimux tab create --project "$1" --assistant terminal --command /bin/sh --cwd "$root/work" >/dev/null; }
 
+# The shortcut would be the whole system's, and the user's own.
+mkdir -p "$root/home/.config/aimux/pictures"
+printf '[captures]\nshortcut = ""\n' >"$root/home/.config/aimux/pictures/aimux.toml"
+
 # The one made last is the one that opens.
 aimux project create two >/dev/null
 aimux project create one >/dev/null
