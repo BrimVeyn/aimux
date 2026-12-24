@@ -1,0 +1,153 @@
+/// Git without waiting for it.
+///
+/// Every function here blocks, some for as long as a network takes. An event loop instead starts
+/// a `Task`, which runs one of them in a process of its own (`aimux git-task`), calls `poll` at each
+/// turn, and takes the `Answer` once that says it is there. Dropping interest is `cancel`.
+///
+/// A program's pipes cannot be put in the loop's own poll set, so it keeps its waits short while it
+/// has tasks: 15 ms is nothing to the eye and next to nothing to the processor.
+namespace aimux.git
+
+@derive(std.Json, Eq, Show)
+pub enum Request {
+    Status { project: str, repos: Vec<Repo> = [], head_offset: i64 = 0, compare_ref: str = "" },
+    Diff { cwd: str, file: FileChange, head_offset: i64 = 0, compare_ref: str = "" },
+    View { cwd: str, path: str, as_is: bool = false },
+    Files { cwd: str },
+    Discover { project: str, max_depth: i64 = 1 },
+    Branches { cwd: str },
+    DefaultBranch { cwd: str },
+    CurrentBranch { cwd: str },
+    Worktrees { cwd: str },
+    MergeBase { cwd: str, base: str, ref: str = "HEAD" },
+    Divergence { cwd: str, base: str, branch: str },
+    WorkspaceStat { path: str, base: str },
+    CountDirty { cwd: str },
+    PullRequest { cwd: str },
+    MergePullRequest { cwd: str },
+    Accounts,
+    SwitchAccount { to: Account },
+    Stage { cwd: str, paths: Vec<str> },
+    StageAll { cwd: str },
+    Unstage { cwd: str, paths: Vec<str> },
+    Discard { cwd: str, paths: Vec<str> },
+    Commit { cwd: str, title: str, body: str = "", all: bool = false },
+    Push { cwd: str },
+    Checkout { cwd: str, branch: str },
+    RenameBranch { repo: str, from: str, to: str },
+    AddWorktree { repo: str, path: str, branch: str, base: str, refresh: bool, copy: Vec<str> = [] },
+    RemoveWorktree { repo: str, path: str, force: bool = false, branch: Option<str> = .None },
+    Move { source: str, branch: str, target: str, stash: bool = false, keep_conflicts: bool = false },
+    PruneOrphans { repo: str },
+}
+
+@derive(std.Json, Eq, Show)
+pub enum Answer {
+    Status { result: StatusResult },
+    Diff { diff: Diff },
+    View { view: FileView },
+    Files { files: Vec<RepoFile> },
+    Repos { repos: Vec<Repo> },
+    Names { names: Vec<str> },
+    /// A branch, a commit or a ref; `None` when there is none.
+    Name { name: Option<str> },
+    Worktrees { worktrees: Vec<Worktree> },
+    Divergence { divergence: Option<Divergence> },
+    Stat { stat: Option<Shortstat> },
+    Count { count: i64 },
+    PullRequest { result: PullRequestResult },
+    Accounts { accounts: Vec<Account> },
+    Moved { result: Moved },
+    Done,
+    /// `message` is for the user, in git's own words where it has some.
+    Failed { message: str },
+}
+
+/// Does what is asked, here and now.
+pub fn answer(r: Request) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    try { perform(r)? } catch { Failed { message } => .Failed { message } }
+}
+
+priv fn perform(r: Request) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
+    match r {
+        .Status { project, repos, head_offset, compare_ref } => return .Status { result: status_of(project, repos, head_offset, compare_ref) }
+        .Diff { cwd, file, head_offset, compare_ref } => return .Diff { diff: diff(cwd, file, head_offset, compare_ref) }
+        .View { cwd, path, as_is } => return .View { view: view_file(cwd, path, as_is) }
+        .Files { cwd } => return .Files { files: repo_files(cwd)? }
+        .Discover { project, max_depth } => return .Repos { repos: discover(project, max_depth) }
+        .Branches { cwd } => return .Names { names: branches(cwd) }
+        .DefaultBranch { cwd } => return .Name { name: default_branch(cwd) }
+        .CurrentBranch { cwd } => return .Name { name: current_branch(cwd) }
+        .Worktrees { cwd } => return .Worktrees { worktrees: list_worktrees(cwd) }
+        .MergeBase { cwd, base, ref } => return .Name { name: merge_base(cwd, base, ref) }
+        .Divergence { cwd, base, branch } => return .Divergence { divergence: divergence(cwd, base, branch) }
+        .WorkspaceStat { path, base } => return .Stat { stat: workspace_stat(path, base) }
+        .CountDirty { cwd } => return .Count { count: count_dirty(cwd).to_i64() }
+        .PullRequest { cwd } => return .PullRequest { result: pull_request(cwd) }
+        .Accounts => return .Accounts { accounts: accounts() }
+        .Move { source, branch, target, stash, keep_conflicts } => {
+            return .Moved { result: move_workspace(source, branch, target, stash, keep_conflicts) }
+        }
+        .PruneOrphans { repo } => return .Count { count: prune_orphans(repo).to_i64() }
+        .AddWorktree { repo, path, branch, base, refresh, copy } => {
+            let from = add_worktree(repo, path, branch, base, refresh)?
+            copy_files(repo, path, copy)
+            return .Name { name: .Some(from) }
+        }
+        .MergePullRequest { cwd } => merge_pull_request(cwd)?
+        .SwitchAccount { to } => switch_account(to)?
+        .Stage { cwd, paths } => stage(cwd, paths)?
+        .StageAll { cwd } => stage_all(cwd)?
+        .Unstage { cwd, paths } => unstage(cwd, paths)?
+        .Discard { cwd, paths } => discard(cwd, paths)?
+        .Commit { cwd, title, body, all } => commit(cwd, title, body, all)?
+        .Push { cwd } => push(cwd)?
+        .Checkout { cwd, branch } => checkout(cwd, branch)?
+        .RenameBranch { repo, from, to } => {
+            if !rename_branch(repo, from, to) { fail Failed { message: "could not rename $from to $to" } }
+        }
+        .RemoveWorktree { repo, path, force, branch } => {
+            remove_worktree(repo, path, force)?
+            aimux.worktrees.prune_empty_parent(path)
+            if branch is .Some(name) { let _ = delete_branch(repo, name) }
+        }
+    }
+    .Done
+}
+
+/// The program behind `Task`: a request on stdin, its answer on stdout.
+pub fn serve_task() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? std.bytes.Bytes.new()
+    let asked: Option<Request> = try std.json.decode_bytes<Request>(input.view_of())
+    let .Some(r) = asked else {
+        std.sys.Stdio.eprintln("aimux git-task: a request is expected on stdin")
+        return 2
+    }
+    std.sys.Stdio.write_out(std.json.encode(answer(r))) ?? ()
+    0
+}
+
+pub struct Task {
+    job: aimux.proc.Job,
+}
+
+pub fn Task.start(r: Request) -> Task needs { std.sys.Process, std.sys.Env } {
+    let me = std.sys.Process.self_path() ?? "aimux"
+    Task { job: aimux.proc.Job.start(aimux.proc.Spec { argv: [me, "git-task"], stdin: std.json.encode(r) }) }
+}
+
+/// `true` once the answer is there to take. Never waits.
+pub fn Task.poll(mut t: Task) -> bool { t.job.poll() }
+
+/// The answer, waiting for it if `poll` has not said it is there.
+pub fn Task.finish(move t: Task) -> Answer needs { std.sys.Process } {
+    let Task { job } = move t
+    let out = aimux.proc.Job.finish(move job)
+    let got: Option<Answer> = try std.json.decode<Answer>(out.stdout)
+    got ?? Answer.Failed { message: out.reason() }
+}
+
+pub fn Task.cancel(move t: Task) needs { std.sys.Process } {
+    let Task { job } = move t
+    aimux.proc.Job.cancel(move job)
+}

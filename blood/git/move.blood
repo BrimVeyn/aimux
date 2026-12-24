@@ -1,0 +1,76 @@
+/// Landing the work of one workspace in another.
+namespace aimux.git
+
+@derive(std.Json, Eq, Show)
+pub enum Moved {
+    Done { files: i64, stashed: bool },
+    /// Files of the target would be overwritten. Nothing was touched.
+    NeedsStash { files: Vec<str> },
+    /// Both sides are as they were.
+    Conflict { files: Vec<str> },
+    /// The conflicts were left in the target, as asked.
+    ConflictKept { files: Vec<str> },
+    Failed { message: str },
+}
+
+priv fn conflicted(repo: str) -> Vec<str> needs { std.sys.Process, std.sys.Env } {
+    lines_of(run(repo, ["diff", "--name-only", "--diff-filter=U"]).stdout)
+}
+
+/// The files git lists, one per line after a tab, when it refuses a merge up front.
+pub fn parse_overwritten(output: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let listing = false
+    for line in output.split("\n") {
+        if line.contains("would be overwritten by merge") {
+            listing = true
+        } else if listing && line.starts_with("\t") {
+            if line.trim().len() > 0 { out.push(line.trim()) }
+        } else {
+            listing = false
+        }
+    }
+    out
+}
+
+priv fn said(out: aimux.proc.Captured, otherwise: str) -> Moved {
+    let text = out.stderr.trim()
+    .Failed { message: if text.len() > 0 { text } else { otherwise.clone() } }
+}
+
+/// Squashes everything `source` has changed since its fork, uncommitted work included, into the
+/// working tree of `target`, staged and not committed. The source is left as it was. The target may
+/// have changes of its own as long as they are to other files; `stash` puts them aside first, for
+/// good, and `keep_conflicts` leaves a conflict there to be resolved.
+pub fn move_workspace(source: str, branch: str, target: str, stash: bool, keep_conflicts: bool) -> Moved needs { std.sys.Process, std.sys.Env } {
+    let .Some(head) = head_sha(source) else { return .Failed { message: "could not resolve source HEAD" } }
+    let stashed = stash && count_dirty(target) > 0
+    if stashed {
+        let out = run(target, ["stash", "push", "--include-untracked", "-m", "aimux: backup before move from $branch"])
+        if !out.ok() { return said(out, "failed to stash target changes") }
+    }
+    // Work not committed goes into a commit the squash can see, undone before we leave.
+    let wip = count_dirty(source) > 0
+    if wip {
+        let _ = run(source, ["add", "-A"])
+        let out = run(source, ["commit", "-m", "aimux: move WIP", "--no-verify"])
+        if !out.ok() { return said(out, "failed to stage source changes") }
+    }
+    defer { if wip { let _ = run(source, ["reset", "--mixed", head.clone()]) } }
+
+    let merge = run(target, ["merge", "--squash", branch.clone()])
+    let files = conflicted(target)
+    if merge.ok() && files.len() == 0 {
+        let staged = lines_of(run(target, ["diff", "--cached", "--name-only"]).stdout).len()
+        return .Done { files: staged.to_i64(), stashed }
+    }
+    if files.len() > 0 && keep_conflicts { return .ConflictKept { files } }
+    if files.len() == 0 {
+        let overwritten = parse_overwritten("${merge.stderr}${merge.stdout}")
+        if overwritten.len() > 0 { return .NeedsStash { files: overwritten } }
+    }
+    let _ = run(target, ["merge", "--abort"])
+    // Not `--hard`: the target's changes to other files are to survive.
+    let _ = run(target, ["reset", "--merge", "HEAD"])
+    if files.len() > 0 { .Conflict { files } } else { said(merge, "merge failed") }
+}

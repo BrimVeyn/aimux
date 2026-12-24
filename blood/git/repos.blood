@@ -1,0 +1,47 @@
+/// The repositories in a project's directory.
+namespace aimux.git
+
+@derive(std.Json, Eq, Show)
+pub struct Repo {
+    pub path: str,
+    /// Its path from the project; the project's own name for the project itself.
+    pub name: str,
+    pub is_root: bool = false,
+}
+
+priv fn is_skipped(name: str) -> bool {
+    name.starts_with(".") || name == "node_modules" || name == "target" || name == "dist" || name == "build"
+}
+
+priv fn has_git(path: str) -> bool needs { std.sys.Fs } { aimux.files.exists("$path/.git") }
+
+/// The project's own repository, then those up to `max_depth` directories down, by name. A repository
+/// is not searched for more.
+pub fn discover(project: str, max_depth: i64) -> Vec<Repo> needs { std.sys.Fs } {
+    let found: Vec<Repo> = []
+    descend(project, "", max_depth, mut found)
+    found.sort_by { a, b => locale_cmp(a.name, b.name) }
+    let out: Vec<Repo> = []
+    if has_git(project) { out.push(Repo { path: project.clone(), name: std.path.file_name(project) ?? project.clone(), is_root: true }) }
+    for r in found { out.push(r.clone()) }
+    out
+}
+
+priv fn descend(root: str, rel: str, left: i64, mut out: Vec<Repo>) needs { std.sys.Fs } {
+    if left < 1 { return }
+    for e in std.sys.Fs.list(if rel.len() == 0 { root.clone() } else { "$root/$rel" }) ?? [] {
+        if !(e.kind is .Dir) || is_skipped(e.name) { continue }
+        let name: str = if rel.len() == 0 { e.name.clone() } else { "$rel/${e.name}" }
+        if has_git("$root/$name") {
+            out.push(Repo { path: "$root/$name", name })
+        } else {
+            descend(root, name, left - 1, mut out)
+        }
+    }
+}
+
+/// The order people expect of names: letters before their case, `a B c`.
+pub fn locale_cmp(a: str, b: str) -> Ordering {
+    let folded = std.text.cmp(std.text.ascii_lower_str(a), std.text.ascii_lower_str(b))
+    if folded is .Equal { std.text.cmp(b, a) } else { folded }
+}
