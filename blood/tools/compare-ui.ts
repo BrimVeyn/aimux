@@ -48,6 +48,7 @@ function colour(n = 0, rgb = false, none = true): string {
 /** One UI in one terminal, answering what a real terminal is asked. */
 class Side {
   readonly root: string
+  private measured = false
   private readonly term = new Terminal({ allowProposedApi: true, cols, rows, scrollback: 0 })
   private child: Bun.Subprocess | undefined
   private last = Date.now()
@@ -196,8 +197,11 @@ done
       else if (q === '\x1b[c') this.keys('\x1b[?62;22;52c')
       else if (q === '\x1b[6n') this.keys('\x1b[1;1R')
       else if (q === '\x1b[?u') this.keys('\x1b[?0u')
-      else if (q === '\x1b[14t') this.keys(`\x1b[4;${rows * 20};${cols * 10}t`)
-      else if (q === '\x1b[16t') this.keys('\x1b[6;20;10t')
+      else if (q === '\x1b[14t' && !this.measured) {
+        // Asked again after a resize, where the old UI lets the answer through to the program.
+        this.measured = true
+        this.keys(`\x1b[4;${rows * 20};${cols * 10}t`)
+      } else if (q === '\x1b[16t') this.keys('\x1b[6;20;10t')
       else if (m[1] !== undefined) this.keys(`\x1b[?${m[1]};2$y`)
       else if (m[2] !== undefined) {
         const v = Number(m[2]).toString(16).padStart(2, '0')
@@ -248,6 +252,23 @@ done
       say(`      ${this.name}: ${words.join(' ')}: ${await new Response(child.stderr).text()}`)
   }
 
+  resize(width: number, height: number): void {
+    this.term.resize(width, height)
+    ;(
+      this.child as unknown as { terminal?: { resize: (c: number, r: number) => void } }
+    ).terminal?.resize(width, height)
+  }
+
+  /** Ends the daemon under the UI, which has to notice and start another. */
+  loseDaemon(): void {
+    const dir = join(this.root, 'r')
+    const file = readdirSync(dir, { recursive: true }).find((f) => String(f).endsWith('daemon.pid'))
+    if (file === undefined) throw new Error('no daemon.pid')
+    const pid = Number(readFileSync(join(dir, String(file)), 'utf8'))
+    if (!this.pids().includes(pid)) throw new Error(`${pid} is not ours`)
+    process.kill(pid, 'SIGTERM')
+  }
+
   /** Asks the UI to quit, and waits for it. */
   async quit(): Promise<void> {
     this.keys('\x03')
@@ -258,7 +279,7 @@ done
   screen(): Cell[][] {
     const buffer = this.term.buffer.active
     const out: Cell[][] = []
-    for (let y = 0; y < rows; y++) {
+    for (let y = 0; y < this.term.rows; y++) {
       const line = buffer.getLine(buffer.baseY + y)
       const row: Cell[] = []
       for (let x = 0; x < cols; x++) {
@@ -603,6 +624,24 @@ const scenarios: Record<
       ],
       ['closed', async (s) => s.cli('project', 'close', 'p2')],
       ['settled', async () => Bun.sleep(4500)],
+    ],
+  },
+  resize: {
+    steps: [
+      start,
+      ...terminalTab,
+      ['narrow', (s) => s.resize(84, 24)],
+      ['settled', async () => Bun.sleep(600)],
+      ['size', 'stty size\r'],
+      ['tiny', (s) => s.resize(40, 12)],
+      ['tiny settled', async () => Bun.sleep(600)],
+      ['wide', (s) => s.resize(110, 32)],
+      ['wide settled', async () => Bun.sleep(600)],
+      ['wide size', 'stty size\r'],
+      ['daemon lost', (s) => s.loseDaemon()],
+      ['back again', async () => Bun.sleep(5000)],
+      ['typed', 'echo still here\r'],
+      ['later', async () => Bun.sleep(1500)],
     ],
   },
   restart: {

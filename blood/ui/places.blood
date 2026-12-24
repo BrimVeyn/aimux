@@ -116,9 +116,10 @@ pub fn Ui.search_folders(mut u: Ui) {
 /// Whether the letters of each word of `typed` occur in `text` in that order. Capitals count only
 /// when some are typed.
 pub fn is_like(text: str, typed: str) -> bool {
+    let lower = std.text.ascii_lower_str(text)
     for word in typed.split_whitespace() {
         let exact = std.text.ascii_lower_str(word) != word
-        let hay = if exact { text.clone() } else { std.text.ascii_lower_str(text) }
+        let hay = if exact { text } else { lower }
         let at: u64 = 0
         for i in 0..word.len() {
             while at < hay.len() && hay.byte(at) != word.byte(i) { at += 1 }

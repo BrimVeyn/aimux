@@ -163,26 +163,28 @@ pub fn read_bars(v: std.json.Value) -> Bars {
 /// The layout as `aimux.json` keeps it. `placedBy` marks of widgets that are still there are kept.
 pub fn Bars.to_value(b: Bars, before: std.json.Value) -> std.json.Value {
     let out = aimux.json.obj()
-    for side in ["left", "right"] {
-        let bar = if side == "left" { b.left.clone() } else { b.right.clone() }
-        let ws: Vec<std.json.Value> = []
-        for w in bar.widgets {
-            let v = aimux.json.obj()
-            for old_side in ["left", "right"] {
-                for old in aimux.json.items(aimux.json.get(aimux.json.get(before, old_side), "widgets")) {
-                    if (aimux.json.get_text(old, "id") ?? "") == w.id { v = old.clone() }
-                }
-            }
-            aimux.json.set(mut v, "grow", aimux.json.int(w.grow))
-            aimux.json.set_text(mut v, "id", w.id)
-            aimux.json.set(mut v, "visible", aimux.json.boolean(w.visible))
-            ws.push(move v)
-        }
-        let v = aimux.json.obj()
-        aimux.json.set(mut v, "visible", aimux.json.boolean(bar.visible))
-        aimux.json.set(mut v, "widgets", aimux.json.list(move ws))
-        aimux.json.set(mut v, "width", aimux.json.int(bar.width))
-        aimux.json.set(mut out, side, move v)
-    }
+    aimux.json.set(mut out, "left", b.left.to_value(before))
+    aimux.json.set(mut out, "right", b.right.to_value(before))
     out
+}
+
+priv fn Bar.to_value(bar: Bar, before: std.json.Value) -> std.json.Value {
+    let ws: Vec<std.json.Value> = []
+    for w in bar.widgets {
+        let v = aimux.json.obj()
+        for old_side in ["left", "right"] {
+            for old in aimux.json.items(aimux.json.get(aimux.json.get(before, old_side), "widgets")) {
+                if (aimux.json.get_text(old, "id") ?? "") == w.id { v = old.clone() }
+            }
+        }
+        aimux.json.set(mut v, "grow", aimux.json.int(w.grow))
+        aimux.json.set_text(mut v, "id", w.id)
+        aimux.json.set(mut v, "visible", aimux.json.boolean(w.visible))
+        ws.push(move v)
+    }
+    let v = aimux.json.obj()
+    aimux.json.set(mut v, "visible", aimux.json.boolean(bar.visible))
+    aimux.json.set(mut v, "widgets", aimux.json.list(move ws))
+    aimux.json.set(mut v, "width", aimux.json.int(bar.width))
+    v
 }

@@ -535,7 +535,7 @@ priv fn Ui.hear_daemon(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires }
     let changed = false
     let lost = false
     loop {
-        let m = try { c.next()? } catch { _ => { lost = true; break } }
+        let m = try { c.next()? } catch { aimux.ipc.Trouble.Unreachable { .. } | aimux.ipc.Trouble.Refused { .. } | aimux.ipc.Trouble.Lost { .. } => { lost = true; break } }
         let .Some(message) = m else { break }
         changed = true
         match message {

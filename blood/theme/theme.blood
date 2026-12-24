@@ -245,7 +245,7 @@ pub fn Themes.load_dir(mut t: Themes, dir: str) -> Vec<str> needs { std.sys.Fs }
         } catch {
             NotATheme { why } => issues.push("theme $name: $why"),
             std.sys.IoError { .. } => issues.push("theme $name: cannot be read"),
-            _ => issues.push("theme $name: not valid JSON"),
+            std.json.Bad { .. } | std.Malformed { .. } => issues.push("theme $name: not valid JSON"),
         }
     }
     issues
