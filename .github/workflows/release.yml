@@ -49,7 +49,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          # Written by hand for the versions that have something to explain.
+          notes=release/notes-${GITHUB_REF_NAME#v}.md
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag "$@" --title "$GITHUB_REF_NAME"
           gh release upload "$GITHUB_REF_NAME" --clobber dist/aimux-*.tar.gz dist/SHA256SUMS dist/install.sh
           gh release edit "$GITHUB_REF_NAME" --draft=false "$kind"
