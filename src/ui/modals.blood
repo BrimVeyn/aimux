@@ -297,7 +297,7 @@ priv fn Ui.snippet_picker_lines(mut u: Ui, width: i64) -> Vec<Line> {
         if !s.is_pinned() { commands(p, i, active, mut lines, true, true) }
         list.add(active, lines)
     }
-    let none = if u.app.modal.text() != "" { "No matching snippets." } else { "No snippets yet. Press n to create one." }
+    let none = if u.app.modal.text() != "" { "No matching snippets." } else { "No snippets yet. Add them under [[snippets]] in aimux.toml." }
     u.picker(width, "Snippets", none, list, u.app.modal.problem ?? "", p.error)
 }
 
@@ -449,6 +449,23 @@ priv fn Ui.delete_lines(mut u: Ui) -> Vec<Line> {
         for l in paragraph(u.app.modal.reason, p.muted, MEDIUM - 4) { out.push(l.clone()) }
         out.push(blank())
     }
+    let .Some((_, loss)) = u.loss.clone() else {
+        out.push(line("${u.spinner()} Looking for work that would be lost…", p.muted))
+        out.push(blank())
+        out.push(line("Esc / n to cancel", p.muted))
+        return out
+    }
+    let lost: Vec<str> = []
+    match loss.files {
+        .None => lost.push("Git could not say what is uncommitted there."),
+        .Some(n) => if n > 0 { lost.push("$n uncommitted file${if n == 1 { "" } else { "s" }} will be lost.") },
+    }
+    match loss.commits {
+        .None => lost.push("Git could not say whether its commits are elsewhere."),
+        .Some(n) => if n > 0 { lost.push("$n commit${if n == 1 { "" } else { "s" }} on no other branch or remote will be lost with its branch.") },
+    }
+    for text in lost { for l in paragraph(text, p.warning, MEDIUM - 4) { out.push(l.clone()) } }
+    if lost.len() > 0 { out.push(blank()) }
     out.push(line("Enter / y to delete · Esc / n to cancel", p.muted))
     out
 }

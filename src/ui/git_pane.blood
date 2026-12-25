@@ -57,7 +57,7 @@ fn Ui.git_head(mut u: Ui, r: aimux.state.Rect, tabs: bool) -> i64 {
         let bits: Vec<Bit> = []
         if offset > 0 {
             bits.push(Bit { text: "HEAD~$offset", ink: p.warning, attr: BOLD })
-            bits.push(bit("  [ newer · ] older", p.muted))
+            bits.push(bit("  ] newer · [ older", p.muted))
         }
         if base != "" {
             if offset > 0 { bits.push(bit("  ", p.muted)) }

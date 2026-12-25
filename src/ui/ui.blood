@@ -214,6 +214,8 @@ pub struct Ui {
     pub share: Share = Share {},
     pub shortcut: Shortcut = Shortcut {},
     pub viewer: Viewer = Viewer {},
+    /// What deleting the workspace asked about would lose; `None` until it is known.
+    pub loss: Option<(str, aimux.git.Loss)> = .None,
     pub asked: Vec<Asked> = [],
     pub rows_offered: bool = false,
     pub pictures: Pictures = Pictures {},

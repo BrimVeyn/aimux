@@ -50,6 +50,8 @@ pub enum Job {
     Remove { project: str, workspace: aimux.catalog.WorkspaceRecord, repo: str },
     Move { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, stash: bool, keep_conflicts: bool },
     CountChanges { folders: Vec<(str, str)> },
+    /// Finds out what deleting a workspace would lose.
+    Weigh { workspace: aimux.catalog.WorkspaceRecord, repo: str },
     FindRepos { home: str },
     /// Fills in a snippet: its shell variables and the clipboard.
     Expand { tab: str, content: str, vars: Vec<aimux.catalog.SnippetVar>, values: Vec<(str, str)>, clipboard: bool },
@@ -109,6 +111,7 @@ pub enum Answer {
     Removed { project: str, workspace: str },
     NotRemoved { project: str, workspace: str, reason: str },
     Moved { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, outcome: aimux.git.Moved },
+    Weighed { workspace: str, loss: aimux.git.Loss },
     Changes { counts: Vec<(str, u64)> },
     Repos { folders: Vec<aimux.state.Directory> },
     Expanded { tab: str, text: str, caret: u64 },
@@ -226,6 +229,10 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
             let counts: Vec<(str, u64)> = []
             for (id, path) in folders { counts.push((id.clone(), aimux.git.count_dirty(path))) }
             .Changes { counts }
+        }
+        .Weigh { workspace, repo } => .Weighed {
+            workspace: workspace.id.clone(),
+            loss: aimux.git.loss_of(workspace.path, repo, if takes_branch(workspace) { workspace.branch.clone() } else { .None }),
         }
         .FindRepos { home } => .Repos { folders: find_repos(home) }
         .Expand { tab, content, vars, values, clipboard } => {
@@ -384,9 +391,12 @@ priv fn create(o: Order, tell: (move Answer) -> ()) -> aimux.catalog.WorkspaceRe
     }
 }
 
+/// Whether the branch of a workspace is deleted with it.
+priv fn takes_branch(w: aimux.catalog.WorkspaceRecord) -> bool { w.source is .AimuxTemp && w.created_by_aimux }
+
 priv fn remove(w: aimux.catalog.WorkspaceRecord, repo: str)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { aimux.git.Failed } {
-    let ours = w.source is .AimuxTemp && w.created_by_aimux
+    let ours = takes_branch(w)
     let inside = aimux.worktrees.is_inside_root(w.path)
     if ours && inside {
         if aimux.files.exists(w.path) {

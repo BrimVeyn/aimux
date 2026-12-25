@@ -84,6 +84,17 @@ priv fn still_answers(socket: str) -> bool needs { System } {
 pub fn restart_daemon() -> u8 needs { System } {
     let _ = aimux.usage.record_once(aimux.usage.DAEMON_RESTARTS, 1, aimux.usage.now_ms())
     let socket = aimux.ipc.daemon_socket()
+    // Without a manager it can work with, the new daemon would not start, and the old one be gone.
+    if aimux.ipc.answers(aimux.ipc.manager_socket()) {
+        let link = aimux.daemon.Link.new()
+        let why = link.open()
+        link.close()
+        if why is .Some(_) {
+            std.sys.Stdio.eprintln("The terminal manager that is running was started by an older aimux, and this one cannot work with it. Nothing was changed.")
+            std.sys.Stdio.eprintln("aimux restart-terminal-manager replaces it, and ends every program in every tab: finish what is running first.")
+            return 1
+        }
+    }
     if aimux.ipc.socket_owner(socket) is .Some(pid) {
         say("Stopping IPC daemon (pid $pid)...")
         let _ = aimux.ipc.stop_owner(socket)

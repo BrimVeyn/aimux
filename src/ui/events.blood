@@ -282,13 +282,14 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         .NotRemoved { project, workspace, reason } => {
             u.deleting.retain { id => id != workspace }
             if aimux.git.is_forceable(reason) {
-                u.ask_delete(project, workspace, "Deleting anyway discards uncommitted work.")
+                u.ask_delete(project, workspace, reason)
             } else {
                 u.toast(.Error, "Could not delete workspace: $reason")
             }
         }
         .Moved { project, source, target, delete_source, outcome } => u.moved(project, source, target, delete_source, outcome),
         .Changes { counts } => if u.app.modal.kind is .WorkspaceMove { u.app.modal.dirty = .Some(counts.clone()) },
+        .Weighed { workspace, loss } => if u.app.modal.kind is .DeleteConfirm && u.app.modal.about == .Some(workspace.clone()) { u.loss = .Some((workspace.clone(), loss.clone())) },
         .Repos { folders } => { u.repos = folders.clone(); u.search_folders() }
         .Expanded { tab, text, caret } => u.put_snippet(tab, 0, text, caret),
         .Pruned { count } => {

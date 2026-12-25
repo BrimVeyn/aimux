@@ -64,6 +64,30 @@ priv fn has_own_commits(repo: str, branch: str) -> bool needs { std.sys.Process,
     !out.ok() || out.stdout.trim().len() > 0
 }
 
+/// What deleting a workspace would lose for good.
+@derive(Eq, Show)
+pub struct Loss {
+    /// Files changed or new and not committed. `None` when git could not say.
+    pub files: Option<u64>,
+    /// Commits of its branch that no other branch and no remote has.
+    pub commits: Option<u64>,
+}
+
+/// `branch` when that goes too.
+pub fn loss_of(path: str, repo: str, branch: Option<str>) -> Loss needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out = Loss { files: .Some(0), commits: .Some(0) }
+    if aimux.files.exists(path) {
+        let said = run(path, ["status", "--porcelain", "--untracked-files=all"])
+        out.files = if said.ok() { .Some(lines_of(said.stdout).len()) } else { .None }
+    }
+    if branch is .Some(b) && b != "" && resolve(repo, "refs/heads/$b") is .Some(_) {
+        let said = run(repo, ["rev-list", "--count", "refs/heads/$b", "--not", "--exclude=$b", "--branches", "--remotes"])
+        let count: Option<u64> = try std.num.parse_u64(said.stdout.trim())
+        out.commits = if said.ok() { count } else { .None }
+    }
+    out
+}
+
 /// Deletes the `aimux/` branches no worktree holds any more; answers how many. One with work found
 /// nowhere else stays: nobody asked for it to go.
 pub fn prune_orphans(repo: str) -> u64 needs { std.sys.Process, std.sys.Env } {

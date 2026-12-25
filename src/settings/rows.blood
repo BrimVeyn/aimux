@@ -89,7 +89,7 @@ const TOLD: [Told; 41] = [
     Told { id: "autoRename.timeoutMs", label: "Auto-rename timeout", step: 5000, restart: true },
     Told { id: "autoRename.branchInstructions", label: "Branch naming rules", description: "Your own rules for generated workspace branch names, e.g. \"prefix with the ticket id: ABC-123/short-subject\".", placeholder: "type/kebab-subject, in English" },
     Told { id: "notifications.sound", label: "Sound" },
-    Told { id: "notifications.volume", label: "Volume", description: "Percent of the file's own level. Ignored by `aplay` and by Windows, which play at the system volume.", step: 5 },
+    Told { id: "notifications.volume", label: "Volume", description: "Percent of the file's own level. Ignored by `aplay`, which plays at the system volume.", step: 5 },
     Told { id: "readyToTest.enabled", label: "Ready to test", description: "Mark a tab whose assistant changed files in its last turn, with what there is to look at." },
     Told { id: "panes.pictures", label: "Pictures in panes", description: "Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, not tmux. Claude notices when it starts." },
     Told { id: "webPicker.enabled", label: "Web element picker", description: "Let the browser extension send the element you point at to an assistant. Nothing listens while this is off." },

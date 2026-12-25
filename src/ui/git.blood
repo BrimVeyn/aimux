@@ -343,7 +343,7 @@ pub fn Ui.leave_git(mut u: Ui) {
     if elsewhere { u.reread_git() }
 }
 
-const LOCKED: str = "disabled while viewing HEAD~N (press 0 or [ to return)"
+const LOCKED: str = "disabled while viewing HEAD~N (press 0 or ] to return)"
 
 /// Says so when an older commit is on screen, where nothing can be changed.
 priv fn Ui.is_past(mut u: Ui) -> bool {

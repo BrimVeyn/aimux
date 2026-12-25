@@ -45,8 +45,8 @@ start 2.0:
   Finish what is running first; `Ctrl+C` leaves without touching anything. Afterwards a Claude tab resumes
   its conversation; other assistants and terminals start anew.
 
-If you ran `aimux restart-daemon` in the second case, it fails and aimux says it cannot reach the daemon.
-`aimux restart-terminal-manager` puts that right, and ends the programs likewise.
+In the second case `aimux restart-daemon` changes nothing and says so. `aimux restart-terminal-manager` replaces
+both processes, and ends the programs likewise.
 
 ## What is kept
 

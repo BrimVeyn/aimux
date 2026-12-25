@@ -137,3 +137,20 @@ test "removing by force spares a locked worktree, and the directory of them all"
         }
     }
 }
+
+test "what deleting a workspace would lose is counted, and not knowing is no zero" {
+    provide { std.sys.Host } {
+        let dir = pair("loss")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let branch: Option<str> = .Some("feat")
+        assert loss_of("$dir/s", "$dir/t", branch) == Loss { files: .Some(0), commits: .Some(1) }
+        let _ = sh("$dir/s", "echo three > a; mkdir new; echo x > new/one; echo y > new/two")
+        assert loss_of("$dir/s", "$dir/t", .None) == Loss { files: .Some(3), commits: .Some(0) }
+        // Merged, it is elsewhere too.
+        let _ = sh("$dir/t", "git merge -q feat")
+        assert loss_of("$dir/s", "$dir/t", branch).commits == .Some(0)
+        let _ = sh("$dir/s", "rm .git")
+        assert loss_of("$dir/s", "$dir/t", branch).files is .None
+        assert loss_of("$dir/gone", "$dir/t", .Some("none")) == Loss { files: .Some(0), commits: .Some(0) }
+    }
+}
