@@ -40,6 +40,8 @@ test "a move takes all of the source or nothing" {
         let dir = pair("partial")
         defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
         let _ = sh("$dir/s", "echo x > staged; git add staged; echo y > work; echo z > locked; chmod 000 locked")
+        // To root, which containers run as, everything is readable.
+        if sh("$dir/s", "cat locked 2>&1") == "z" { return }
         assert move_workspace("$dir/s", "feat", "$dir/t", false, false) is .Failed { .. }
         assert sh("$dir/t", "git status --short") == ""
         // Put back as it was, what was staged included.

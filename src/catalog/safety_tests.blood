@@ -28,9 +28,12 @@ test "a file that was not understood is set aside whatever the reason, and never
             let projects = projects_path()
             aimux.files.write(projects, "{\"version\":2,\"projects\":[]}")?
             let _ = aimux.proc.run(["chmod", "000", projects.clone()], "")
-            save_projects([])?
-            let _ = aimux.proc.run(["chmod", "600", "$projects.unreadable"], "")
-            assert aimux.files.read("$projects.unreadable") == .Some("{\"version\":2,\"projects\":[]}")
+            // To root, which containers run as, everything is readable.
+            if aimux.files.read(projects) is .None {
+                save_projects([])?
+                let _ = aimux.proc.run(["chmod", "600", "$projects.unreadable"], "")
+                assert aimux.files.read("$projects.unreadable") == .Some("{\"version\":2,\"projects\":[]}")
+            }
 
             aimux.files.write(prefs_path(), "[1]")?
             load_prefs().save()?

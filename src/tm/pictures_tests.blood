@@ -187,7 +187,8 @@ fn reads(r: vt.KittyTransferRequest, dirs: Vec<str>) -> bool needs { std.sys.Fs 
 
 test "a file is read where a picture is expected, and deleted only when it is there for that" {
     provide { std.sys.Host } {
-        let dir = "/private/tmp/${aimux.ids.prefixed("aimux-pictures")}"
+        // Where `/tmp` really is: a link on the way is refused.
+        let dir = "${std.sys.Fs.resolve("/tmp")?}/${aimux.ids.prefixed("aimux-pictures")}"
         std.sys.Fs.create_dir(dir)?
         std.sys.Fs.create_dir("$dir/tmp")?
         let dirs: Vec<str> = ["$dir/tmp/"]
