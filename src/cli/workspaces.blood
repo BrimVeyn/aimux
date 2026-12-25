@@ -1,0 +1,269 @@
+/// `aimux project …` and `aimux workspace …`.
+namespace aimux.cli
+
+const OUTDATED_WORKSPACES: str = "daemon predates workspaceLifecycleEvents capability — restart aimux to pick up the new daemon"
+
+pub fn workspace_command(verb: str, a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    match verb {
+        "list" => workspace_list(a)?
+        "create" => {
+            let name = a.text("name") ?? ""
+            if name.len() == 0 { fail broken("--name is required") }
+            let t = target(a)?
+            let d = connect()?
+            let w = create_workspace(mut d, t.record, name, a.text("branch") ?? "aimux/$name", a.text("base") ?? "HEAD")?
+            let o = aimux.ipc.Obj.new()
+            o.opt_text("branch", w.branch)
+            o.text("id", w.id)
+            o.text("name", w.name)
+            o.text("path", w.path)
+            o.text("repoRoot", w.repo_root)
+            say(o.finish())
+            OK
+        }
+        _ => workspace_remove(a)?
+    }
+}
+
+/// Makes a worktree on a new branch and records it. Refuses before touching the disk where it can,
+/// and leaves nothing behind when the daemon will not record it.
+pub fn create_workspace(mut d: aimux.ipc.Client, project: aimux.catalog.ProjectRecord, name: str, branch: str, base: str) -> aimux.catalog.WorkspaceRecord needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    let .Some(primary) = project.primary() else {
+        fail broken("project \"${project.name}\" has no primary workspace — set --project when creating it")
+    }
+    need(d, ["workspaceLifecycleEvents"], OUTDATED_WORKSPACES)?
+    let repo = primary.repo_root.clone()
+    // In the repository about to be used: the same name resolves in nearly every one.
+    if aimux.git.resolve(repo, base) is .None {
+        fail broken("base ref \"$base\" does not exist in $repo (project \"${project.name}\") — check that this is the repository you meant")
+    }
+    let id = aimux.ids.prefixed("workspace")
+    let slot = aimux.worktrees.allocate(repo, project.name, name, id, [])
+    aimux.worktrees.check_path(slot.path)?
+    let config = aimux.config.load()
+    let from = try {
+        aimux.git.add_worktree(repo, slot.path, branch, base, config.flag("git.fetchBase"))?
+    } catch {
+        failed => {
+            aimux.worktrees.prune_empty_parent(slot.path)
+            fail failed
+        }
+    }
+    let patterns: Vec<str> = []
+    for p in config.text("git.worktreeCopyFiles").split(",") { if p.trim().len() > 0 { patterns.push(p.trim()) } }
+    aimux.git.copy_files(repo, slot.path, patterns)
+    let now = aimux.ids.now_iso()
+    let w = aimux.catalog.WorkspaceRecord {
+        id, name: name.clone(), path: slot.path.clone(), repo_root: repo.clone(), branch: .Some(branch.clone()),
+        base_ref: .Some(from), source: .AimuxTemp, created_by_aimux: true, created_at: now.clone(), updated_at: now,
+    }
+    try {
+        d.expect_ok(.AddWorkspace { project: project.id.clone(), workspace: w.to_value().encode() })?
+    } catch {
+        trouble => {
+            aimux.git.remove_worktree(repo, slot.path, true) ?? ()
+            aimux.worktrees.prune_empty_parent(slot.path)
+            fail trouble
+        }
+    }
+    w
+}
+
+priv fn workspace_remove(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    let wanted = a.word(0)
+    if wanted.len() == 0 { fail broken("workspace id or path is required") }
+    let d = connect()?
+    let p = target(a)?.record
+    let force = a.on("force")
+    let found = p.workspace(wanted)
+    if found is .None {
+        for w in p.workspaces.clone() ?? [] { if found is .None && w.path == wanted { found = .Some(w.clone()) } }
+    }
+    let .Some(w) = found else { fail broken("unknown workspace: $wanted (known: ${known_workspaces(p)})") }
+    if w.source is .Primary { fail broken("refusing to remove the primary workspace") }
+    let .Some(primary) = p.primary() else {
+        fail broken("project has no primary workspace — cannot resolve repoRoot for git remove")
+    }
+    need(d, ["workspaceLifecycleEvents"], OUTDATED_WORKSPACES)?
+    if !force && d.has("listTabs") {
+        let live = tabs_in(d.list_tabs(p.id)?.0, w.id, "")
+        if live.len() > 0 { fail broken("refusing to remove workspace with live tabs: ${std.text.join(live, ", ")}") }
+    }
+    aimux.git.remove_worktree(primary.repo_root, w.path, force)?
+    aimux.worktrees.prune_empty_parent(w.path)
+    try {
+        d.expect_ok(.RemoveWorkspace { project: p.id.clone(), workspace_id: w.id.clone() })?
+    } catch {
+        t => fail broken("worktree removed from git but catalog reconciliation failed for ${w.id}: ${t.message()}")
+    }
+    let o = aimux.ipc.Obj.new()
+    o.text("id", w.id)
+    o.text("name", w.name)
+    o.text("path", w.path)
+    say(o.finish())
+    OK
+}
+
+/// The ids of the tabs in a workspace, but for one.
+pub fn tabs_in(tabs: Vec<aimux.ipc.TabSummary>, workspace: str, except: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in tabs { if t.id != except && t.workspace_id == .Some(workspace.clone()) { out.push(t.id.clone()) } }
+    out
+}
+
+priv fn workspace_list(a: Args) -> u8 needs { System } fails { Fail } {
+    let p = target(a)?.record
+    // A daemon that cannot be reached leaves the counts out, not the list.
+    let tabs: Option<Vec<aimux.ipc.TabSummary>> = try {
+        let d = connect()?
+        if d.has("listTabs") { .Some(d.list_tabs(p.id)?.0) } else { .None }
+    } catch {
+        aimux.ipc.Trouble.Unreachable { .. } | aimux.ipc.Trouble.Refused { .. } | aimux.ipc.Trouble.Lost { .. } => .None
+    }
+    let tracked: Option<Vec<str>> = .None
+    if p.primary() is .Some(primary) {
+        let paths: Vec<str> = []
+        for w in aimux.git.list_worktrees(primary.repo_root) { if !w.prunable { paths.push(w.path.clone()) } }
+        tracked = .Some(paths)
+    }
+    let rows: Vec<str> = []
+    for w in p.workspaces.clone() ?? [] {
+        let o = aimux.ipc.Obj.new()
+        o.opt_text("branch", w.branch)
+        o.flag("createdByAimux", w.created_by_aimux)
+        if tracked is .Some(paths) { o.flag("gitTracked", paths.contains(w.path)) } else { o.raw("gitTracked", "null") }
+        o.text("id", w.id)
+        o.text("name", w.name)
+        o.text("path", w.path)
+        o.text("repoRoot", w.repo_root)
+        o.text("source", w.source.name())
+        if tabs is .Some(list) { o.number("tabCount", tabs_in(list, w.id, "").len().to_i64()) } else { o.raw("tabCount", "null") }
+        rows.push(o.finish())
+    }
+    let o = aimux.ipc.Obj.new()
+    o.text_or_null("activeWorkspaceId", p.active_workspace_id)
+    o.text("projectId", p.id)
+    o.raw("workspaces", aimux.ipc.json_list(rows))
+    say(o.finish())
+    OK
+}
+
+const OUTDATED_PROJECTS: str = "daemon predates projectLifecycle capability — restart aimux to pick up the new daemon"
+
+pub fn project_command(verb: str, a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    match verb {
+        "list" => {
+            let rows: Vec<str> = []
+            for p in projects() {
+                let o = aimux.ipc.Obj.new()
+                o.text("id", p.id)
+                o.text("lastOpenedAt", p.last_opened_at)
+                o.text("name", p.name)
+                o.opt_text("projectPath", p.project_path)
+                rows.push(o.finish())
+            }
+            say("{\"projects\":${aimux.ipc.json_list(rows)}}")
+            OK
+        }
+        "show" => project_show(target(a)?.record)
+        "create" => project_create(a)?
+        "switch" => project_switch(a)?
+        _ => {
+            let p = named_project(a)?
+            let d = connect()?
+            need(d, ["projectLifecycle"], OUTDATED_PROJECTS)?
+            d.expect_ok(.CloseProject { project: p.id.clone() })?
+            let o = aimux.ipc.Obj.new()
+            o.text("closedProjectId", p.id)
+            o.text("name", p.name)
+            say(o.finish())
+            OK
+        }
+    }
+}
+
+/// The project the first argument names.
+priv fn named_project(a: Args) -> aimux.catalog.ProjectRecord needs { System } fails { Fail } {
+    if a.word(0).len() == 0 { fail broken("target project is required (id or name)") }
+    target(Args { flags: [("project", aimux.json.text(a.word(0)))] })?.record
+}
+
+priv fn project_show(p: aimux.catalog.ProjectRecord) -> u8 needs { std.sys.Stdio } {
+    let rows: Vec<str> = []
+    for w in p.workspaces.clone() ?? [] {
+        let o = aimux.ipc.Obj.new()
+        o.opt_text("branch", w.branch)
+        o.text("id", w.id)
+        o.text("name", w.name)
+        o.text("path", w.path)
+        o.text("source", w.source.name())
+        rows.push(o.finish())
+    }
+    let o = aimux.ipc.Obj.new()
+    o.opt_text("activeWorkspaceId", p.active_workspace_id)
+    o.text("createdAt", p.created_at)
+    o.text("id", p.id)
+    o.text("lastOpenedAt", p.last_opened_at)
+    o.text("name", p.name)
+    o.opt_text("projectPath", p.project_path)
+    o.raw("workspaces", aimux.ipc.json_list(rows))
+    say(o.finish())
+    OK
+}
+
+/// Waits for a switch to `project`, or to any when that is empty, and answers which.
+priv fn wait_switched(mut d: aimux.ipc.Client, project: str, deadline: u64) -> Option<str> needs { System } fails { aimux.ipc.Trouble } {
+    loop {
+        let .Some(event) = d.next_event(.Some(deadline))? else { return .None }
+        if event is .ProjectSwitched { project: p } && (project.len() == 0 || p == project) { return .Some(p.clone()) }
+    }
+}
+
+priv fn project_create(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let name = a.word(0)
+    if name.len() == 0 { fail broken("project name is required") }
+    // Here `--project` is the directory of the new project, not an existing one.
+    let path: Option<str> = if a.text("project") is .Some(p) { .Some(aimux.worktrees.absolute(p)) } else { .None }
+    let switch_to = a.on("switch")
+    if a.on("wait") && !switch_to { fail broken("--wait requires --switch (nothing to wait for otherwise)") }
+    let d = connect()?
+    need(d, ["projectLifecycle"], OUTDATED_PROJECTS)?
+    d.expect_ok(.CreateProject { name: name.clone(), path: path.clone(), switch_to })?
+    let o = aimux.ipc.Obj.new()
+    if a.on("wait") {
+        let switched = wait_switched(mut d, "", after_ms(a.whole("timeout", 30000)))?
+        let .Some(id) = switched else {
+            o.text("error", "timed out waiting for projectSwitched")
+            o.text("name", name)
+            o.opt_text("projectPath", path)
+            say(o.finish())
+            return TIMEOUT
+        }
+        o.text("name", name)
+        o.text("projectId", id)
+    } else {
+        o.text("name", name)
+    }
+    o.opt_text("projectPath", path)
+    o.flag("switch", switch_to)
+    say(o.finish())
+    OK
+}
+
+priv fn project_switch(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let p = named_project(a)?
+    let d = connect()?
+    need(d, ["projectLifecycle"], OUTDATED_PROJECTS)?
+    d.expect_ok(.SwitchProject { project: p.id.clone() })?
+    let o = aimux.ipc.Obj.new()
+    if a.on("wait") && wait_switched(mut d, p.id, after_ms(a.whole("timeout", 30000)))? is .None {
+        o.text("error", "timed out waiting for projectSwitched")
+        o.text("targetProjectId", p.id)
+        say(o.finish())
+        return TIMEOUT
+    }
+    o.text("name", p.name)
+    o.text("targetProjectId", p.id)
+    say(o.finish())
+    OK
+}

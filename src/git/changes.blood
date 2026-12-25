@@ -1,0 +1,58 @@
+/// Staging, discarding, committing and pushing. Run these one after another: two at once would race
+/// for the index.
+namespace aimux.git
+
+priv fn with_paths(args: Vec<str>, paths: Vec<str>) -> Vec<str> fails { Failed } {
+    let out: Vec<str> = [a.clone() for a in args]
+    out.push("--")
+    for p in paths { if p.len() > 0 { out.push(p.clone()) } }
+    if out.len() == args.len() + 1 { fail Failed { message: "no paths given" } }
+    out
+}
+
+priv fn act(cwd: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let named: Vec<str> = [LITERAL]
+    for a in args { named.push(a.clone()) }
+    must(cwd, named, "git ${args[0]} failed")?
+}
+
+pub fn stage(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let _ = act(cwd, with_paths(["add"], paths)?)?
+}
+
+pub fn stage_all(cwd: str) needs { std.sys.Process, std.sys.Env } fails { Failed } { let _ = act(cwd, ["add", "-A"])? }
+
+pub fn unstage(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let _ = act(cwd, with_paths(["restore", "--staged"], paths)?)?
+}
+
+/// Brings files back to the index; deletes those git does not track.
+pub fn discard(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let tracked = act(cwd, with_paths(["ls-files", "-z"], paths)?)?.split("\0")
+    let back: Vec<str> = []
+    let gone: Vec<str> = []
+    for p in paths {
+        if p.len() == 0 { continue }
+        if tracked.contains(p) { back.push(p.clone()) } else { gone.push(p.clone()) }
+    }
+    if back.len() > 0 { let _ = act(cwd, with_paths(["checkout"], back)?)? }
+    if gone.len() > 0 { let _ = act(cwd, with_paths(["clean", "-f"], gone)?)? }
+}
+
+/// Commits what is staged; with `all`, everything when nothing is.
+pub fn commit(cwd: str, title: str, body: str, all: bool) needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    if title.trim().len() == 0 { fail Failed { message: "empty commit title" } }
+    if all && ask(cwd, ["diff", "--cached", "--name-only"]) is .None { stage_all(cwd)? }
+    let args: Vec<str> = ["commit", "-m", title.clone()]
+    if body.len() > 0 {
+        args.push("-m")
+        args.push(body.clone())
+    }
+    let _ = must(cwd, args, "Commit failed")?
+}
+
+/// Pushes the branch, setting its upstream on origin the first time.
+pub fn push(cwd: str) needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let tracked = run(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).ok()
+    let _ = must(cwd, if tracked { ["push"] } else { ["push", "--set-upstream", "origin", "HEAD"] }, "Push failed")?
+}

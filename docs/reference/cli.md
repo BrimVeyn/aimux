@@ -57,24 +57,36 @@ Starts the TUI.
 At startup the CLI:
 
 - resolves the active runtime profile
-- creates or connects to the internal session backend that powers project state
-- loads user config from the active profile
+- connects to the daemon, starting it when it is not running
+- reads `aimux.toml` from the active profile
 - renders the app
 
 ### `aimux version`
 
-Prints the package version and exits. Aliases: `aimux --version`, `aimux -v`.
+Prints the version and exits. Aliases: `aimux --version`, `aimux -v`.
+
+### `aimux capture`
+
+Has the user draw an area of the screen, and puts the picture in the prompt of the assistant last in front
+in aimux, as the [shortcut](../guide/sharing-images.md#from-any-application) does. It returns once the
+tool is open, with `{"attached":true,"started":true}`; a notification says what became of the picture.
+Exits `3` when aimux is not open on this profile. `--profile <name>` names another.
 
 ### `aimux doctor`
 
-Runs setup diagnostics and exits with a status code. Use this to validate
-the local installation and persisted config.
+Checks the installation, `aimux.toml`, shell completion, the shipped skills and
+which assistants are on your `PATH`. Exits `1` when something needs attention, an
+assistant you do not use included.
 
 ### `aimux update`
 
-Runs the self-update flow. When the daemon supports hot-reexec (see
-`developer/hot-reexec.md`), an update can swap the daemon without killing
-live PTYs.
+Fetches the latest release from GitHub, checks its SHA-256, and replaces the
+program with its skills, sounds, sprites and browser extension. Needs `curl` and `tar`. When a daemon is
+running it is restarted; your tabs stay. The terminal manager keeps the old
+version until `aimux restart-terminal-manager`.
+
+`AIMUX_RELEASE_API=<url>` asks a mirror instead of GitHub. The interface looks for a new version when it starts
+and offers it; `AIMUX_DISABLE_UPDATE_CHECK=1` stops that.
 
 ### `aimux restart-daemon`
 
@@ -83,7 +95,8 @@ when refreshing the app-facing runtime — PTYs survive.
 
 ### `aimux restart-terminal-manager`
 
-Restarts the long-lived terminal manager. Destructive: every live PTY dies.
+Restarts the long-lived terminal manager. Destructive: every program in every tab ends. The way out, too, when
+`restart-daemon` fails after an update from [1.27 or older](../guide/migrating-to-2.md#open-tabs).
 
 ### `aimux completion`
 
@@ -117,10 +130,10 @@ to the shell's own filename completion.
 
 Flags:
 
-| Flag                        | Meaning                                                                                                                        |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--shell <bash\|zsh\|fish>` | Override `$SHELL` detection when installing.                                                                                   |
-| `--command <invocation>`    | What the script should invoke. Point it at a checkout to test a dev build: `--command "bun run /path/to/aimux/src/index.tsx"`. |
+| Flag                        | Meaning                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| `--shell <bash\|zsh\|fish>` | Override `$SHELL` detection when installing.                                                   |
+| `--command <invocation>`    | What the script should invoke. Point it at a build you are trying: `--command /path/to/aimux`. |
 
 ### Hidden internal commands
 
@@ -281,7 +294,7 @@ aimux tab send <tabId> --keys "<CR>" --await-submit    # submit a pending prompt
      uptake: { confirmed: true, ms } | { confirmed: false } }
 ```
 
-Chord syntax mirrors `@brimveyn/aimux-config`'s keymap builder:
+Chords are written as in [`aimux.toml`](../guide/keymaps.md#key-notation):
 `<C-x>`, `<Esc>`, `<CR>`, `<Tab>`, `<Up>`, chained (`<Up><Up>`), etc.
 Multi-line text is auto-wrapped in bracketed-paste so the receiver doesn't
 misread newlines as submit; so is a single line over 512 bytes, which the tty
@@ -437,7 +450,7 @@ catalog directly.
 ```
 aimux project create <name> [--project <path>] [--switch]
                               [--wait] [--timeout N]
--> { name, projectPath, switch, sessionId? }
+-> { name, projectPath, switch, projectId? }   # projectId with --wait
 ```
 
 - `--switch` immediately makes the new project active.
@@ -450,7 +463,7 @@ Switches the running UI (or bumps `lastOpenedAt` when headless).
 
 ```
 aimux project switch <name|id> [--wait] [--timeout N]
--> { name, targetSessionId }
+-> { name, targetProjectId }
 ```
 
 `--wait` subscribes to `projectSwitched` before sending the request, so
@@ -466,13 +479,13 @@ handler; headless path writes the catalog directly.
 
 ```
 aimux project close <name|id>
--> { closedSessionId, name }
+-> { closedProjectId, name }
 ```
 
 ### Workspace commands
 
 Workspaces are per-project git worktrees, cross-checked against `git
-workspace list` on inspection.
+worktree list` on inspection.
 
 #### `aimux workspace list`
 
@@ -482,7 +495,7 @@ no longer sees (prunable / vanished).
 ```
 aimux workspace list [--project W]
 -> { projectId, activeWorkspaceId, workspaces: [{ id, name, branch, path,
-     repoRoot, source, gitTracked, createdByAimux }] }
+     repoRoot, source, gitTracked, createdByAimux, tabCount }] }
 ```
 
 #### `aimux workspace create`
@@ -512,7 +525,7 @@ aimux workspace remove <id|path> [--force] [--project W]
 
 ### `aimux skill`
 
-Where the skills aimux ships actually live. An agent asked to author a plugin
+Where the skills aimux ships actually live. An agent asked to follow one
 needs the directory before it can read anything in it, and the path depends on
 how aimux was installed.
 
@@ -524,143 +537,6 @@ aimux skill path <id>
 -> { id, path, summary }
 ```
 
-### `aimux plugin`
-
-Manages the plugin kernel (`docs/developer/plugins.md`). The CLI process never
-loads plugin code: these verbs read manifests and the registry, and hand
-anything needing a live kernel to the daemon, which reloads its own halves and
-forwards the same instruction to every attached UI.
-
-```
-aimux plugin new <id> [--ui] [--daemon] [--exec] [--dir PATH]
--> { id, root, shapes, created: [...files], next: [...commands] }
-
-aimux plugin list
--> { plugins: [{ id, name, version, source, root, enabled, enabledFrom,
-                 halves, state: { ui, daemon }, error, hasConfigSchema, config }],
-     running: [{ id, host, state, revision, effects, error?, missing? }] | null,
-     issues: [string], daemon }
-
-aimux plugin link <path> [--no-build]
--> { id, version, root, halves, linked, build, daemon }
-
-aimux plugin unlink <id>
--> { id, root, unlinked, daemon }
-
-aimux plugin install <owner/repo[/subdir]> [--yes] [--dry-run]
--> { id, version, origin, root, installed, build, daemon }
-
-aimux plugin uninstall <id> [--purge]
--> { id, removed, uninstalled, configKept, daemon }
-
-aimux plugin search [query] [--limit N]
--> { query, topic, total, results: [{ spec, name, description, stars, url, updatedAt }] }
-
-aimux plugin update [id] [--yes] [--force]
--> { daemon, plugins: [{ id, origin, from, to, updated, reason? }] }
-
-aimux plugin services
--> { services: [{ pluginId, id, state, pid, restarts, lastExitCode, command }] }
-
-aimux plugin restart-service <plugin-id> <service-id>
--> { pluginId, serviceId, restarted }
-
-aimux plugin enable <id>
-aimux plugin disable <id>
--> { id, enabled, source, storedIn, shadowedBy, daemon }
-
-aimux plugin config <id>
--> { id, name, version, source, enabled, enabledFrom,
-     fields: [{ key, type, label, description?, required, secret,
-                default?, value, isSet, origin, shadowedBy? }],
-     extraKeys }
-
-aimux plugin set <id> <key> <value> [--value-stdin]
--> { id, key, value, written, shadowedBy, daemon }
-
-aimux plugin unset <id> <key>
--> { id, key, removed, value, origin, daemon }
-
-aimux plugin show <id> [--lines N] [--level debug|info|warn|error]
--> { id, name, version, source, root, enabled, enabledFrom, halves,
-     state: { ui, daemon }, errors, missing, issues, config, extraKeys,
-     paths, log, daemon }
--> { id, enabled, daemon }
-
-aimux plugin reload [id]
--> { id, reloaded, result }
-
-aimux plugin log <id> [--lines N] [--level debug|info|warn|error]
--> { id, path, entries: [{ at, host, level, message, data? }] }
-
-aimux plugin doctor [path-or-id] [--no-apply] [--no-types]
--> { ok, id, version, root, manifest, issues, halves, types, aimuxVersion }
-
-aimux plugin commands
--> { commands: [{ pluginId, id, title, command, contexts? }] }
-
-aimux plugin exec <plugin-id> <command-id> [args...]
--> { pluginId, commandId, exitCode, stdout, stderr, timedOut }
-```
-
-`enable`, `disable`, `set` and `unset` work on **every** plugin — built-in,
-linked, installed, or declared in `aimux.config.ts` — because the state goes
-into the registry's `overrides` block, keyed by id, rather than into a row only
-some of them have.
-
-`enabledFrom` (`default` / `registry` / `config`) is the field to read before
-acting: a `disable` that `aimux.config.ts` will overrule at the next launch is
-not a disable. When a write is outranked, `shadowedBy` names the file, the write
-still happens, and stderr says so — exit stays `0`.
-
-`set` coerces the value against the manifest's declared type and refuses a key
-the manifest does not declare, listing the ones it does. `resolvePluginConfig`
-would let an undeclared key through silently, and a typo that lands somewhere no
-plugin reads is the worst outcome available.
-
-None of `enable`, `disable`, `set`, `unset`, `list` or `show` starts a daemon
-that is not running: the write is durable and the next launch picks it up. They
-report `"daemon": "unreachable"` and still exit `0`.
-
-`commands` and `exec` are the manifest-declared subprocess half: a plugin whose
-manifest has `commands[]` and no `entries` needs no TypeScript at all. The
-spawn happens in the daemon, so the same command is reachable from an event or
-a keybinding and not only from a shell, and the command's exit code becomes the
-CLI's own.
-
-A plugin can also contribute its own group and verbs — `aimux <group> <verb>`.
-Those run in the daemon too; the CLI learns their flags and args from a sidecar
-the daemon writes, so `--help`, argument validation and TAB completion work
-without the CLI loading any plugin code.
-
-`link` registers a directory in place and watches it for edits; `install`
-clones into `<profile>/plugins/<id>` and owns that copy. `unlink` and
-`uninstall` are therefore not interchangeable, and each refuses the other's
-plugins rather than deleting a directory it does not own.
-
-`install` prints the manifest and the `build` argv on stderr and then refuses
-without `--yes`: build steps run arbitrary commands with your privileges, and
-there is no sandbox. `--dry-run` prints the manifest and stops.
-
-`doctor` is the author loop. It validates the manifest field by field, bundles
-each half, applies it against a throwaway context, and reports what that apply
-registered — effects, events, RPC verbs, services — plus `tsc --noEmit` when
-the plugin ships a tsconfig. Exit 3 when anything failed. It is the one verb
-that executes plugin code; nothing it runs touches the running aimux.
-
-Secrets declared with `"secret": true` in the manifest are printed as
-`<secret>` by `list`.
-
-`search` queries GitHub for repositories tagged `aimux-plugin` — the topic is
-the index, and tagging a repository is how a plugin gets listed. `update`
-re-fetches every installed plugin from its recorded `origin` and replaces the
-copy when the manifest version moved; it needs `--yes` to actually install,
-for the same reason `install` does, and reports a linked plugin as not its
-business. `services` and `restart-service` are the `services[]` half of the
-manifest: processes the daemon supervises, with their pid, state and restart
-count — the answer to "is my relay running" that `plugin list` cannot give,
-because a service is not a fiber.
-
 ### `aimux events`
 
 ```
@@ -669,10 +545,7 @@ aimux events follow [--filter NAME|PREFIX*] [--count N] [--timeout MS]
           { type: "event", event, at, payload, ts } …
 ```
 
-The daemon's events — every name a daemon plugin can `ctx.on(...)` — as one
-JSON line each, for a shell script, a Go binary, a phone relay: the way out of
-the process for the remote / mobile / telemetry family, with no SDK. Attaches
-thin, so it does not make the daemon render. `tab:added` is sent without the
+The daemon's events, as one JSON line each. `tab:added` is sent without the
 tab's scrollback and viewport. Exit 124 on `--timeout`.
 
 ### `aimux ui`, `aimux keymap`, `aimux action`
@@ -684,42 +557,54 @@ and say so rather than hanging.
 
 ```
 aimux ui state
--> { attached, bars: { left, right }, statusBar: [...], mode, activeTabId,
-     activePluginPaneId, focusMode, tabs: [...] }
+-> { attached, bars: { left, right }, mode, focusMode, activeTabId,
+     tabs: [{ id, title, status }] }
 
 aimux keymap resolve <keys> [--mode MODE]
--> { attached, mode, keys, bound, origin?: "config" | "plugin", pluginId?, group?, reason? }
+-> { attached, mode, keys, bound, action?, origin?, reason? }
 
-aimux action run <pluginId>.<verb>
--> { attached, name, ran, actions, effects, reason? }
+aimux action run '<action> [argument]'
+-> { attached, name, ran, reason? }
 
 aimux action list
--> { attached, commands: [{ kind: "action" | "exec" | "cli", id, pluginId, title, description? }] }
+-> { attached, commands: [{ name, args }] }
 ```
 
-`action list` is everything runnable plugins have contributed, in one list:
-actions with the title they registered under, manifest `commands[]`, and CLI
-verbs. It is what a command palette is built from, and how an agent checks
-that the action it registered is findable rather than merely registered.
+`keymap resolve` defaults to the mode the keyboard is in, and `action` is what the
+keys run. Not being bound is an answer, not a failure: exit 0, `bound: false`.
 
-Each bar widget comes back with `visible`, `grow`, `renderable` and
-`placedBy`. `renderable` is the one that matters when something is missing: a
-widget listed but not drawable is an _orphan_ — its plugin is disabled, still
-loading, or failed — and bars skip it, which looks exactly like a widget that
-was never placed. `placedBy: "plugin"` means the manifest asked for that spot
-and the user has not moved it since.
+`action list` names every action a key can be bound to; they are explained in the
+[config reference](config-reference.md#actions). `action run` runs one as its key
+would, and exits 2 for one that does not exist.
 
-`keymap resolve` defaults to the mode the keyboard is in. `origin` is the
-keyboard's `enabledFrom`: a plugin's binding that the user's `aimux.config.ts`
-already owns is refused, and from the outside a refusal and a working binding
-look identical without this. Not being bound is an answer, not a failure —
-exit 0, `bound: false`.
+Each bar comes with its `widgets`: `{ id, label, visible, grow, renderable }`.
 
-`action run` fires the action through the same two channels a key press does,
-so it cannot drift from the binding. It exits 2 for an action nobody
-registered, because a typo that exits 0 is how an agent concludes its
-keybinding works. It is not `plugin exec`: that one spawns a subprocess a
-manifest declared, this one runs code inside the UI.
+### `aimux server`
+
+```
+aimux server list [--workspace ID] [--all-projects]
+-> { servers: [{ address, port, hosts, speaks: "http" | "https" | "other" | "unknown", program, pid,
+     tabId, tabTitle, workspaceId, projectId, project, branch, path }] }
+```
+
+What the programs started in the tabs listen on: every port, not only the web servers the
+[interface](../guide/servers.md) shows. `path` is the folder of the workspace. `hosts` holds `*` for a
+server that answers on every address of the machine. Look a port up here rather than guess it: with
+several agents at work, `5173` may be another branch's.
+
+Without `--all-projects`, only the target project's servers. With it, those of every project the
+daemon has open.
+
+### `aimux picker`
+
+```
+aimux picker pair [--renew]
+-> { listening, code, extension? }
+```
+
+What the [web element picker](../guide/web-picker.md) needs: the pairing `code` to paste in the browser
+extension, and the folder of the `extension` to load. `--renew` ends the pairings there are. Fails while
+`web_picker.enabled` is off. The code is a secret.
 
 ### `aimux profile`
 
@@ -732,7 +617,7 @@ aimux profile list [--running]
 nothing asked and exactly one aimux is up, `default` otherwise. A shell that
 never exported the variable gets `default` — right for a person, whose shell
 and aimux share an environment, and wrong for an agent, whose shell has none
-of it: linking a plugin into a profile nobody is looking at succeeds and shows
+of it: a project created in a profile nobody is looking at succeeds and shows
 nothing.
 
 So when nothing was asked for and exactly one profile has a live daemon, every
@@ -760,16 +645,3 @@ Runtime-oriented commands use the active profile namespace. That affects:
 Commands such as `aimux version` and `aimux --help` exit early and do not
 need to load profile-scoped runtime state. See `runtime-paths.md` for the
 exact path rules.
-
-### `plugin keymaps`, `plugin bind`, `plugin unbind`
-
-```sh
-aimux plugin keymaps <id>
-aimux plugin bind <id> <binding-id> '<notation>'
-aimux plugin bind <id> <binding-id> --reset
-aimux plugin unbind <id> <binding-id>
-```
-
-`keymaps` prints the resolved binding list with `default`, `registry`, or
-`config` origins. `unbind` stores `null`; `--reset` removes the registry layer.
-An `aimux.config.ts` value still wins and is reported as `shadowedBy`.

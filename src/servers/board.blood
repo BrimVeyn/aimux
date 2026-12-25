@@ -1,0 +1,262 @@
+/// The servers running in the tabs, and what each speaks. The daemon's loop owns one: it is looked at
+/// now and then, and what it finds is asked, without waiting, whether it answers HTTP.
+namespace aimux.servers
+
+const MS: u64 = 1000000
+/// Between two looks while the tabs print, and while they are quiet.
+const BUSY_NS: u64 = 2000 * MS
+const QUIET_NS: u64 = 15000 * MS
+/// How long a server may take to answer, how often it is asked, and how long after the last time.
+const ANSWER_NS: u64 = 800 * MS
+const TRIES: u64 = 5
+const AGAIN_NS: u64 = 3000 * MS
+const MOST_PROBES: u64 = 16
+
+/// A method nobody has. Servers refuse it themselves: no page is built for it, and no log shows a visit.
+const QUESTION: str = "AIMUX / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+
+@derive(Copy, Eq, Show)
+pub enum Speaks {
+    /// Not known yet.
+    Unknown,
+    Http,
+    Https,
+    Other,
+}
+
+pub fn Speaks.name(s: Speaks) -> str {
+    match s { .Unknown => "unknown", .Http => "http", .Https => "https", .Other => "other" }
+}
+
+pub fn Speaks.is_web(s: Speaks) -> bool { s is .Http | .Https }
+
+@derive(Eq, Show)
+pub struct Server {
+    pub tab: str,
+    pub project: str = "",
+    pub workspace: Option<str> = .None,
+    /// What the tab is called.
+    pub title: str = "",
+    pub pid: i64 = 0,
+    pub program: str = "",
+    pub port: u16,
+    /// Where it listens, as in a URL; `*` is everywhere.
+    pub hosts: Vec<str> = [],
+    pub speaks: Speaks = .Unknown,
+    /// What to open, or `host:port` when it is no web server.
+    pub address: str = "",
+}
+
+pub fn Server.to_json(s: Server) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.text("address", s.address)
+    o.texts("hosts", s.hosts)
+    o.number("pid", s.pid)
+    o.number("port", s.port.to_i64())
+    o.text("program", s.program)
+    o.text("projectId", s.project)
+    o.text("speaks", s.speaks.name())
+    o.text("tabId", s.tab)
+    o.text("tabTitle", s.title)
+    o.opt_text("workspaceId", s.workspace)
+    o.finish()
+}
+
+/// Reads what `to_json` wrote, in a list.
+pub fn read_servers(json: str) -> Vec<Server> {
+    let out: Vec<Server> = []
+    let all = std.json.Value.parse(json) ?? { return out }
+    for v in aimux.json.items(all) {
+        out.push(Server {
+            tab: aimux.json.get_text(v, "tabId") ?? "", project: aimux.json.get_text(v, "projectId") ?? "",
+            workspace: aimux.json.get_text(v, "workspaceId"), title: aimux.json.get_text(v, "tabTitle") ?? "", pid: (aimux.json.get_num(v, "pid") ?? 0.0).to_i64(),
+            program: aimux.json.get_text(v, "program") ?? "", port: (aimux.json.get_num(v, "port") ?? 0.0).to_u16(),
+            hosts: [aimux.json.shown_text(h) for h in aimux.json.items(aimux.json.get(v, "hosts"))],
+            speaks: match aimux.json.get_text(v, "speaks") ?? "" { "http" => .Http, "https" => .Https, "other" => .Other, _ => .Unknown },
+            address: aimux.json.get_text(v, "address") ?? "",
+        })
+    }
+    out
+}
+
+/// A question under way.
+struct Probe {
+    fd: i32,
+    pid: i64,
+    port: u16,
+    connected: bool,
+    input: std.bytes.Bytes,
+    until: u64,
+}
+
+struct Asked {
+    pid: i64,
+    port: u16,
+    tries: u64,
+    at: u64,
+}
+
+pub struct Board {
+    scanner: Scanner = Scanner {},
+    pub servers: Vec<Server> = [],
+    probes: Vec<Probe> = [],
+    asked: Vec<Asked> = [],
+    /// A tab has printed something since the last look.
+    stirred: bool = false,
+    looked: u64 = 0,
+}
+
+/// Something was printed: a server may have come or gone.
+pub fn Board.stir(mut b: Board) { b.stirred = true }
+
+pub fn Board.is_asking(b: Board) -> bool { b.probes.len() > 0 }
+
+/// When to look again, while somebody wants to know.
+pub fn Board.next_due(b: Board) -> u64 {
+    let due = b.looked + if b.stirred { BUSY_NS } else { QUIET_NS }
+    for p in b.probes { due = std.num.min(due, p.until) }
+    for a in b.asked { if b.is_open_question(a) { due = std.num.min(due, a.at + AGAIN_NS) } }
+    due
+}
+
+priv fn Board.is_open_question(b: Board, a: Asked) -> bool {
+    a.tries < TRIES && !(b.probes.any { p => p.pid == a.pid && p.port == a.port })
+        && (b.servers.any { s => s.pid == a.pid && s.port == a.port && s.speaks is .Unknown })
+}
+
+/// Whether the processes are to be looked at again.
+pub fn Board.is_due(b: Board, now: u64) -> bool { now >= b.looked + if b.stirred { BUSY_NS } else { QUIET_NS } }
+
+/// The descriptors to watch, and whether each has something to write.
+pub fn Board.watched(b: Board) -> Vec<(i32, bool)> { [(p.fd, !p.connected) for p in b.probes] }
+
+/// Looks at the tabs' processes and asks the new servers what they speak.
+pub fn Board.look(mut b: Board, tabs: Vec<str>, now: u64) needs { aimux.paths.Posix, std.sys.Fs, std.sys.Net } {
+    b.looked = now
+    b.stirred = false
+    let before = std.mem.take(mut b.servers)
+    let found: Vec<Server> = []
+    for l in b.scanner.scan(tabs) {
+        let known = false
+        for s in mut found {
+            if s.tab != l.tab || s.port != l.port { continue }
+            known = true
+            if !s.hosts.contains(l.host) { s.hosts.push(l.host.clone()) }
+        }
+        if known { continue }
+        let speaks: Speaks = .Unknown
+        // A server that forks its workers has the port in each; one that restarts is another.
+        for s in before { if s.port == l.port && s.tab == l.tab && s.pid == l.pid.to_i64() { speaks = s.speaks } }
+        found.push(Server { tab: l.tab.clone(), pid: l.pid.to_i64(), program: l.name.clone(), port: l.port, hosts: [l.host.clone()], speaks })
+    }
+    found.sort_by { x, y => x.port.cmp(y.port) }
+    b.servers = move found
+    b.asked.retain { a => b.servers.any { s => s.pid == a.pid && s.port == a.port } }
+    b.ask(now)
+}
+
+/// Where to knock: the address on this machine it answers at.
+fn knock_at(hosts: Vec<str>, port: u16) -> Option<std.sys.SocketAddr> {
+    if hosts.contains("*") || hosts.contains("127.0.0.1") { return .Some(std.sys.SocketAddr.localhost(port)) }
+    if hosts.contains("[::1]") { return .Some(std.sys.SocketAddr.localhost_v6(port)) }
+    (try std.sys.SocketAddr.parse("${hosts.get_cloned(0) ?? ""}:$port")).ok()
+}
+
+/// Asks the servers nothing is known of yet, a few at a time.
+priv fn Board.ask(mut b: Board, now: u64) needs { std.sys.Net } {
+    for i in 0..b.servers.len() {
+        if b.probes.len() >= MOST_PROBES { return }
+        if !(b.servers[i].speaks is .Unknown) { continue }
+        let pid = b.servers[i].pid
+        let port = b.servers[i].port
+        if (b.probes.any { p => p.pid == pid && p.port == port }) { continue }
+        let at = b.asked.find_index { a => a.pid == pid && a.port == port } ?? {
+            b.asked.push(Asked { pid, port, tries: 0, at: 0 })
+            b.asked.len() - 1
+        }
+        if b.asked[at].tries >= TRIES || (b.asked[at].tries > 0 && now < b.asked[at].at + AGAIN_NS) { continue }
+        b.asked[at].tries += 1
+        b.asked[at].at = now
+        let last = b.asked[at].tries >= TRIES
+        let .Some(to) = knock_at(b.servers[i].hosts, port) else { b.servers[i].speaks = .Other; continue }
+        try {
+            // Known to be open only once it can be written to, whichever it is.
+            let fd = match move std.sys.Net.connect_start(to)? {
+                .Connected { fd } => std.os.into_raw(move fd),
+                .InProgress { fd } => std.os.into_raw(move fd),
+            }
+            b.probes.push(Probe { fd, pid, port, connected: false, input: std.bytes.Bytes.new(), until: now + ANSWER_NS })
+        } catch { std.sys.IoError { .. } => if last { b.servers[i].speaks = .Other } }
+    }
+}
+
+/// Moves a question along. `false` when `fd` is none of ours; `closed` gets it once it is over.
+pub fn Board.on_ready(mut b: Board, fd: i32, mut closed: Vec<i32>) -> bool needs { std.sys.Net } {
+    let .Some(i) = b.probes.find_index { p => p.fd == fd } else { return false }
+    if !b.probes[i].connected {
+        b.probes[i].connected = true
+        let out = std.bytes.Bytes.new()
+        out.push_str(QUESTION)
+        if !aimux.ipc.write_some(fd, mut out) { b.end(i, mut closed) }
+        return true
+    }
+    let over = false
+    loop {
+        match aimux.ipc.read_some(fd, mut b.probes[i].input, 4096) {
+            .Some => if b.probes[i].input.len() >= 4096 { over = true; break },
+            .Nothing => break,
+            .Ended => { over = true; break }
+        }
+    }
+    if over || !(speaks_of(b.probes[i].input.view_of()) is .Unknown) { b.end(i, mut closed) }
+    true
+}
+
+/// What an answer says of the server. Too little to tell is `Unknown`.
+pub fn speaks_of(answer: [u8]) -> Speaks {
+    // A TLS alert: it wants to be spoken to in private.
+    if answer.len > 1 && answer[0] == 0x15 && answer[1] == 3 { return .Https }
+    if answer.len < 12 { return .Unknown }
+    let text = std.text.from_utf8_lossy(answer)
+    if !text.starts_with("HTTP/") { return .Other }
+    if text.contains("HTTPS server") || text.contains("to HTTPS port") { return .Https }
+    // Node's debugger speaks just enough of it to refuse.
+    if text.contains("WebSockets request was expected") { return .Other }
+    // Where the head ends, the text that tells the two apart may still be on its way.
+    if text.contains("\r\n\r\n") { .Http } else { .Unknown }
+}
+
+/// Ends a question and notes the answer. A server that said nothing is asked again later.
+priv fn Board.end(mut b: Board, i: u64, mut closed: Vec<i32>) needs { std.sys.Net } {
+    let .Some(p) = b.probes.try_remove(i) else { return }
+    closed.push(p.fd)
+    std.sys.Net.close_quiet(move std.os.from_raw(p.fd))
+    let speaks = speaks_of(p.input.view_of())
+    if speaks is .Unknown && (b.asked.any { a => a.pid == p.pid && a.port == p.port && a.tries >= TRIES }) { speaks = .Other }
+    for s in mut b.servers { if s.pid == p.pid && s.port == p.port { s.speaks = speaks } }
+}
+
+/// Gives up on the servers that do not answer, and asks again those that did not before.
+pub fn Board.tick(mut b: Board, now: u64, mut closed: Vec<i32>) needs { std.sys.Net } {
+    let i: u64 = 0
+    while i < b.probes.len() { if b.probes[i].until <= now { b.end(i, mut closed) } else { i += 1 } }
+    b.ask(now)
+}
+
+pub fn Board.close(move b: Board) needs { std.sys.Net } {
+    for p in b.probes { std.sys.Net.close_quiet(move std.os.from_raw(p.fd)) }
+}
+
+/// The address of each server. `localhost` is what cookies and dev servers expect, so it stands for the
+/// loopback address unless two servers share the port: then only the exact address tells them apart.
+pub fn name_addresses(mut all: Vec<Server>) {
+    for i in 0..all.len() {
+        let shared = false
+        for j in 0..all.len() { if j != i && all[j].port == all[i].port { shared = true } }
+        let hosts = all[i].hosts
+        let local = hosts.contains("*") || hosts.contains("127.0.0.1") || hosts.contains("[::1]")
+        let host = if !local { hosts.get_cloned(0) ?? "localhost" } else if !shared { "localhost" } else if hosts.contains("127.0.0.1") || hosts.contains("*") { "127.0.0.1" } else { "[::1]" }
+        let scheme = match all[i].speaks { .Http => "http://", .Https => "https://", _ => "" }
+        all[i].address = "$scheme$host:${all[i].port}"
+    }
+}

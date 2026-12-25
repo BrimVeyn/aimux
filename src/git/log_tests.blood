@@ -1,0 +1,37 @@
+/// Reading what `git log` and `git show --stat` print.
+namespace aimux.git
+
+test "a log is read whatever its subjects hold" {
+    let text = "aaa\x1faa\x1fZoé\x1f2026-09-07\x1f1788000000\x1ffix | tabs\tand 日本語\x1e\nbbb\x1fbb\x1f\x1f2026-09-06\x1f5\x1f\x1e"
+    let all = parse_log(text)
+    assert all.len() == 2
+    assert all[0] == LogEntry { sha: "aaa", short: "aa", author: "Zoé", day: "2026-09-07", at: 1788000000, subject: "fix | tabs\tand 日本語" }
+    assert all[1].subject == "" && all[1].sha == "bbb"
+    assert parse_log("").len() == 0
+}
+
+test "a commit is found behind the one that merged it" {
+    // d merged s, which started from b; a is out of sight.
+    let steps = steps_back("e d\nd c s\ns b\nc b\nb a\n")
+    let told: Vec<i64> = [steps.get_cloned(x) ?? -1 for x in ["e", "d", "s", "c", "b", "a"]]
+    assert told == [0, 1, 1, 2, 3, -1]
+    assert steps_back("").len() == 0
+}
+
+test "a bar is split where its colours change" {
+    assert stat_bar(" a b.txt | 12 +++---") == .Some((" a b.txt | 12 ", "+++", "---"))
+    assert stat_bar(" a.txt |  3 +++") == .Some((" a.txt |  3 ", "+++", ""))
+    assert stat_bar(" src/{x => y}/b.txt | 2 --") == .Some((" src/{x => y}/b.txt | 2 ", "", "--"))
+}
+
+test "other lines have no bar" {
+    for l in [" a.png | Bin 0 -> 120 bytes", " a => b | 0", " 1 file changed, 2 insertions(+), 1 deletion(-)", "well --", "---", "", "a ++"] {
+        assert stat_bar(l) is .None
+    }
+}
+
+test "a commit starts at its first line and says when it is cut" {
+    assert cut_lines("\n\n a | 1 +\n 1 file\n", 5) == Touched { lines: [" a | 1 +", " 1 file"] }
+    assert cut_lines("one\n\ntwo\nthree\n", 3) == Touched { lines: ["one", "", "two"], is_cut: true }
+    assert cut_lines("\n", 3) == Touched {}
+}

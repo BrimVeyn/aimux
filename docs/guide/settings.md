@@ -10,9 +10,11 @@ of the Projects list. It replaces the whole centre of the window, the way git mo
 does: the tab bar and the status bar stay where they are, and `Esc` (or the
 `Close` button) puts you back where you were.
 
-Nothing here needs `aimux.config.ts`. That file still works, still wins, and is
-still the only way to set a few things (see [What is not
-here](#what-is-not-here)) — but it is no longer the price of admission.
+![The settings screen, on Appearance](https://raw.githubusercontent.com/BrimVeyn/aimux/main/docs/images/settings.png)
+
+Nothing here needs `aimux.toml`. That file wins over this screen at every start,
+and is the only way to set a few things (see [What is not
+here](#what-is-not-here)).
 
 ## Moving around
 
@@ -29,9 +31,6 @@ The section rail stays on the left while the settings form one continuous list.
 | `r`               | Put the setting back to its default                                            |
 | `Esc`             | Close the screen                                                               |
 | `?`               | The keybindings for this screen                                                |
-
-`h` and `l` always change column, never the value — a number row would otherwise
-make them ambiguous.
 
 Each setting is one line: its label, and its value right beside it. What the
 selected setting does, and what it can be set to, is shown in a fixed-height box
@@ -77,6 +76,25 @@ Two files, and which one gets written depends on the setting:
   widths, the theme mode, the launch command per assistant. Changing one of those
   from this screen is exactly the same as changing it with its keybinding.
 
+## Captures
+
+**Capture shortcut** (`captures.shortcut`) captures from any application on macOS. It is `Control+Option+S`;
+empty turns it off.
+**Offer new captures** (`captures.offer`) says when a screenshot or a recording was saved, and is on.
+**Captures folder** (`captures.folder`) is where to look for them; empty, it is where the system saves them.
+**Pictures in the conversation** (`captures.conversation`) shows what Claude's tools answered between the lines
+of its classic screen, and is on; it takes the Claude Code hooks.
+**Page sizes** (`page_captures.sizes`) and **Browser for pages** (`page_captures.browser`) are for
+[web pages at three sizes](sharing-images.md#a-web-page-at-three-sizes).
+See [Sharing images](sharing-images.md).
+
+## New workspaces
+
+**Git** has two settings that have no key in `aimux.toml`. **Seed new workspaces with** lists the untracked files
+copied into each new [workspace](workspaces.md): `.env`, unless you say otherwise. **Refresh the base branch**
+fetches the base before a workspace forks from it, and is on. Under **Workspaces**, each project can have a base
+branch of its own.
+
 ## Setup scripts
 
 The **Setup** section has one row per project, over that project's setup script
@@ -101,8 +119,7 @@ The **Notifications** section has one **Sound**, played when an assistant asks
 you something and when one finishes a turn — never for the tab you are looking
 at. `off` is one of its values, so that row is also the off switch. **Volume**
 is a percentage of the file's own level, defaulting well under full because
-this plays a foot from your ears; `aplay` and Windows ignore it and use the
-system volume. **Test sound** plays the current selection at the current
+this plays a foot from your ears; `aplay` ignores it and uses the system volume. **Test sound** plays the current selection at the current
 volume, which is how you find out this machine has no audio player before a
 notification you cared about goes silent.
 
@@ -111,12 +128,12 @@ Beside the three shipped sounds, the row lists every audio file in
 is offered at the next launch. See
 [`runtime-paths.md`](../reference/runtime-paths.md#files-under-the-active-profile-directory).
 
-## When `aimux.config.ts` also sets it
+## When `aimux.toml` also sets it
 
-`aimux.config.ts` is read at every launch, and it wins.
+`aimux.toml` is read at every launch, and it wins.
 
 So a setting your config file declares shows a `*`, and says "set in
-aimux.config.ts — comes back on restart" under its label. You can still change it
+aimux.toml — comes back on restart" under its label. You can still change it
 here and the change takes effect immediately; the next launch reads your config
 file again and puts its value back. If you want the change to last, change it in
 the file.
@@ -129,12 +146,12 @@ saying so, rather than a key that silently does nothing.
 
 **One exception:** the theme id. `Ctrl+T` picks a theme several times in a
 session, and having it revert on every restart would be absurd, so the last theme
-you picked wins over `theme.initialId`. Every other setting follows the rule
+you picked wins over `theme.initial_id`. Every other setting follows the rule
 above.
 
 ## Experimental
 
-The **Experimental** section holds the config's `theme.beta.*` flags. They are
+The **Experimental** section holds the config's `theme.beta` flags. They are
 unfinished: they can change behaviour or go away in any release, which is why they
 are grouped under that label rather than filed by what they touch.
 
@@ -142,7 +159,7 @@ are grouped under that label rather than filed by what they touch.
 
 With the toggle on, the sidebar draws a small animation per agent state instead
 of the spinner and the dots. It needs a terminal that speaks the Kitty graphics
-protocol — Kitty, Ghostty, WezTerm — and is off under tmux, which owns the grid
+protocol — Kitty, Ghostty — and is off under tmux, which owns the grid
 and does not understand the placeholder cells the sprites are drawn into.
 Anywhere it cannot draw, the spinner and the dots come back.
 
@@ -183,26 +200,20 @@ exists:
 - **Auto-rename** — its config goes to the session backend at bootstrap.
 - **Claude Code hooks** — a one-way write into `~/.claude/settings.json` at
   startup, with no uninstall.
-- **Experimental syntax highlight** — an environment variable the PTYs inherit
-  when they spawn.
+- **Experimental syntax highlight** — read when aimux starts. A Claude tab that is
+  already open keeps its own colors until it is restarted too.
 
 Everything else takes effect as you change it.
 
 ## What is not here
 
-Settings whose value is a list or a function have no row, and stay in
-`aimux.config.ts`:
+Settings whose value is a list or a table have no row, and stay in
+[`aimux.toml`](../reference/config-reference.md):
 
-- native `keymaps` — a function in `aimux.config.ts`; plugin shortcuts are editable in each plugin drawer
-- `hooks` — a function
-- `backends`, `sidebar.widgets` — lists
-- `externalEditor.args` and `externalEditor.terminal` — argv templates
-- `statusBar.aiUsage.tools` — a list
-
-Whether the AI usage indicator runs has no row either: it is the
-`aimux.ai-usage` plugin's own switch, in the Plugins drawer. A second switch
-beside it could only disagree with it, and for a release it did. **AI usage
-refresh**, under Status bar, still says how often it asks.
+- `keymaps`
+- `external_editor.args` and `external_editor.terminal` — lists of words
+- `status_bar.ai_usage.tools` — a list
+- `auto_rename.models`
 
 Snippets and themes each have a picker that does the job better than a list of rows
 would — filtering as you type, previewing as you move. The screen opens those

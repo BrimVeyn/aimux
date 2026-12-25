@@ -1,0 +1,258 @@
+/// Pictures and recordings of the screen, to show to an assistant: those the system saved where the
+/// user has it put them, and those aimux took itself, which it keeps for a while in a private directory.
+namespace aimux.captures
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Picture, Recording }
+
+@derive(Eq, Show)
+pub struct Capture {
+    pub path: str,
+    pub kind: Kind = .Picture,
+    /// When it was written, in milliseconds.
+    pub at: i64 = 0,
+    pub size: u64 = 0,
+    /// aimux took it, so it is aimux's to clean up. The others are the user's files.
+    pub own: bool = false,
+    /// The tab whose assistant's tool answered it; empty for the user's own.
+    pub tab: str = "",
+}
+
+/// Where the system leaves captures.
+@derive(Eq, Show)
+pub struct Place {
+    pub folder: str,
+    /// The word the user has their names begin with, in place of the system's.
+    pub word: str = "",
+    /// The user named the folder, so all it holds counts. Elsewhere, only what is named like a capture:
+    /// a desktop has other pictures on it.
+    pub all: bool = false,
+}
+
+pub const KEPT: u64 = 100
+pub const KEPT_MS: i64 = 604800000
+/// The most a list goes back.
+const LISTED: u64 = 80
+
+const PICTURES: [str; 9] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tiff", ".tif", ".bmp"]
+const RECORDINGS: [str; 5] = [".mov", ".mp4", ".m4v", ".webm", ".mkv"]
+
+/// How names of captures begin: macOS in the languages it is most used in, then other programs.
+/// Accents and apostrophes are left out, as there is more than one way to write them.
+const WORDS: [str; 27] = [
+    "screenshot", "screen shot", "screen recording", "capture d", "enregistrement de l", "bildschirmfoto", "bildschirmaufnahme",
+    "captura de", "grabaci", "schermata", "registrazione schermo", "grava", "schermafbeelding", "schermopname", "zrzut ekranu",
+    "スクリーンショット", "画面収録", "스크린샷", "화면 기록", "截屏", "屏幕快照", "屏幕截图", "录屏", "cleanshot", "screencast", "simulator", "spectacle",
+]
+
+pub fn kind_of(name: str) -> Option<Kind> {
+    let low = std.text.ascii_lower_str(name)
+    if low.starts_with(".") { return .None }
+    for e in PICTURES { if low.ends_with(e) { return .Some(.Picture) } }
+    for e in RECORDINGS { if low.ends_with(e) { return .Some(.Recording) } }
+    .None
+}
+
+/// Whether a file of that name is one to show.
+pub fn Place.takes(p: Place, name: str) -> bool {
+    if kind_of(name) is .None { return false }
+    if p.all { return true }
+    let low = std.text.lower(name)
+    if p.word != "" && low.starts_with(std.text.lower(p.word)) { return true }
+    for w in WORDS { if low.starts_with(w) { return true } }
+    false
+}
+
+/// The private directory. Not beside the config, which people keep in public repositories, and not in
+/// `XDG_RUNTIME_DIR`, which is small and in memory.
+pub fn own_dir() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("HOME") ?? "."}/.local/state/aimux-${aimux.paths.profile()}/captures"
+}
+
+priv fn at_home(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if path == "~" { home } else if path.starts_with("~/") { "$home${path[1..path.len()]}" } else { path.clone() }
+}
+
+priv fn default_of(key: str) -> str needs { std.sys.Process, std.sys.Env } {
+    let said = aimux.proc.run_spec(aimux.proc.Spec { argv: ["defaults", "read", "com.apple.screencapture", key.clone()], timeout_ms: 5000 })
+    if said.ok() { said.stdout.trim() } else { "" }
+}
+
+/// Where captures land: the folder of the settings, else the system's own.
+pub fn place(setting: str) -> Place needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if setting.trim() != "" { return Place { folder: trimmed(at_home(setting.trim())), all: true } }
+    if std.os.macos() {
+        let told = default_of("location")
+        return Place { folder: trimmed(at_home(if told == "" { "~/Desktop" } else { told })), word: default_of("name") }
+    }
+    let told = std.sys.Env.var("XDG_SCREENSHOTS_DIR") ?? ""
+    if told != "" { return Place { folder: trimmed(at_home(told)), all: true } }
+    let said = aimux.proc.run_spec(aimux.proc.Spec { argv: ["xdg-user-dir", "PICTURES"], timeout_ms: 5000 })
+    let pictures = if said.ok() && said.stdout.trim() != "" { said.stdout.trim() } else { at_home("~/Pictures") }
+    let shots = "$pictures/Screenshots"
+    if aimux.files.is_dir(shots) { Place { folder: shots, all: true } } else { Place { folder: pictures } }
+}
+
+priv fn trimmed(path: str) -> str { if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() } }
+
+/// What the folder's own date says: it moves when a file comes or goes. 0 when there is no such folder.
+pub fn stamp_of(folder: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(folder)?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// Why a folder could not be listed.
+@derive(Copy, Eq, Show)
+pub enum Trouble { Refused, Missing, Other }
+
+/// The captures of a folder, newest first.
+pub fn list(p: Place, own: bool) -> Result<Vec<Capture>, Trouble> needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = []
+    try { entries = std.sys.Fs.list(p.folder)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(match kind {
+            .Denied => .Refused,
+            // EPERM is how macOS says it.
+            .Other { code } => if code == 1 { .Refused } else { .Other },
+            .NotFound => .Missing,
+            _ => .Other,
+        })
+    }
+    let out: Vec<Capture> = []
+    for e in entries {
+        if !(e.kind is .File) || !p.takes(e.name) { continue }
+        let path = "${p.folder}/${e.name}"
+        let stat = std.sys.Fs.stat(path) ?? { continue }
+        out.push(Capture { path, kind: kind_of(e.name) ?? .Picture, at: stat.modified.ns / 1000000, size: stat.len, own })
+    }
+    .Ok(newest(out))
+}
+
+fn newest(move all: Vec<Capture>) -> Vec<Capture> {
+    all.sort_by { a, b => b.at.cmp(a.at) }
+    all.truncate(LISTED)
+    all
+}
+
+/// Those aimux took. The frames of recordings are left out: they show with their recording.
+pub fn list_own() -> Vec<Capture> needs { std.sys.Fs, std.sys.Env } {
+    match list(Place { folder: own_dir(), all: true }, true) { .Ok(all) => all.clone(), .Err(_) => [] }
+}
+
+/// Of what aimux made, lets go of the old and of what is over the count.
+pub fn prune(now: i64) needs { std.sys.Fs, std.sys.Env } {
+    let dir = own_dir()
+    let all: Vec<(i64, str)> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let path = "$dir/${e.name}"
+        // A link is not something aimux put there.
+        let stat = std.sys.Fs.lstat(path) ?? { continue }
+        if stat.kind is .File | .Dir { all.push((stat.modified.ns / 1000000, path)) }
+    }
+    for path in too_old(all, now) {
+        if aimux.files.is_dir(path) { std.sys.Fs.remove_tree(path) ?? () } else { std.sys.Fs.remove(path) ?? () }
+    }
+}
+
+pub fn too_old(all: Vec<(i64, str)>, now: i64) -> Vec<str> { beyond(all, now, KEPT) }
+
+/// The old ones, and those past the newest `most`.
+fn beyond(all: Vec<(i64, str)>, now: i64, most: u64) -> Vec<str> {
+    let sorted = all.clone()
+    sorted.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<str> = []
+    for i in 0..sorted.len() { if i >= most || now - sorted[i].0 > KEPT_MS { out.push(sorted[i].1.clone()) } }
+    out
+}
+
+/// A new file name in the private directory, made ready; it begins with the local time.
+pub fn new_path(what: str, ext: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, aimux.paths.Posix } {
+    let dir = own_dir()
+    aimux.paths.ensure_private_dir(dir)
+    let time = aimux.proc.run(["date", "+%Y-%m-%d-%H%M%S"], "").stdout.trim()
+    let path = "$dir/$what-$time$ext"
+    if aimux.files.exists(path) { "$dir/$what-$time-${aimux.ids.random_below(1000000)}$ext" } else { path }
+}
+
+// Handing over -------------------------------------------------------------------------------------
+
+/// Whether a path has nothing in it that would end a paste or a line.
+pub fn is_plain(path: str) -> bool {
+    for c in path.chars() { if c < 32 || c >= 127 && c < 160 { return false } }
+    true
+}
+
+/// A path the way a terminal writes one dropped on it, which is what assistants look for in a paste.
+pub fn escaped(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let plain = b >= 128 || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '/' || b == '.' || b == '_' || b == '-'
+        if !plain { out.push_byte('\\') }
+        out.push_byte(b)
+    }
+    out.to_str() ?? path.clone()
+}
+
+/// Text as it may go in a prompt: no control characters.
+pub fn spoken(text: str) -> str {
+    let out = std.text.Builder.new()
+    for c in text.chars() { out.push_str(if c < 32 || c >= 127 && c < 160 { " " } else { std.text.from_scalar(c) }) }
+    out.finish()
+}
+
+priv fn starts(bytes: [u8], with: [u8]) -> bool { bytes.len() >= with.len() && bytes[0..with.len()] == with }
+
+priv fn extension_of(bytes: [u8]) -> str { if bytes[0] == 255 { ".jpg" } else if bytes[0] == 71 { ".gif" } else { ".png" } }
+
+/// Whether every assistant reads this format. Told from the contents, as names lie.
+pub fn is_common(bytes: [u8]) -> bool {
+    let png: [u8; 4] = [137, 80, 78, 71]
+    let jpeg: [u8; 3] = [255, 216, 255]
+    let gif: [u8; 4] = [71, 73, 70, 56]
+    starts(bytes, png) || starts(bytes, jpeg) || starts(bytes, gif)
+}
+
+/// A PNG of a picture in any format the machine can read, no side longer than `most` (0: any).
+pub fn as_png(from: str, to: str, most: u64) -> bool needs { std.sys.Process, std.sys.Env } {
+    let ways: Vec<Vec<str>> = [["sips", "-s", "format", "png"], ["magick", "$from[0]"], ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", from.clone(), "-frames:v", "1"]]
+    if most > 0 {
+        ways[0].push("-Z")
+        ways[0].push("$most")
+        ways[1].push("-resize")
+        ways[1].push("${most}x$most>")
+        ways[2].push("-vf")
+        ways[2].push(within(most))
+    }
+    ways[0].push(from.clone())
+    ways[0].push("--out")
+    for w in mut ways { w.push(to.clone()) }
+    for argv in ways {
+        if aimux.proc.run_spec(aimux.proc.Spec { argv: argv.clone(), timeout_ms: 20000 }).ok() { return true }
+    }
+    false
+}
+
+/// The filter that brings a picture inside a square of `most`, and never makes one larger.
+fn within(most: u64) -> str { "scale=w='min($most,iw)':h='min($most,ih)':force_original_aspect_ratio=decrease" }
+
+/// The picture as an assistant can take it: the file itself, or a copy of ours when its format or its
+/// name is one that would not get through.
+pub fn ready(path: str) -> Result<str, str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, aimux.paths.Posix }
+{
+    let name = std.path.file_name(path) ?? path
+    let head: Option<Vec<u8>> = try {
+        let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .Read)?
+        let got = std.sys.Fs.read_exact_at(fd, 0, 8) ?? []
+        std.sys.Fs.close_quiet(move fd)
+        .Some(got)
+    } catch { std.sys.IoError { .. } => .None }
+    let bytes = head ?? { return .Err("${spoken(name)} is gone, or cannot be read") }
+    let common = is_common(bytes.view_of())
+    if common && is_plain(path) { return .Ok(path.clone()) }
+    let to = new_path("copy", if common { extension_of(bytes.view_of()) } else { ".png" })
+    let made = if common { try { let _ = std.sys.Fs.copy_file(path, to)?; true } catch { std.sys.IoError { .. } => false } } else { as_png(path, to, 0) }
+    if !made { return .Err("${spoken(name)} could not be turned into a picture assistants read") }
+    aimux.paths.chmod(to, 384)
+    .Ok(to)
+}

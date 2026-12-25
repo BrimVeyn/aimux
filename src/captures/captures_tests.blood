@@ -1,0 +1,108 @@
+/// Finding captures, handing them over, and choosing the moments of a recording.
+namespace aimux.captures
+
+test "captures are known by their names in many languages" {
+    let desktop = Place { folder: "/d" }
+    for name in [
+        "Screenshot 2026-12-24 at 10.10.54\u{202f}PM.png", "Capture d’écran 2026-12-24 à 10.10.54.png", "Capture d'e\u{301}cran.png", "CleanShot 2026-12-24.mp4",
+        "Enregistrement de l’écran 2026-12-24 à 10.10.54.mov", "Bildschirmfoto 2026-12-24.PNG", "スクリーンショット 2026-12-24.png",
+    ] { assert desktop.takes(name) }
+    for name in ["holiday.png", "Screenshot.txt", ".Screenshot 2026.png", "notes screenshot.png", "Screenshot 2026"] { assert !desktop.takes(name) }
+    assert Place { folder: "/d", word: "Shot" }.takes("shot 1.png")
+    assert Place { folder: "/d", all: true }.takes("holiday.png") && !Place { folder: "/d", all: true }.takes("a.txt")
+    assert kind_of("a.MOV") == .Some(.Recording) && kind_of("a.HEIC") == .Some(.Picture) && kind_of("mov") is .None
+}
+
+test "a path is escaped as a drop would be" {
+    assert escaped("/a/b-c_1.png") == "/a/b-c_1.png"
+    assert escaped("/l'été \"q\"/é $$x\\y.png") == "/l\\'été\\ \\\"q\\\"/é\\ \\$$x\\\\y.png"
+    assert is_plain("/été 日本/\u{202f}.png")
+    // Any of these would let a file's name type into the terminal.
+    for bad in ["/a\nb.png", "/a\x1b[201~b.png", "/a\u{9b}201~.png", "/a\x7f.png"] { assert !is_plain(bad) && is_plain(spoken(bad)) }
+}
+
+test "formats are told by their contents" {
+    let png: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    let tiff: [u8; 4] = [77, 77, 0, 42]
+    let none: [u8; 0] = []
+    assert is_common(png) && !is_common(tiff) && !is_common(none)
+}
+
+test "old captures go, and those over the count" {
+    let now: i64 = 10000000000
+    let all: Vec<(i64, str)> = [(now, "new"), (now - KEPT_MS - 1, "old"), (now - 5, "late")]
+    assert too_old(all, now) == ["old"]
+    let many: Vec<(i64, str)> = []
+    for i in 0..KEPT + 2 { many.push((now - i.to_i64(), "$i")) }
+    assert too_old(many, now) == ["100", "101"]
+}
+
+test "the first tool there is takes the picture" {
+    assert tool_for(true, false, { _ => false }) == .Some(.Mac) && tool_for(false, true, { _ => false }) is .None
+    assert tool_for(false, true, { name => name != "slurp" }) == .Some(.Gnome)
+    assert tool_for(false, true, { _ => true }) == .Some(.Grim) && tool_for(false, false, { _ => true }) == .Some(.Maim)
+    assert take_args(.Grim, "1,2 3x4", "/a b.png") == ["grim", "-g", "1,2 3x4", "/a b.png"]
+}
+
+priv fn flat(value: u8, cells: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..3000 { out.push(if i < cells * 3 { value } else { 0 }) }
+    out
+}
+
+priv fn picked(pictures: Vec<Vec<u8>>, every: i64, most: u64) -> Vec<i64> {
+    let p = Picker { every }
+    for x in pictures { p.see(x.clone()) }
+    p.moments(most)
+}
+
+test "a moment is taken once the screen is still" {
+    let a = flat(0, 0)
+    let b = flat(90, 400)
+    // Still, five pictures of something sliding in, then still again.
+    let all: Vec<Vec<u8>> = [a.clone() for _ in 0..8]
+    for i in 1..6 { all.push(flat(90, 70 * i)) }
+    for _ in 0..8 { all.push(b.clone()) }
+    let got = picked(all, 125, 12)
+    assert got == [0, 14, 20]
+}
+
+test "a cursor that blinks is no change" {
+    let all: Vec<Vec<u8>> = [flat(200, if i % 2 == 0 { 0 } else { 3 }) for i in 0..40]
+    assert picked(all, 125, 12) == [0, 39]
+}
+
+test "what never rests is shown now and then, up to a count" {
+    let all: Vec<Vec<u8>> = [flat((i * 40 % 250).to_u8(), 900) for i in 0..400u64]
+    let got = picked(all, 125, 5)
+    assert got.len() == 5 && got[0] == 0 && got[4] == 399
+    for i in 1..got.len() { assert got[i] > got[i - 1] }
+}
+
+test "one picture is enough for a recording that short" {
+    let one: Vec<Vec<u8>> = [flat(1, 1)]
+    assert picked(one, 125, 12) == [0]
+    let two: Vec<Vec<u8>> = [flat(1, 1), flat(1, 1)]
+    assert picked(two, 125, 12) == [0]
+    let none: Vec<Vec<u8>> = []
+    assert picked(none, 125, 12).len() == 0
+}
+
+test "a recording says its size, and its length when it knows it" {
+    assert read_film("{\"streams\":[{\"width\":390,\"height\":844}],\"format\":{\"duration\":\"3.25\"}}") == .Some(Film { length_ms: 3250, width: 390, height: 844 })
+    assert read_film("{\"streams\":[{\"width\":1,\"height\":1}],\"format\":{}}") == .Some(Film { width: 1, height: 1 })
+    assert read_film("{\"streams\":[],\"format\":{}}") is .None && read_film("") is .None
+}
+
+test "the text says when each frame was" {
+    assert clock(3260) == "0:03.2" && clock(61000) == "1:01.0" && clock(3723000) == "1:02:03"
+    assert about_frames("a\nb.mov", 12400, [0, 3200], " look here ") == "Screen recording \"a b.mov\", 0:12.4 long. The 2 images are frames of it, in order: 1 at 0:00.0, 2 at 0:03.2. look here"
+    assert about_frames("a.mov", 300, [0], "").ends_with("The image is a frame of it: 1 at 0:00.0.")
+}
+
+test "words in a notification are arguments, not script" {
+    let mac = notify_args(true, "Claude has the capture", "a \" & quit")
+    assert mac[mac.len() - 2] == "Claude has the capture" && mac[mac.len() - 1] == "a \" & quit"
+    assert !(mac[0..mac.len() - 2].any { w => w.contains("quit") })
+    assert notify_args(false, "a", "-b") == ["notify-send", "--app-name=aimux", "--", "a", "-b"]
+}

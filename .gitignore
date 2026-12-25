@@ -1,42 +1,26 @@
-docs/superpowers/
-.claude
-# dependencies (bun install)
-node_modules
-.opencode
-demo.*
+# Blood: fetched packages, the program and what a release is made of
+.blood/
+/aimux
+dist/
 
-# output
-out
-dist
-*.tgz
+# logs and coverage
+*.log
+coverage/
 
-# code coverage
-coverage
-*.lcov
-
-# logs
-logs
-_.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
-
-# dotenv environment variable files
+# secrets
 .env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+.env.*
+!.env.example
 
-# caches
-.eslintcache
-.cache
-*.tsbuildinfo
-
-# IntelliJ based IDEs
-.idea
-
-# Finder (MacOS) folder config
+# editors, assistants, the Finder
+.idea/
+.claude/
+.cursor/
+.opencode/
+.gemini/
+.antigravitycli/
 .DS_Store
 
-# Antigravity/Gemini
-.gemini
-.antigravitycli
+# local notes and recordings
+/docs/superpowers/
+/demo.*

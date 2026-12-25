@@ -1,0 +1,114 @@
+/// The programs a new tab can run, and the arguments aimux adds to them.
+namespace aimux.state
+
+pub struct Assistant {
+    pub id: str,
+    pub label: str,
+    pub command: str,
+    pub description: str,
+}
+
+const SHIPPED: [(str, str, str, str); 6] = [
+    ("claude", "Claude", "claude", "Anthropic Claude CLI"),
+    ("codex", "Codex", "codex", "OpenAI Codex CLI"),
+    ("opencode", "OpenCode", "opencode", "OpenCode CLI"),
+    ("grok", "Grok", "grok", "xAI Grok Build CLI"),
+    ("kimi", "Kimi", "kimi", "Moonshot Kimi Code CLI"),
+    ("antigravity", "Antigravity", "agy", "Antigravity CLI"),
+]
+
+/// The shipped assistants, a shell, then the ones the user made up. `custom` maps an id to the command
+/// that replaces the shipped one.
+pub fn assistants(shell: str, custom: Vec<(str, str)>) -> Vec<Assistant> {
+    let out: Vec<Assistant> = []
+    for (id, label, command, description) in SHIPPED {
+        out.push(Assistant { id: id.clone(), label: label.clone(), command: command.clone(), description: description.clone() })
+    }
+    out.push(Assistant { id: "terminal", label: "Terminal", command: shell.clone(), description: "Plain terminal (${last_part(shell)})" })
+    for (id, command) in custom {
+        let known = out.any { a => a.id == id }
+        if known || id.len() == 0 { continue }
+        let head = std.text.ascii_upper_str(id[0..1].clone())
+        let label = "$head${id[1..id.len()].clone()}"
+        out.push(Assistant { id: id.clone(), label, command: command.clone(), description: "Custom ($command)" })
+    }
+    out
+}
+
+/// What the new-tab list shows for a filter. A workspace is being made for a prompt, which a shell
+/// cannot take, so there `no_shell` leaves it out.
+pub fn matching_assistants(all: Vec<Assistant>, filter: str, no_shell: bool) -> Vec<Assistant> {
+    let out: Vec<Assistant> = []
+    for a in all {
+        if no_shell && a.id == "terminal" { continue }
+        if has_text(a.label, filter) || has_text(a.description, filter) { out.push(a.clone()) }
+    }
+    out
+}
+
+/// Case ignored; an empty filter matches everything.
+pub fn has_text(text: str, filter: str) -> bool {
+    filter.len() == 0 || std.text.lower(text).contains(std.text.lower(filter))
+}
+
+pub fn last_part(path: str) -> str {
+    let last = path.clone()
+    for part in path.split("/") { if part.len() > 0 { last = part.clone() } }
+    last
+}
+
+/// Splits a command line the way a shell does, without expanding anything.
+pub fn split_command(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let started = false
+    let single = false
+    let double = false
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        i += 1
+        if !single && !double && (b == ' ' || b == '\t' || b == '\n' || b == '\r') {
+            if started { out.push(word.to_str() ?? ""); word.clear(); started = false }
+            continue
+        }
+        started = true
+        if b == '\'' && !double { single = !single; continue }
+        if b == '"' && !single { double = !double; continue }
+        if b == '\\' && !single && i < line.len() { word.push_byte(line.byte(i)); i += 1; continue }
+        word.push_byte(b)
+    }
+    if started { out.push(word.to_str() ?? "") }
+    out
+}
+
+pub fn quote_word(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+pub fn custom_command(custom: Vec<(str, str)>, id: str) -> Option<str> {
+    for (k, v) in custom { if k == id && v.len() > 0 { return .Some(v.clone()) } }
+    .None
+}
+
+/// Whether the tab runs the vendor's program: the shipped command, or a custom one that starts it with
+/// other options. A wrapper script may not take the vendor's arguments.
+priv fn runs_vendor(id: str, custom: Vec<(str, str)>) -> bool {
+    for (known, _, command, _) in SHIPPED {
+        if known != id { continue }
+        let .Some(own) = custom_command(custom, id) else { return true }
+        let words = split_command(own)
+        return words.len() > 0 && last_part(words[0]) == command
+    }
+    false
+}
+
+/// The arguments that start the assistant on a prompt, or `None` when it has to be typed in.
+pub fn prompt_args(id: str, custom: Vec<(str, str)>, prompt: str) -> Option<Vec<str>> {
+    if prompt.len() == 0 || !runs_vendor(id, custom) { return .None }
+    if id == "claude" || id == "codex" || id == "grok" { return .Some([prompt.clone()]) }
+    if id == "opencode" { return .Some(["--prompt", prompt.clone()]) }
+    if id == "antigravity" { return .Some(["--prompt-interactive", prompt.clone()]) }
+    .None
+}
+
+/// Only Claude lets aimux choose the id of a conversation, and so find it again.
+pub fn has_sessions(id: str) -> bool { id == "claude" }

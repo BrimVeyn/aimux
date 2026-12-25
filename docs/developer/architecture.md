@@ -1,211 +1,157 @@
 ---
 title: Architecture
-description: App, daemon, terminal-manager, and state flow.
+description: The processes aimux is made of, what each owns, and where the code is.
 ---
 
 # Architecture
 
-This page is for developers who need the runtime model behind `aimux`, not just
-the user-facing workflows.
-
-## High-level Split
-
-`aimux` is intentionally split into three major runtime roles:
-
-- the app UI
-- the IPC daemon
-- the terminal manager
-
-## App UI
-
-The TUI process:
-
-- renders the interface
-- loads resolved config
-- registers keymap handlers
-- manages the app state tree
-- talks to the backend through the app protocol
-
-Important files:
-
-- `src/index.tsx`
-- `src/app.tsx`
-- `src/ui/`
-- `src/input/`
-
-## IPC Daemon
-
-The daemon owns:
-
-- the app-facing socket
-- protocol negotiation
-- reconnect behavior between app processes and the long-lived runtime
-
-Important files:
-
-- `src/daemon/`
-- `src/session-backend/bootstrap.ts`
-
-## Terminal Manager
-
-The terminal manager owns:
-
-- PTYs
-- headless terminal emulators
-- live project state
-
-This is why a daemon restart does not need to kill live tabs.
-
-Important files:
-
-- `src/terminal-manager/`
-- `src/pty/`
-
-## Config Flow
-
-1. `src/index.tsx` resolves the active runtime profile
-2. `src/config/loader.ts` loads `aimux.config.ts` or `aimux.config.js`
-3. `@brimveyn/aimux-config` resolves user config against defaults
-4. `src/app.tsx` consumes the resolved config and app-managed JSON state
-
-Important nuance:
-
-- `resolvedConfig.keymaps` is registered by the runtime
-- `resolvedConfig.projectBar` is consumed at startup
-- several other resolved top-level fields are currently exported but not fully
-  consumed by the runtime
-
-## Persistence Flow
-
-### App-managed config
-
-- `src/config.ts`
-- file: `aimux.json`
-
-Stores UI/runtime preferences such as theme ID, project bar state, git panel
-state, custom commands, and legacy project data.
-
-### Project catalog
-
-- `src/state/project-catalog.ts`
-- `src/state/project-persistence.ts`
-- file: `aimux-projects.json`
-
-Stores named projects and their persisted snapshots.
-
-### Snippet catalog
-
-- `src/state/snippet-catalog.ts`
-- file: `aimux-snippets.json`
-
-Stores the snippet list used by the snippet picker.
-
-## Keymap Runtime Model
-
-`@brimveyn/aimux-config` defines the typed builder and shipped defaults.
-
-At runtime:
-
-1. the config package returns a `ResolvedKeymapConfig`
-2. `src/app.tsx` passes that config into the mode registration pipeline
-3. help UI and displayed bindings are generated from the resolved keymap
-
-Important files:
-
-- `packages/aimux-config/src/defaults.ts`
-- `packages/aimux-config/src/keymap-builder.ts`
-- `packages/aimux-config/src/resolver.ts`
-- `src/input/keymap/describe-bindings.ts`
-- `src/input/keymap/key-chord.ts`
-
-## Theme Runtime Model
-
-Theme state lives in three places:
-
-- `aimux.json.themeId` — the theme last confirmed in the picker, persisted per
-  profile.
-- `AimuxUserConfig.theme` / `.themes` — declarative initial theme and
-  user-defined themes from `aimux.config.ts`.
-- The in-memory `THEMES` registry — the shipped shiki + house themes merged
-  with user themes at startup via `registerUserThemes()`.
-
-On boot the runtime picks the active id as: persisted `themeId` (if known)
-→ `resolvedConfig.theme` → `aimux`. Shiki themes load on demand via
-`ensureShikiTheme()`; user-defined themes are registered with shiki by
-synthesizing a TextMate theme from their palette.
-
-## Assistant Status Detection
-
-The daemon runs a continuous polling loop that classifies every live tab as
-`idle`, `working`, or `waiting-input` by scanning the last few lines of each
-tab's viewport through heuristics adapted from
-[herdr](https://github.com/ogulcancelik/herdr).
-
-### Data flow
-
-1. `src/pty/assistant-status-detection-loop.ts` — the loop; calls
-   `AssistantStatusDetector` per tab, emits `onTabStatus` / `onProjectStatus`
-   callbacks when the classification changes.
-2. `src/daemon/daemon.ts` — owns the `tabRegistry` (tab → viewport / sessionId
-   map) and feeds it to the loop; broadcasts `tabStatus` and `projectStatus`
-   IPC events to all connected clients.
-3. Client-side (`src/app-runtime/backend-runtime-events.ts`) dispatches
-   `set-tab-activity` and `set-project-status` state actions on receipt.
-
-### Atomic attach
-
-When a client attaches, the daemon runs `classifyNow` synchronously before
-sending the `attachResult` response. The result payload embeds the current
-tab activities and project statuses (`initialProjectStatuses`) so the client
-applies them in a single `hydrate-project` dispatch — preventing the race
-where separate `tabStatus` / `projectStatus` events arrived before the tab
-existed in client state.
-
-### Viewport sequencing
-
-Every `render` event increments a monotonic `viewportSeq` on the registry
-entry. When `rememberTab` is called after an `attachSession` await, it
-checks the existing entry's `viewportSeq` and refuses to clobber a fresher
-viewport that arrived via `render` while the call was in flight.
-
-Important files:
-
-- `src/pty/assistant-status-detection-loop.ts`
-- `src/pty/assistant-status-detector.ts`
-- `src/daemon/daemon.ts`
-- `src/app-runtime/backend-runtime-events.ts`
-
-## Breaking Updates
-
-When the daemon reports an incompatible protocol version during handshake,
-the app renders a `BreakingUpdateScreen` modal (blocking the UI) and asks
-the user to confirm before restarting the terminal manager. This prevents
-silent terminal-state loss on automatic daemon restarts.
-
-Important files:
-
-- `src/ui/breaking-update-screen.tsx`
-- `src/session-backend/bootstrap.ts`
-- `src/index.tsx`
-
-## IPC Protocol Versioning
-
-The IPC protocol version is declared in `src/ipc/protocol.ts`:
-
-- `IPC_PROTOCOL_VERSION` — the version this build speaks
-- `IPC_PROTOCOL_MIN_VERSION` — the oldest version this build accepts
-
-A mismatch triggers a daemon restart (and the breaking-update confirmation
-flow if the version gap is incompatible).
-
-## Profiles and Isolation
-
-Profiles isolate both config files and runtime sockets.
-
-Important files:
-
-- `src/profile-paths.ts`
-- `src/daemon/runtime-paths.ts`
-
-This is the mechanism that allows repository dev mode to use a `dev` profile
-without colliding with a global installation.
+aimux is one program that runs as three processes:
+
+```text
+UI ─────────┐
+            ├── daemon ── terminal manager ── claude, codex, sh, …
+aimux tab … ┘
+```
+
+| Process          | Started as               | Owns                                                               | When it stops                               |
+| ---------------- | ------------------------ | ------------------------------------------------------------------ | ------------------------------------------- |
+| UI               | `aimux`                  | The screen, the keyboard, layouts, `aimux.json`                    | Tabs go on running                          |
+| Daemon           | `aimux daemon`           | The list of tabs, projects and workspaces, assistant status, hooks | Tabs go on running; the next one finds them |
+| Terminal manager | `aimux terminal-manager` | Every pseudo-terminal, its program and its screen                  | Every program ends                          |
+
+The UI and the commands start the daemon when there is none, and the daemon the terminal manager. The
+terminal manager does as little as possible, so that it rarely needs replacing: this is why
+`aimux update` can restart the daemon without touching your tabs.
+
+On macOS the UI has a small helper, `aimux shortcut-helper`, for the capture shortcut that works in every
+application. Being registered takes Carbon and the main thread, so it is a process of its own: the UI loads
+nothing and waits for nothing. It writes a line per press to its stdout, and ends when its stdin does, which is
+when the UI is gone for whatever reason. macOS lets any number of programs register one combination, so a locked
+file in `~/.local/state/aimux/` settles which aimux has it. What follows a press is what `aimux capture` starts.
+
+They talk over Unix sockets in the [runtime directory](../reference/runtime-paths.md), which belongs to
+one profile and one user. Two profiles share nothing.
+
+## The code
+
+The code is under `src/`:
+
+| Directory                           | What is in it                                                 |
+| ----------------------------------- | ------------------------------------------------------------- |
+| `main.blood`                        | The entry: which process or command to be. The version.       |
+| `ui/`, `state/`, `input/`, `theme/` | The interface: drawing, what it knows, keys and mouse, colors |
+| `git/`, `diff/`                     | Git and `gh`; patches, side-by-side rows, rendered Markdown   |
+| `settings/`, `usage/`               | The settings screen; quotas and usage history                 |
+| `daemon/`                           | The daemon                                                    |
+| `status/`                           | Tells from a screen what an assistant is doing                |
+| `hooks/`                            | Claude Code's hooks, naming tabs and branches                 |
+| `picker/`                            | The browser extension's door, and what a page may say         |
+| `ready/`                            | What each turn of an assistant changed                        |
+| `servers/`                          | The ports the tabs' programs listen on, and what they speak   |
+| `shortcut/`                         | The capture shortcut of macOS: its notation, and the helper   |
+| `tm/`                               | The terminal manager                                          |
+| `ipc/`                              | The messages between UI and daemon, and starting a daemon     |
+| `cli/`                              | Every command, completion, `doctor`, `update`                 |
+| `config/`                           | `aimux.toml`, keys, and the actions there are                 |
+| `catalog/`                          | The files aimux writes: projects, preferences, snippets       |
+| `core/`                             | Paths, processes, files, JSON                                 |
+
+Tests are in `*_tests.blood` beside what they test. `release/` holds what builds, installs and tries a
+release, `extension/` the Chrome extension, and `assets/` the sounds and sprites it ships.
+
+## A key press
+
+1. The UI reads it from the terminal and looks it up in the keymap of the current mode.
+2. In a terminal, a key that is not bound is encoded as the program expects and sent through the daemon
+   to the terminal manager, which writes it to the pseudo-terminal.
+3. The program answers. The terminal manager feeds the output to its emulator and sends the screen to
+   the daemon.
+4. The daemon passes it to every UI that shows this tab, and the UI draws what changed.
+
+## Assistant status
+
+The daemon reads the last lines of each assistant's screen and says whether it is working, waiting for
+an answer, or idle. The rules, one set per assistant, are adapted from
+[herdr](https://github.com/ogulcancelik/herdr). For Claude, the
+[hooks](../guide/claude-integration.md) are more exact, and win while they speak.
+
+## Protocol versions
+
+Each side opens with the version it speaks, declared in `ipc/` for the UI and in `tm/protocol.blood` for
+the terminal manager. Version 2.0 speaks those of 1.28 and 1.29, which is how a 2.0 daemon takes over the
+tabs of their terminal manager; one of an earlier version has to be restarted, and the UI offers to.
+
+A message that gains an optional member keeps the version. One that changes its meaning needs a new one,
+and a terminal manager that is left behind then has to be restarted, which ends its tabs.
+
+## Files
+
+- `aimux.toml` is yours. aimux reads it at start and never writes it.
+- `aimux.json`, `aimux-projects.json` and `aimux-snippets.json` are aimux's. They are
+  replaced whole, through a temporary file, so that a crash leaves the old or the new one.
+
+See [Config and state](../concepts/config-and-state.md).
+
+## The terminal emulator
+
+Panes are emulated by Blood's `vt`. Versions 1.x used xterm.js, and `vt` differs from it on a few points.
+`vt` follows xterm and Ghostty where xterm.js does not:
+
+- `CSI S` keeps the lines it scrolls off in the history, and `CSI T` fills with the current background.
+- A saved cursor is restored to its place on the screen, not to a line of the history.
+- Erasing while a wrap is pending clears the last cell; a tab there does not keep the wrap pending.
+- The line being typed reflows on a resize like any other.
+- History is counted in bytes: a tab keeps at least 1000 lines, and often more.
+- After part of a wrapped line is erased, the two may disagree on whether it is still one line.
+
+`vt` also implements the Kitty keyboard protocol, sixel and in-band resize. A pane does
+not offer them, because the UI cannot deliver them yet: `replies.blood` keeps `vt` from saying yes.
+
+## Pictures in panes
+
+What Claude Code 2.1.358 does, observed in a PTY with `src/tools/outer.blood` and transcripts opened by
+`claude --resume FILE`:
+
+- It draws thumbnails of the images the user attached **and** of those its tools return: what `Read` reads, and
+  what an MCP tool such as a browser screenshot answers. Only fullscreen (`tui: fullscreen`); in the classic
+  screen there is none of either kind.
+- It asks the terminal with a graphics query (`a=q`) and `CSI > q`. A terminal qualifies when it answers `OK` to the
+  first and calls itself `ghostty …` or `kitty…` to the second. `TERM` and `TERM_PROGRAM` do not matter.
+- `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` stands in for both answers, even inside tmux.
+  `CLAUDE_CODE_IMAGE_THUMBNAILS=0` turns thumbnails off, and so does `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
+- It sends a PNG already scaled down to the cells it takes (`a=T,U=1,q=2,f=100,p=1`), drawn by Unicode placeholders,
+  so a thumbnail is no source for a full-size view: that is in the transcript (`~/.claude/projects`).
+
+### How aimux draws them
+
+- The UI asks its terminal, once at start, whether it draws Kitty graphics, and tells the daemon
+  (`setPictures`), which tells the terminal manager. Until then, and with `panes.pictures = false`,
+  programs get no answer to their question. Inside tmux and the like it is not asked.
+- The terminal manager keeps the pictures: 32 MiB a tab (and as much of one still arriving), 192 MiB in
+  all, oldest dropped first. Its screens list them under names never used twice; the UI fetches each once,
+  in parts (`getPicture`). Older UIs and managers ignore all this and show blanks.
+- Files are read only when absolute, regular and not reached by a link in a temporary directory, or a PNG
+  elsewhere. Only files in a temporary directory named `tty-graphics-protocol` are deleted. Shared memory
+  is refused.
+- Pictures drawn by placeholders are drawn so again. Others are placed in the pieces nothing covers.
+- Sixel works too, as `vt` turns it into the same pictures. iTerm2's images do not, and of an animation
+  only the first frame shows.
+- For the UI, in `ui/pictures.blood`: `picture_at(u, x, y)`, and `hold_picture`, `pin_picture`,
+  `unpin_pictures`, `release_picture`. A pin counts lines as `Screen.viewport_y` does, which stops growing
+  once the scrollback is full: pin again when the screen changes.
+
+### The pictures of an assistant's tools
+
+- Classic screen: the `PostToolUse` hook keeps the picture (`captures/agent.blood`) and asks the daemon
+  whether there is room for it (`has_room`). If so it answers with a `systemMessage` of 8 lines a picture.
+  Each line carries a tag of 9 braille characters: which picture, which line of it, a checksum.
+  `ui/inline.blood` finds the tags on the screen at every frame, blanks them and pins the picture there, so
+  nothing has to be remembered when Claude scrolls, redraws or resumes.
+- Fullscreen: no lines are asked for. A click on Claude's thumbnail looks for its original (`original_of`):
+  both are averaged over the same grid, and where two originals differ the thumbnail has to side with one.
+  When it does not, the thumbnail itself is opened.
+- Without the hooks, the same pictures are read from the transcript when asked for.
+
+`sh release/pictures.sh AIMUX OUTER` checks it in a simulated terminal.
+
+`sh release/shortcut.sh AIMUX OUTER` checks captures from outside, and that no helper outlives its UI.

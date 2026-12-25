@@ -1,0 +1,80 @@
+/// Where a profile keeps its files, and the settings read from the environment.
+namespace aimux.paths
+
+pub shareable extern service Posix {
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
+    fn tcgetpgrp(fd: i32) -> i32 = "tcgetpgrp";
+    @target(os: "macos")
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: [u8]) -> i32 = "proc_pidinfo";
+    @target(os: "macos")
+    fn proc_listpids(kind: u32, of: u32, mut out: [u8]) -> i32 = "proc_listpids";
+    @target(os: "macos")
+    fn proc_pidfdinfo(pid: i32, fd: i32, flavor: i32, mut out: [u8]) -> i32 = "proc_pidfdinfo";
+    @target(os: "macos")
+    fn sysctl(name: [i32], @ptr mut out: [u8], mut size: u64, new: u64, new_size: u64) -> i32 = "sysctl";
+    fn getuid() -> u32 = "getuid";
+    @target(os: "macos")
+    fn getxattr(path: std.ffi.CStr, name: std.ffi.CStr, mut value: [u8], position: u32, options: i32) -> i64 fails { std.os.Errno } = "getxattr";
+}
+
+/// Tightens permissions where possible; the directory holding the socket is private either way.
+pub fn chmod(path: str, mode: u32) needs { Posix } {
+    provide { std.mem.Arena } {
+        let Ok(c) = try std.ffi.CStr.from_str(path) else { return }
+        let _ = (try Posix.chmod(c, mode)).ok()
+    }
+}
+
+/// A profile as it may appear in a path: lower case, anything unusual a single dash.
+pub fn sanitize_profile(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let lower = std.text.ascii_lower_str(name.trim())
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '_'
+        if plain {
+            out.push_byte(b)
+        } else if out.len() == 0 || out.view_of()[out.len() - 1] != '-' {
+            out.push_byte('-')
+        }
+    }
+    let text = out.to_str() ?? ""
+    let from: u64 = if text.starts_with("-") { 1 } else { 0 }
+    let to = if text.len() > from && text.ends_with("-") { text.len() - 1 } else { text.len() }
+    if to > from { text[from..to].clone() } else { "default" }
+}
+
+pub fn runtime_dir() -> str needs { std.sys.Env } {
+    let profile = profile()
+    let base = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if base.len() > 0 { return "$base/aimux-$profile" }
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/.local/state/aimux-$profile"
+}
+
+/// Creates `path` and its parents, readable by nobody else.
+pub fn ensure_private_dir(path: str) needs { std.sys.Fs, Posix } {
+    for i in 1..path.len() {
+        if path.byte(i) == '/' { std.sys.Fs.create_dir(path[0..i]) ?? () }
+    }
+    std.sys.Fs.create_dir(path) ?? ()
+    chmod(path, 448)
+}
+
+/// The active profile's name, from `AIMUX_PROFILE`, then `AIMUX_RUNTIME_PROFILE`, then `default`.
+pub fn profile() -> str needs { std.sys.Env } {
+    let named = std.sys.Env.var("AIMUX_PROFILE") ?? (std.sys.Env.var("AIMUX_RUNTIME_PROFILE") ?? "")
+    if named.len() == 0 { "default" } else { sanitize_profile(named) }
+}
+
+/// `~/.config/aimux/<profile>`: the user's config and the catalogs aimux keeps.
+pub fn config_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "~"
+    "$home/.config/aimux/${profile()}"
+}
+
+/// A setting in milliseconds; `fallback` when unset or not a number.
+pub fn env_ms(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    std.num.parse_u64(std.sys.Env.var(name) ?? "") ?? fallback
+}

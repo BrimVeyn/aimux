@@ -1,0 +1,121 @@
+/// Code in what an assistant prints, in the colours of aimux's theme. A line of code is known by the number before it,
+/// its language by the last file a tool was said to work on.
+namespace aimux.ui
+
+const TOOLS: [str; 7] = ["Read", "Update", "Edit", "Write", "MultiEdit", "Create", "NotebookEdit"]
+
+/// The file in `Update(src/a.ts)`.
+pub fn tool_file(text: str) -> Option<str> {
+    for tool in TOOLS {
+        let head = "$tool("
+        let from: u64 = 0
+        while true {
+            let at = from + (text[from..text.len()].find(head) ?? { break })
+            from = at + head.len()
+            if at > 0 && is_word(text.byte(at - 1)) { continue }
+            let n = text[from..text.len()].find(")") ?? { break }
+            if n > 0 { return .Some(text[from..from + n].trim().clone()) }
+        }
+    }
+    .None
+}
+
+priv fn is_word(b: u8) -> bool { b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+/// Where the number of a line of code starts, where the code does, and whether the line was added or removed.
+pub fn code_line(text: str) -> Option<(u64, u64, bool)> {
+    let start = blanks(text, 0)
+    let digits = start
+    while digits < text.len() && text.byte(digits) >= '0' && text.byte(digits) <= '9' { digits += 1 }
+    let code = blanks(text, digits)
+    if digits == start || code == digits { return .None }
+    if code < text.len() && (text.byte(code) == '+' || text.byte(code) == '-') {
+        let after = blanks(text, code + 1)
+        if after > code + 1 { return .Some((start, after, true)) }
+    }
+    .Some((start, code, false))
+}
+
+priv fn blanks(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    i
+}
+
+/// The lines of a screen with their code coloured again.
+fn Ui.recolored(mut u: Ui, tab: str, lines: Vec<aimux.ipc.Line>) -> Vec<aimux.ipc.Line> {
+    let inks = u.diff_inks()
+    let panel = said(u.palette().element)
+    let loud: Vec<u32> = [i.rgb() for i in [inks.keyword, inks.string, inks.comment, inks.number, inks.kind, inks.function]]
+    let width: i64 = 0
+    for l in lines { width = std.num.max(width, std.text.str_width(l.text()).to_i64()) }
+    let language = "ts"
+    for (id, known) in u.languages { if id == tab { language = known.clone() } }
+    let out: Vec<aimux.ipc.Line> = []
+    let spans: Vec<syntax.Span> = []
+    let lexer = syntax.start(aimux.diff.language("x.$language"))
+    let inside = false
+    for l in lines {
+        let text = l.text()
+        if tool_file(text) is .Some(path) {
+            let ext = std.path.extension(path) ?? ""
+            if ext != "" { language = ext.clone(); aimux.state.put(mut u.languages, tab, ext) }
+        }
+        let .Some((start, code, is_change)) = code_line(text) else {
+            inside = false
+            out.push(l.clone())
+            continue
+        }
+        if !inside { inside = true; lexer = syntax.start(aimux.diff.language("x.$language")) }
+        let back = if is_change { main_back(l) ?? panel } else { panel }
+        let row: Vec<aimux.ipc.Span> = []
+        let at: u64 = 0
+        // The number and the sign keep their ink: it says something.
+        for s in l.spans {
+            let end = std.num.min(at + s.text.len(), code)
+            for (from, to, bg) in [(at, std.num.min(end, start), panel), (std.num.max(at, start), end, back)] {
+                if from >= to { continue }
+                let piece = s.clone()
+                piece.text = text[from..to].clone()
+                piece.bg = bg
+                row.push(move piece)
+            }
+            at += s.text.len()
+            if at >= code { break }
+        }
+        let rest = text[code..text.len()]
+        syntax.lex_line(mut lexer, rest, mut spans)
+        for s in spans {
+            // Only what carries meaning stands out, or every name and brace would have a colour of its own.
+            let ink = inks.of(s.tone)
+            if !(loud.any { x => x == ink.rgb() }) { ink = inks.text }
+            row.push(aimux.ipc.Span { text: rest[s.start..s.end].clone(), fg: said(ink), bg: back })
+        }
+        let pad = ""
+        for _ in 0..width - std.text.str_width(text).to_i64() { pad.push(" ") }
+        if pad != "" { row.push(aimux.ipc.Span { text: pad, bg: back }) }
+        out.push(aimux.ipc.Line { spans: move row, wrapped: l.wrapped })
+    }
+    out
+}
+
+priv fn said(ink: aimux.theme.Ink) -> aimux.ipc.Color {
+    if ink.is_clear() { return .Default }
+    let c = ink.rgb()
+    .Rgb { r: (c >> 16 & 0xff).to_u8(), g: (c >> 8 & 0xff).to_u8(), b: (c & 0xff).to_u8() }
+}
+
+/// The surface most of a line's text is on.
+priv fn main_back(l: aimux.ipc.Line) -> Option<aimux.ipc.Color> {
+    let counts: Vec<(aimux.ipc.Color, u64)> = []
+    for s in l.spans {
+        if s.bg is .Default || s.text.trim().len() == 0 { continue }
+        let known = false
+        for i in 0..counts.len() { if counts[i].0 == s.bg { counts[i].1 += s.text.len(); known = true } }
+        if !known { counts.push((s.bg, s.text.len())) }
+    }
+    let best: Option<aimux.ipc.Color> = .None
+    let most: u64 = 0
+    for (c, n) in counts { if n > most { most = n; best = .Some(c) } }
+    best
+}

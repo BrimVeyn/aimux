@@ -1,0 +1,467 @@
+/// The pictures an assistant's tools answered: screenshots of a browser, images it read. They come from
+/// two places: Claude's hooks, which hand them over as they are taken, and the conversation Claude
+/// keeps on disk, which has them all.
+///
+/// Both know a picture by the call that answered it, so its number is made from that and is the same
+/// wherever it was found. Copies are kept in a private directory, a bounded number of them.
+namespace aimux.captures
+
+/// Marks made of these survive where they are printed: every one is as wide as a letter, and Claude's
+/// screen leaves them be. See `tag`.
+const BRAILLE: u32 = 0x2800
+const TAG_START: [u32; 2] = [0x28f6, 0x28c9]
+const TAG_LENGTH: u64 = 9
+pub const TAG_WIDTH: i64 = 9
+/// The lines kept free in a conversation, as many as Claude gives its own thumbnails.
+pub const ROWS: u64 = 8
+
+pub const AGENT_KEPT: u64 = 200
+const AGENT_BYTES: u64 = 314572800
+/// Looked at in a conversation, newest first. Real ones have a thousand.
+const LOOKED_AT: u64 = 400
+/// Copied out of it for the gallery.
+pub const SHOWN_OF_ONE: u64 = 60
+/// The most one call may bring.
+const PER_CALL: u64 = 8
+const LONGEST_LINE: u64 = 67108864
+
+pub fn agent_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? "."}/.local/state/aimux-${aimux.paths.profile()}/agent-pictures" }
+
+/// The number of the `n`th picture a tool call answered: 40 bits.
+pub fn picture_id(call: str, n: u64) -> u64 { std.hash.xxh64(std.bytes.of_str("$call/$n"), 0) & 0xffffffffff }
+
+// In the conversation -----------------------------------------------------------------------------
+
+/// What stands at the start of each free line: which picture, and which line of it. Any one line is
+/// enough to place the whole, so it holds when part has scrolled away.
+pub fn tag(id: u64, row: u64) -> str {
+    let out = std.text.Builder.new()
+    for c in TAG_START { out.push_str(std.text.from_scalar(c)) }
+    let sum = row
+    out.push_str(std.text.from_scalar(BRAILLE + row.to_u32()))
+    for i in 0..5u64 {
+        let b = id >> (8 * (4 - i)) & 255
+        sum += b * (i + 3)
+        out.push_str(std.text.from_scalar(BRAILLE + b.to_u32()))
+    }
+    out.push_str(std.text.from_scalar(BRAILLE + (sum & 255).to_u32()))
+    out.finish()
+}
+
+/// The tag on a line of a screen: the picture, the line of it, and the column it starts at.
+pub fn read_tag(line: str) -> Option<(u64, u64, u64)> {
+    // Asked of every line of every frame.
+    if !line.contains("⣶⣉") { return .None }
+    let all: Vec<u32> = []
+    let next: u64 = 0
+    while next < line.len() {
+        let c = std.text.decode_char(line, next)
+        let scalar: u32 = c.c
+        all.push(scalar)
+        next += c.len
+    }
+    for at in 0..all.len() {
+        if all[at] != TAG_START[0] { continue }
+        if at + TAG_LENGTH > all.len() || all[at + 1] != TAG_START[1] { return .None }
+        let bytes: Vec<u64> = []
+        for i in at + 2..at + TAG_LENGTH {
+            if all[i] < BRAILLE || all[i] > BRAILLE + 255 { return .None }
+            bytes.push((all[i] - BRAILLE).to_u64())
+        }
+        let id: u64 = 0
+        let sum = bytes[0]
+        for i in 0..5u64 { id = id << 8 | bytes[i + 1]; sum += bytes[i + 1] * (i + 3) }
+        if sum & 255 != bytes[6] || bytes[0] >= ROWS { return .None }
+        // All before it is narrow: an indent.
+        return .Some((id, bytes[0], at))
+    }
+    .None
+}
+
+/// What the hook has Claude print: a word, then the lines the picture goes on.
+pub fn rows_message(ids: Vec<u64>) -> str {
+    let lines: Vec<str> = [if ids.len() == 1 { "image" } else { "${ids.len()} images" }]
+    for id in ids { for row in 0..ROWS { lines.push(tag(id, row)) } }
+    std.text.join(lines, "\n")
+}
+
+// Finding them ------------------------------------------------------------------------------------
+
+/// The pictures in what a tool answered, in base64. `Read` has a shape of its own; other tools answer
+/// blocks, in the way of the API or in that of MCP.
+pub fn pictures_in(answer: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    gather(answer, 0, mut out)
+    out
+}
+
+priv fn gather(v: std.json.Value, depth: u64, mut out: Vec<str>) {
+    if depth > 4 || out.len() >= PER_CALL { return }
+    for x in aimux.json.items(v) { gather(x, depth + 1, mut out) }
+    if !v.is_object() { return }
+    if aimux.json.get_text(v, "type") == .Some("image") {
+        let data = aimux.json.get_text(aimux.json.get(v, "file"), "base64") ?? (aimux.json.get_text(aimux.json.get(v, "source"), "data") ?? (aimux.json.get_text(v, "data") ?? ""))
+        if data != "" && out.len() < PER_CALL { out.push(data) }
+        return
+    }
+    gather(aimux.json.get(v, "content"), depth + 1, mut out)
+}
+
+/// One found in a conversation.
+pub struct Spotted {
+    pub id: u64,
+    pub at: i64,
+    pub data: str,
+    /// The user attached it, rather than a tool answering it.
+    pub attached: bool = false,
+}
+
+/// The pictures a line of a conversation has: those a tool answered, and those the user attached.
+pub fn spotted_in(line: [u8]) -> Vec<Spotted> {
+    let out: Vec<Spotted> = []
+    if !may_have(line) { return out }
+    let text: Option<str> = try std.text.from_utf8_slice(line)
+    let v = std.json.Value.parse(text ?? "") ?? { return out }
+    if aimux.json.get_text(v, "type") != .Some("user") { return out }
+    let at = aimux.usage.parse_ms(aimux.json.get_text(v, "timestamp") ?? "") ?? 0
+    let given: u64 = 0
+    for block in aimux.json.items(aimux.json.get(aimux.json.get(v, "message"), "content")) {
+        if aimux.json.get_text(block, "type") == .Some("image") {
+            let line_id = aimux.json.get_text(v, "uuid") ?? ""
+            for data in pictures_in(block) { out.push(Spotted { id: picture_id(line_id, given), at, data: data.clone(), attached: true }); given += 1 }
+            continue
+        }
+        if aimux.json.get_text(block, "type") != .Some("tool_result") { continue }
+        let call = aimux.json.get_text(block, "tool_use_id") ?? { continue }
+        let found = pictures_in(aimux.json.get(block, "content"))
+        for n in 0..found.len() { out.push(Spotted { id: picture_id(call, n), at, data: found[n].clone() }) }
+    }
+    out
+}
+
+/// Said by the bytes alone, as a conversation is mostly other things.
+priv fn may_have(line: [u8]) -> bool {
+    line.len() < LONGEST_LINE && line.len() > 200 && std.bytes.find(line, 0, line.len(), "\"image\"") < line.len()
+}
+
+/// Goes through the pictures of a conversation, newest first, until `each` says it is enough.
+/// Whether all of them were seen.
+pub fn look_back(path: str, each: (Spotted) -> bool) -> bool needs { std.sys.Fs } {
+    let places: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    try {
+        aimux.usage.each_line(path) { line =>
+            if may_have(line) { places.push((at, line.len())) }
+            at += line.len() + 1
+        }?
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let seen: u64 = 0
+        let i = places.len()
+        while i > 0 {
+            i -= 1
+            if seen >= LOOKED_AT { return false }
+            let line = std.sys.Fs.read_exact_at(fd, places[i].0, places[i].1)?
+            let found = spotted_in(line.view_of())
+            let k = found.len()
+            while k > 0 {
+                k -= 1
+                seen += 1
+                if !each(found[k]) { return true }
+            }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+// Keeping them ------------------------------------------------------------------------------------
+
+priv fn hex(id: u64) -> str {
+    let out = ""
+    for i in 0..10u64 { out.push(std.text.from_scalar(std.enc.hex_digit_lower(id >> (4 * (9 - i)) & 15).to_u32())) }
+    out
+}
+
+/// A tab's id as part of a file name.
+pub fn file_part(tab: str) -> str {
+    let out = ""
+    for i in 0..tab.len() {
+        let b = tab.byte(i)
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_'
+        out.push(if plain { std.text.from_scalar(b.to_u32()) } else { "_" })
+    }
+    out
+}
+
+/// Writes one down, unless it is there. Its name says when it was taken, for whom, and its number.
+pub fn keep(dir: str, tab: str, s: Spotted) -> Option<str> needs { std.sys.Fs, aimux.paths.Posix } {
+    write_picture(dir, "${s.at}~${file_part(tab)}~${hex(s.id)}", s.data)
+}
+
+/// Writes a picture under a name without its extension, once.
+priv fn write_picture(dir: str, name: str, data: str) -> Option<str> needs { std.sys.Fs, aimux.paths.Posix } {
+    let read: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)
+    let bytes = read ?? { return .None }
+    if bytes.len() < 12 { return .None }
+    let ext = if is_common(bytes.view_of()) { extension_of(bytes.view_of()) } else if bytes.view_of()[8..12] == std.bytes.of_str("WEBP") { ".webp" } else { return .None }
+    aimux.paths.ensure_private_dir(dir)
+    let path = "$dir/$name$ext"
+    if aimux.files.exists(path) { return .Some(path) }
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch { std.sys.IoError { .. } => return .None }
+    aimux.paths.chmod(path, 384)
+    .Some(path)
+}
+
+/// Those kept, newest first; of one tab, or of all when `tab` is empty.
+pub fn list_agent(dir: str, tab: str) -> Vec<Capture> needs { std.sys.Fs } {
+    let out: Vec<Capture> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let parts = e.name.split("~")
+        if parts.len() != 3 || !(e.kind is .File) || tab != "" && parts[1] != file_part(tab) { continue }
+        let at = std.num.parse_i64(parts[0]) ?? { continue }
+        let stat = std.sys.Fs.stat("$dir/${e.name}") ?? { continue }
+        out.push(Capture { path: "$dir/${e.name}", kind: .Picture, at, size: stat.len, own: true, tab: parts[1].clone() })
+    }
+    // Found by the hook and again in the conversation: the same picture.
+    out.sort_by { a, b => b.at.cmp(a.at) }
+    let seen: Vec<str> = []
+    out.retain { c => {
+        let id = id_text(c.path)
+        if seen.contains(id) { false } else { seen.push(id); true }
+    } }
+    out
+}
+
+priv fn id_text(path: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    let parts = name.split("~")
+    if parts.len() == 3 && parts[2].len() > 10 { parts[2][0..10].clone() } else { "" }
+}
+
+pub fn has_id(path: str, id: u64) -> bool { id_text(path) == hex(id) }
+
+priv fn is_among(all: Vec<Capture>, id: u64) -> bool {
+    for c in all { if has_id(c.path, id) { return true } }
+    false
+}
+
+pub fn prune_agent(dir: str, now: i64) needs { std.sys.Fs } {
+    let all: Vec<(i64, str)> = []
+    let sizes: Vec<(i64, u64, str)> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let path = "$dir/${e.name}"
+        let stat = std.sys.Fs.lstat(path) ?? { continue }
+        if !(stat.kind is .File) { continue }
+        let at = stat.modified.ns / 1000000
+        all.push((at, path.clone()))
+        sizes.push((at, stat.len, path))
+    }
+    sizes.sort_by { a, b => b.0.cmp(a.0) }
+    let total: u64 = 0
+    let out = beyond(all, now, AGENT_KEPT)
+    for s in sizes { total += s.1; if total > AGENT_BYTES && !out.contains(s.2) { out.push(s.2.clone()) } }
+    for path in out { std.sys.Fs.remove(path) ?? () }
+}
+
+// Whose conversation ------------------------------------------------------------------------------
+
+/// The hook knows which conversation a tab is in even after `/clear` or `/resume`, and leaves word.
+pub fn note_transcript(dir: str, tab: str, path: str) needs { std.sys.Fs, aimux.paths.Posix } {
+    let file = "$dir/${file_part(tab)}.conversation"
+    if path == "" || aimux.files.read(file) == .Some(path.clone()) { return }
+    aimux.paths.ensure_private_dir(dir)
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(path)) ?? ()
+    aimux.paths.chmod(file, 384)
+}
+
+pub fn transcript_of(dir: str, tab: str, session: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let top = "${aimux.usage.claude_home()}/projects"
+    let told = aimux.files.read("$dir/${file_part(tab)}.conversation") ?? ""
+    if told.starts_with("$top/") && told.ends_with(".jsonl") && !told.contains("/../") && aimux.files.exists(told) { return .Some(told) }
+    let id = session.clone() ?? ""
+    if id == "" || id.contains("/") { return .None }
+    for e in std.sys.Fs.list(top) ?? [] { if aimux.files.exists("$top/${e.name}/$id.jsonl") { return .Some("$top/${e.name}/$id.jsonl") } }
+    .None
+}
+
+/// Brings the newest pictures of a tab's conversation in, and those the hook kept. Whether there is a
+/// conversation to look in.
+pub fn pictures_of(tab: str, session: Option<str>) -> (Vec<Capture>, bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, aimux.paths.Posix } {
+    let dir = agent_dir()
+    let from = transcript_of(dir, tab, session)
+    if from is .Some(path) {
+        let there = list_agent(dir, tab)
+        let n: u64 = 0
+        let _ = look_back(path) { s =>
+            if s.attached { return true }
+            if !is_among(there, s.id) { let _ = keep(dir, tab, s) }
+            n += 1
+            n < SHOWN_OF_ONE
+        }
+    }
+    prune_agent(dir, aimux.ids.now_ms())
+    (list_agent(dir, tab), from is .Some(_))
+}
+
+/// The picture of that number, wherever it is.
+pub fn picture_by_id(tab: str, session: Option<str>, id: u64) -> Option<str> needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } {
+    let dir = agent_dir()
+    for c in list_agent(dir, "") { if has_id(c.path, id) { return .Some(c.path.clone()) } }
+    let path = transcript_of(dir, tab, session) ?? { return .None }
+    let out: Option<str> = .None
+    let _ = look_back(path) { s =>
+        if s.id != id { return true }
+        out = keep(dir, tab, s)
+        false
+    }
+    out
+}
+
+// Telling a picture by its thumbnail --------------------------------------------------------------
+
+/// A picture as a few evenly spaced colours, each the mean of the pixels it stands for. How a thumbnail
+/// was scaled hardly moves those, while a word that changed does.
+pub struct Look { pub across: u64, pub down: u64, pub colors: Vec<u8> }
+
+const ACROSS: u64 = 64
+/// How far a colour may be off, of 255: at hard edges the ways to scale differ by about this much.
+const CLOSE: i64 = 24
+/// Two originals differ where their colours are further apart than this.
+const TELLING: i64 = 4
+
+/// How much of each pixel along a side belongs to a cell, in 256ths: the first pixel, then the shares.
+priv fn shares(cell: u64, cells: u64, size: u64) -> (u64, Vec<u64>) {
+    let from = cell * size * 256 / cells
+    let to = std.num.max(from + 1, (cell + 1) * size * 256 / cells)
+    let out: Vec<u64> = []
+    for p in from / 256..(to + 255) / 256 { out.push(std.num.min(to, (p + 1) * 256) - std.num.max(from, p * 256)) }
+    (from / 256, out)
+}
+
+pub fn look_of(p: image.Image, across: u64, down: u64) -> Look {
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let columns: Vec<(u64, Vec<u64>)> = [shares(x, across, w) for x in 0..across]
+    let colors: Vec<u8> = []
+    for y in 0..down {
+        let (top, rows) = shares(y, down, h)
+        for x in 0..across {
+            let left = columns[x].0
+            let sum: [u64; 3] = [0, 0, 0]
+            let all: u64 = 0
+            for r in 0..rows.len() {
+                for c in 0..columns[x].1.len() {
+                    let share = rows[r] * columns[x].1[c]
+                    let i = ((top + r) * w + left + c) * 4
+                    // What shows through is taken for black in both.
+                    let a = share * p.pixels[i + 3].to_u64()
+                    for k in 0..3 { sum[k] += p.pixels[i + k].to_u64() * a / 255 }
+                    all += share
+                }
+            }
+            for k in 0..3 { colors.push((sum[k] / std.num.max(1, all)).to_u8()) }
+        }
+    }
+    Look { across, down, colors }
+}
+
+/// The largest difference between two, and the sum of them all. `None` when they are not of one shape.
+pub fn apart(a: Look, b: Look) -> Option<(i64, i64)> {
+    if a.colors.len() != b.colors.len() || a.across != b.across { return .None }
+    let most: i64 = 0
+    let sum: i64 = 0
+    for i in 0..a.colors.len() {
+        let d = distance(a.colors[i], b.colors[i])
+        most = std.num.max(most, d)
+        sum += d
+    }
+    .Some((most, sum))
+}
+
+/// Whether two sizes are of one shape, given that a thumbnail is a whole number of pixels.
+pub fn alike(w: u64, h: u64, thumb_w: u64, thumb_h: u64) -> bool {
+    let a = w * thumb_h
+    let b = h * thumb_w
+    let off = if a > b { a - b } else { b - a }
+    off <= std.num.max(w, h) + std.num.max(a, b) / 60
+}
+
+/// Whether the thumbnail is of `a` rather than `b`, going by the places where those two differ: elsewhere
+/// both are off by the same.
+priv fn tells(thumb: Look, a: Look, b: Look) -> bool {
+    let to_a: i64 = 0
+    let to_b: i64 = 0
+    for i in 0..thumb.colors.len() {
+        if distance(a.colors[i], b.colors[i]) <= TELLING { continue }
+        to_a += distance(thumb.colors[i], a.colors[i])
+        to_b += distance(thumb.colors[i], b.colors[i])
+    }
+    to_b > 0 && to_a * 5 <= to_b * 3
+}
+
+priv fn distance(a: u8, b: u8) -> i64 { if a > b { (a - b).to_i64() } else { (b - a).to_i64() } }
+
+/// The one of `all` a thumbnail was made from; `None` when none is, or when two could be.
+pub fn best_of(thumb: Look, all: Vec<(Look, u64)>) -> Option<u64> {
+    let best: Option<(u64, i64)> = .None
+    for i in 0..all.len() {
+        let (most, sum) = apart(thumb, all[i].0) ?? { continue }
+        if most <= CLOSE && (best is .None || best is .Some(b) && sum < b.1) { best = .Some((i, sum)) }
+    }
+    let .Some((at, _)) = best else { return .None }
+    for i in 0..all.len() {
+        // The same picture answered twice is no doubt.
+        if i == at || all[i].1 == all[at].1 { continue }
+        let (most, _) = apart(thumb, all[i].0) ?? { continue }
+        if most <= CLOSE && !tells(thumb, all[at].0, all[i].0) { return .None }
+    }
+    .Some(at)
+}
+
+/// Those that could be the original, and where each is from.
+priv struct Pool {
+    across: u64,
+    down: u64,
+    width: u64,
+    height: u64,
+    looks: Vec<(Look, u64)> = [],
+    from: Vec<(str, Option<Spotted>)> = [],
+}
+
+priv fn Pool.take(mut p: Pool, bytes: [u8], path: str, move s: Option<Spotted>) {
+    let caps = image.Caps { max_pixels: 100000000 }
+    let .Some(h) = image.probe(bytes, caps) else { return }
+    if !alike(h.w.to_u64(), h.h.to_u64(), p.width, p.height) { return }
+    let made: Option<image.Image> = try image.decode(bytes, caps)
+    let whole = made ?? { return }
+    p.looks.push((look_of(whole, p.across, p.down), std.hash.xxh64(bytes, 0)))
+    p.from.push((path.clone(), move s))
+}
+
+priv fn Pool.take_spotted(mut p: Pool, s: Spotted) {
+    for f in p.from { if has_id(f.0, s.id) { return } }
+    let read: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(s.data).view_of(), .Standard)
+    if read is .Some(b) { p.take(b.view_of(), "", .Some(Spotted { id: s.id, at: s.at, data: s.data.clone(), attached: s.attached })) }
+}
+
+/// The original of a thumbnail Claude drew in a tab.
+pub fn original_of(dir: str, tab: str, transcript: Option<str>, thumb: image.Image) -> Option<str> needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } {
+    let (w, h) = (thumb.w.to_u64(), thumb.h.to_u64())
+    let across = std.num.max(1, std.num.min(ACROSS, w))
+    let down = std.num.max(1, std.num.min(ACROSS, (across * h + w / 2) / w))
+    let pool = Pool { across, down, width: w, height: h }
+    for c in list_agent(dir, tab) {
+        let read: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(c.path, LONGEST_LINE)
+        if read is .Some(b) { pool.take(b.view_of(), c.path, .None) }
+    }
+    if transcript is .Some(path) {
+        let _ = look_back(path) { s =>
+            pool.take_spotted(s)
+            true
+        }
+    }
+    let at = best_of(look_of(thumb, across, down), pool.looks) ?? { return .None }
+    let (path, found) = pool.from.try_remove(at) ?? { return .None }
+    let .Some(s) = found else { return .Some(path) }
+    // The user's own goes among the user's own.
+    if s.attached { write_picture(own_dir(), "attached-${hex(s.id)}", s.data) } else { keep(dir, tab, s) }
+}

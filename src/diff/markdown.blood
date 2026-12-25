@@ -1,0 +1,494 @@
+/// A Markdown document as the pieces a diff compares and a terminal draws: one heading, one paragraph,
+/// one list item, one code block, one table. Lists are flattened to items with a depth, so an edit deep
+/// inside one changes a single item.
+namespace aimux.diff
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Style {
+    pub strong: bool = false,
+    pub em: bool = false,
+    pub del: bool = false,
+    pub code: bool = false,
+    pub link: bool = false,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Span { pub style: Style, pub text: str }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum UnitKind { Code, Heading, Html, Image, Item, Paragraph, Rule, Table }
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Align { None, Left, Center, Right }
+
+@derive(std.Json, Eq, Show)
+pub struct Unit {
+    pub kind: UnitKind,
+    /// How many list items it is inside of.
+    pub indent: u64 = 0,
+    /// Inside a quote.
+    pub quote: bool = false,
+    /// A heading's level.
+    pub level: u64 = 0,
+    /// What a list item starts with: `•`, `3.`, `☐`, `☑`.
+    pub marker: str = "",
+    /// The text of a heading, an item or a paragraph.
+    pub spans: Vec<Span> = [],
+    /// A code block's language and lines, or HTML as it is written.
+    pub lang: str = "",
+    pub lines: Vec<str> = [],
+    /// An image's address; its description is in `lines`.
+    pub src: str = "",
+    /// A table's rows of cells, the first one its header.
+    pub rows: Vec<Vec<Vec<Span>>> = [],
+    pub align: Vec<Align> = [],
+}
+
+pub fn is_markdown(path: str) -> bool {
+    let p = std.text.ascii_lower_str(path)
+    p.ends_with(".md") || p.ends_with(".markdown")
+}
+
+pub fn plain_text(spans: Vec<Span>) -> str {
+    let out = std.text.Builder.new()
+    for s in spans { out.push_str(s.text) }
+    out.finish()
+}
+
+/// Inline text being read: its spans so far, and the images when it holds nothing else.
+priv struct Reading {
+    priv spans: Vec<Span> = [],
+    priv images: Vec<(str, str)> = [],
+    priv only_images: bool = true,
+    priv strong: u64 = 0,
+    priv em: u64 = 0,
+    priv del: u64 = 0,
+    priv link: u64 = 0,
+    /// The address and the description of the image being read.
+    priv image: u64 = 0,
+    priv src: str = "",
+    priv alt: str = "",
+}
+
+priv fn Reading.put(mut r: Reading, text: str, code: bool, link: bool) {
+    if text.len() == 0 { return }
+    let style = Style { strong: r.strong > 0, em: r.em > 0, del: r.del > 0, code, link: link || r.link > 0 }
+    let n = r.spans.len()
+    if n > 0 && r.spans[n - 1].style == style { r.spans[n - 1].text.push(text) } else { r.spans.push(Span { style, text: text.clone() }) }
+}
+
+priv fn Reading.take(mut r: Reading, e: md.Inline) {
+    if r.image > 0 {
+        match e {
+            .Text { text } | .Code { text } => r.alt.push(std.text.from_utf8_lossy(text))
+            .Break { .. } => r.alt.push("\n")
+            .Image { .. } => { r.image += 1 }
+            .EndImage => {
+                r.image -= 1
+                if r.image == 0 {
+                    r.put("[${if r.alt.len() == 0 { "image" } else { r.alt.clone() }}]", false, true)
+                    r.images.push((r.src.clone(), r.alt.clone()))
+                }
+            }
+            _ => ()
+        }
+        return
+    }
+    match e {
+        .Text { text } => {
+            let s = std.text.from_utf8_lossy(text)
+            if s.trim().len() > 0 { r.only_images = false }
+            r.put(s, false, false)
+        }
+        .Break { .. } => r.put("\n", false, false)
+        .Image { dest, .. } => {
+            r.image = 1
+            r.src = std.text.from_utf8_lossy(dest)
+            r.alt = ""
+        }
+        .EndImage => ()
+        _ => {
+            r.only_images = false
+            match e {
+                .Code { text } => r.put(std.text.from_utf8_lossy(text), true, false)
+                .Html { text } => r.put(std.text.from_utf8_lossy(text), false, false)
+                .Autolink { text, .. } => r.put(std.text.from_utf8_lossy(text), false, true)
+                .Open { tag } => match tag { .Em => { r.em += 1 }, .Strong => { r.strong += 1 }, .Del => { r.del += 1 } }
+                .Close { tag } => match tag { .Em => { r.em -= 1 }, .Strong => { r.strong -= 1 }, .Del => { r.del -= 1 } }
+                .Link { .. } => { r.link += 1 }
+                .EndLink => { r.link -= 1 }
+                _ => ()
+            }
+        }
+    }
+}
+
+priv fn split_lines(text: str) -> Vec<str> {
+    let body = text[0..text.len() - (if text.ends_with("\n") { 1 } else { 0 })].clone()
+    let out: Vec<str> = []
+    for l in body.split("\n") { out.push(l.clone()) }
+    out
+}
+
+priv fn table(source: [u8], columns: [md.TableColumn], layout: md.TableLayout, mut inlines: md.Inlines) -> Unit {
+    let u = Unit { kind: .Table }
+    let head: Vec<Vec<Span>> = []
+    for c in layout.start..layout.end {
+        let r = Reading {}
+        inlines.parse_cell(columns[c].cell.slice(source)) { e => r.take(e) }
+        head.push(r.spans)
+        u.align.push(match columns[c].align { .Left => .Left, .Center => .Center, .Right => .Right, _ => .None })
+    }
+    let wide = head.len()
+    u.rows.push(head)
+    let at = layout.body
+    while at < source.len {
+        let nl = std.bytes.find_byte(source, at, source.len, '\n')
+        let row = source[at..nl]
+        at = nl + 1
+        if row.len == 0 { continue }
+        let cells: Vec<md.Span> = []
+        md.split_table_row(row, mut cells)
+        let out: Vec<Vec<Span>> = []
+        for c in 0..wide {
+            let r = Reading {}
+            if c < cells.len() { inlines.parse_cell(cells[c].slice(row)) { e => r.take(e) } }
+            out.push(r.spans)
+        }
+        u.rows.push(out)
+    }
+    u
+}
+
+/// Cuts a document into its units.
+pub fn units(markdown: str) -> Vec<Unit> {
+    let out: Vec<Unit> = []
+    let indent: u64 = 0
+    let quotes: u64 = 0
+    // The item whose own line is still to come.
+    let open_item = false
+    md.parse_events(markdown, .Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len {
+            let first = open_item
+            open_item = false
+            let u = Unit { kind: .Rule, indent, quote: quotes > 0 }
+            match batch.events[i] {
+                .Quote { count } => { quotes += count }
+                .EndQuote { count } => { quotes -= count }
+                .EndItem => { indent -= 1 }
+                .EndList { count, .. } => { indent -= count }
+                .Item { kind, task, .. } => {
+                    u.kind = .Item
+                    u.marker = match task {
+                        .Checked => "☑",
+                        .Unchecked => "☐",
+                        .None => match kind { .Bullet => "•", .Ordered { start } => "$start." },
+                    }
+                    out.push(u)
+                    indent += 1
+                    open_item = true
+                }
+                .Heading { level, text } => {
+                    let r = Reading {}
+                    inlines.parse(text.slice(batch.text)) { e => r.take(e) }
+                    u.kind = .Heading
+                    u.level = level
+                    u.spans = r.spans
+                    out.push(u)
+                }
+                .Para { text, .. } => {
+                    let r = Reading {}
+                    inlines.parse(text.slice(batch.text)) { e => r.take(e) }
+                    if first {
+                        // What an item says on its own line is the item.
+                        let last = out.len() - 1
+                        out[last].spans = r.spans
+                    } else if r.only_images && r.images.len() > 0 {
+                        for image in r.images {
+                            out.push(Unit { kind: .Image, indent, quote: quotes > 0, src: image.0.clone(), lines: [image.1.clone()] })
+                        }
+                    } else {
+                        u.kind = .Paragraph
+                        u.spans = r.spans
+                        out.push(u)
+                    }
+                }
+                .Rule => out.push(u)
+                .Code { info, text } => {
+                    u.kind = .Code
+                    let name = std.text.from_utf8_lossy(info.slice(batch.text))
+                    u.lang = (name.trim().split_whitespace().get_cloned(0) ?? "")
+                    u.lines = split_lines(std.text.from_utf8_lossy(text.slice(batch.text)))
+                    out.push(u)
+                }
+                .Raw { text } => {
+                    let html = std.text.from_utf8_lossy(text.slice(batch.text)).trim_end().clone()
+                    if html.len() > 0 {
+                        u.kind = .Html
+                        u.lines = split_lines(html)
+                        out.push(u)
+                    }
+                }
+                .Table { text, layout } => {
+                    let t = table(text.slice(batch.text), batch.columns, layout, mut inlines)
+                    t.indent = indent
+                    t.quote = quotes > 0
+                    out.push(t)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What a unit says, for judging how alike two are.
+priv fn Unit.words(u: Unit) -> Vec<str> {
+    let text = match u.kind {
+        .Heading | .Item | .Paragraph => plain_text(u.spans),
+        .Image => "${std.text.join(u.lines, " ")} ${u.src}",
+        .Table => {
+            let cells: Vec<str> = []
+            for row in u.rows { for cell in row { cells.push(plain_text(cell)) } }
+            std.text.join(cells, " ")
+        }
+        _ => std.text.join(u.lines, " "),
+    }
+    let lower = std.text.lower(text)
+    let out: Vec<str> = []
+    let from: Option<u64> = .None
+    for i in 0..=lower.len() {
+        let b: u8 = if i < lower.len() { lower.byte(i) } else { ' ' }
+        if b == '_' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' {
+            if from is .None { from = .Some(i) }
+        } else if from is .Some(at) {
+            out.push(lower[at..i].clone())
+            from = .None
+        }
+    }
+    out
+}
+
+/// Below this a removed unit and an added one are a replacement, not an edit: marking the few words
+/// they share would say they are related when they are not.
+const MIN_LIKENESS: f64 = 0.35
+
+/// From 0 to 1, how many of their words two units share.
+pub fn likeness(a: Unit, b: Unit) -> f64 {
+    let wa = a.words()
+    let wb = b.words()
+    if wa.len() == 0 && wb.len() == 0 { return 1.0 }
+    let counts: Map<str, i64> = Map.new()
+    for w in wa { counts.insert(w.clone(), (counts.lookup_str(w) ?? 0) + 1) }
+    let shared: u64 = 0
+    for w in wb {
+        let c = counts.lookup_str(w) ?? 0
+        if c > 0 {
+            shared += 1
+            counts.insert(w.clone(), c - 1)
+        }
+    }
+    (2 * shared).to_f64() / (wa.len() + wb.len()).to_f64()
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Change { Same, Modified, Added, Removed }
+
+/// One row of a compared document. `old` and `new` are set as the change says.
+@derive(std.Json, Eq, Show)
+pub struct Entry {
+    pub change: Change,
+    pub old: Option<Unit> = .None,
+    pub new: Option<Unit> = .None,
+}
+
+/// Within a changed run, pairs each removed unit with the next added one it resembles, both sides in
+/// order. A removal without a pair goes ahead of the addition that follows it, but never past the next
+/// pair; an addition that carries on what was just put out (one more item of a list) stays with it.
+priv fn pair_run(removed: Vec<Unit>, added: Vec<Unit>, mut out: Vec<Entry>) {
+    let pair: Vec<Option<u64>> = Vec.filled(added.len(), .None)
+    let next: u64 = 0
+    for r in 0..removed.len() {
+        for a in next..added.len() {
+            if removed[r].kind == added[a].kind && removed[r].level == added[a].level && likeness(removed[r], added[a]) >= MIN_LIKENESS {
+                pair[a] = .Some(r)
+                next = a + 1
+                break
+            }
+        }
+    }
+    let put: u64 = 0
+    let last: Option<UnitKind> = .None
+    for a in 0..added.len() {
+        if pair[a] is .Some(_) || last != .Some(added[a].kind) {
+            let until = removed.len()
+            for k in a..added.len() {
+                if pair[k] is .Some(r) {
+                    until = r
+                    break
+                }
+            }
+            while put < until {
+                out.push(Entry { change: .Removed, old: .Some(removed[put].clone()) })
+                put += 1
+            }
+        }
+        if pair[a] is .Some(r) {
+            out.push(Entry { change: .Modified, old: .Some(removed[r].clone()), new: .Some(added[a].clone()) })
+            put = r + 1
+        } else { out.push(Entry { change: .Added, new: .Some(added[a].clone()) }) }
+        last = .Some(added[a].kind)
+    }
+    while put < removed.len() {
+        out.push(Entry { change: .Removed, old: .Some(removed[put].clone()) })
+        put += 1
+    }
+}
+
+priv fn keys(all: Vec<Unit>) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in all { out.push(std.json.encode(u)) }
+    out
+}
+
+pub fn compare_units(before: Vec<Unit>, after: Vec<Unit>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let removed: Vec<Unit> = []
+    let added: Vec<Unit> = []
+    for s in script(keys(before), keys(after)) {
+        match s.op {
+            .Del => removed.push(before[s.a].clone())
+            .Add => added.push(after[s.b].clone())
+            .Same => {
+                pair_run(removed, added, mut out)
+                removed = []
+                added = []
+                out.push(Entry { change: .Same, old: .Some(before[s.a].clone()), new: .Some(after[s.b].clone()) })
+            }
+        }
+    }
+    pair_run(removed, added, mut out)
+    out
+}
+
+/// Both versions of a file, from a diff that shows the whole of it.
+pub fn Patch.sides(p: Patch) -> (str, str) {
+    let old = std.text.Builder.new()
+    let new = std.text.Builder.new()
+    for i in 0..p.old.len() {
+        if i > 0 { old.push_str("\n") }
+        old.push_str(p.old_line(i))
+    }
+    for i in 0..p.new.len() {
+        if i > 0 { new.push_str("\n") }
+        new.push_str(p.new_line(i))
+    }
+    (old.finish(), new.finish())
+}
+
+/// The two versions of a document side by side.
+pub fn compare_markdown(p: Patch) -> Vec<Entry> {
+    let (old, new) = p.sides()
+    compare_units(units(old), units(new))
+}
+
+/// A stretch of text kept, removed or added.
+@derive(std.Json, Eq, Show)
+pub struct Piece { pub op: Op, pub style: Style, pub text: str }
+
+/// Two versions of a run of text as one sequence. A word whose style changed counts as removed and
+/// added again. One side is the pieces that are not `.Add`, the other those that are not `.Del`.
+pub fn compare_spans(before: Vec<Span>, after: Vec<Span>) -> Vec<Piece> {
+    let a = cut_spans(before)
+    let b = cut_spans(after)
+    let out: Vec<Piece> = []
+    for s in script(piece_keys(a), piece_keys(b)) {
+        let from = if s.op == .Del { a[s.a].clone() } else { b[s.b].clone() }
+        out.push(Piece { op: s.op, style: from.style, text: from.text })
+    }
+    out
+}
+
+priv fn cut_spans(spans: Vec<Span>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for s in spans { for r in pieces(s.text) { out.push(Span { style: s.style, text: s.text[r.start..r.end].clone() }) } }
+    out
+}
+
+priv fn piece_keys(all: Vec<Span>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in all {
+        let y = s.style
+        out.push("${if y.strong { "s" } else { "" }}${if y.em { "e" } else { "" }}${if y.del { "d" } else { "" }}${if y.code { "c" } else { "" }}${if y.link { "l" } else { "" }}|${s.text}")
+    }
+    out
+}
+
+/// Unchanged units kept on each side of a change, and the shortest run worth folding.
+const KEEP_UNITS: u64 = 2
+const MIN_UNIT_FOLD: u64 = 4
+
+/// What a rendered document shows: an entry, or a fold over `hidden` entries from `at` on. A fold is
+/// named by where its run starts, `run`, which is what goes in `opened`.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Shown { pub at: u64, pub hidden: u64 = 0, pub run: u64 = 0 }
+
+/// Folds the long unchanged runs, but for those opened. A document with no change is shown whole.
+pub fn fold_entries(entries: Vec<Entry>, opened: Vec<u64>, all: bool) -> Vec<Shown> {
+    let changed = false
+    for e in entries { if e.change != .Same { changed = true } }
+    let out: Vec<Shown> = []
+    let i: u64 = 0
+    while i < entries.len() {
+        if entries[i].change != .Same {
+            out.push(Shown { at: i })
+            i += 1
+            continue
+        }
+        let end = i
+        while end < entries.len() && entries[end].change == .Same { end += 1 }
+        let top = if i == 0 { 0 } else { KEEP_UNITS }
+        let bottom = if end == entries.len() { 0 } else { KEEP_UNITS }
+        let hidden = std.u64.saturating_sub(end - i, top + bottom)
+        let whole = !changed || all || opened.contains(i) || hidden < MIN_UNIT_FOLD
+        let k = i
+        while k < end {
+            if !whole && k == i + top {
+                out.push(Shown { at: k, hidden, run: i })
+                k += hidden
+                continue
+            }
+            out.push(Shown { at: k })
+            k += 1
+        }
+        i = end
+    }
+    out
+}
+
+/// Where an image of a document points inside the repository. `None` for what is not a local image: an
+/// address, a path that climbs out.
+pub fn image_path(repo: str, document: str, src: str) -> Option<str> {
+    if src.len() == 0 || src.starts_with("//") { return .None }
+    for i in 0..src.len() {
+        let b = src.byte(i)
+        if b == ':' && i > 0 { return .None }
+        let letter = std.text.ascii_lower(b) >= 'a' && std.text.ascii_lower(b) <= 'z'
+        if !letter && (i == 0 || !(b >= '0' && b <= '9' || b == '+' || b == '.' || b == '-')) { break }
+    }
+    let end = std.num.min(std.bytes.find_byte(src, 0, src.len(), '?'), std.bytes.find_byte(src, 0, src.len(), '#'))
+    let clean = match try std.enc.percent_decode_bytes(src[0..end]) {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes.view_of()),
+        .Err => return .None,
+    }
+    if aimux.git.image_type(clean) is .None { return .None }
+    let parts: Vec<str> = []
+    if !clean.starts_with("/") {
+        for p in document.split("/") { parts.push(p.clone()) }
+        let _ = parts.pop() ?? ""
+    }
+    for p in clean.split("/") {
+        if p.len() == 0 || p == "." { continue }
+        if p == ".." { if (try parts.pop()) is .Err(_) { return .None } } else { parts.push(p.clone()) }
+    }
+    .Some("$repo/${std.text.join(parts, "/")}")
+}

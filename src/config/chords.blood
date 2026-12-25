@@ -1,0 +1,137 @@
+/// Key notation, as the config and `tab send --key` write it: `<C-n>`, `dd`, `<leader>b`.
+namespace aimux.chords
+
+const SPECIAL: [(str, str); 12] = [
+    ("BS", "backspace"), ("CR", "return"), ("Del", "delete"), ("Down", "down"), ("End", "end"), ("Esc", "escape"),
+    ("Home", "home"), ("Left", "left"), ("Right", "right"), ("Space", "space"), ("Tab", "tab"), ("Up", "up"),
+]
+
+priv fn special(name: str) -> Option<str> {
+    for s in SPECIAL { if s.0 == name { return .Some(s.1.clone()) } }
+    .None
+}
+
+/// Splits a notation into key presses in canonical form: `C-` then `M-` then `S-`, then a character or
+/// a name such as `escape`. Shift on a letter is its capital. `<leader>` stands for `leader`, itself
+/// canonical, or stays `leader` when there is none.
+pub fn parse(notation: str, leader: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < notation.len() {
+        if notation.byte(i) == '<' {
+            let end = std.text.find_from(notation, ">", i + 1) ?? 0
+            if end > i + 1 {
+                let inner = notation[i + 1..end].clone()
+                if std.text.ascii_lower_str(inner) == "leader" {
+                    out.push(leader.clone() ?? "leader")
+                } else {
+                    out.push(token(inner))
+                }
+                i = end + 1
+                continue
+            }
+        }
+        let next = i + 1
+        while next < notation.len() && !notation.is_char_boundary(next) { next += 1 }
+        out.push(notation[i..next].clone())
+        i = next
+    }
+    out
+}
+
+/// The canonical form of what stands between `<` and `>`.
+priv fn token(inner: str) -> str {
+    if special(inner) is .Some(name) { return name }
+    let parts = inner.split("-")
+    let ctrl = false
+    let meta = false
+    let shift = false
+    for i in 0..parts.len() - 1 {
+        match std.text.ascii_upper_str(parts[i]) {
+            "C" => ctrl = true
+            "M" | "A" => meta = true
+            "S" => shift = true
+            _ => {}
+        }
+    }
+    let key = special(parts[parts.len() - 1]) ?? parts[parts.len() - 1].clone()
+    if shift && !ctrl && !meta && key.len() == 1 && std.text.is_ascii_lower(key.byte(0)) {
+        return std.text.ascii_upper_str(key)
+    }
+    let out: str = ""
+    if ctrl { out.push("C-") }
+    if meta { out.push("M-") }
+    if shift && key.len() > 1 { out.push("S-") }
+    out.push(key)
+    out
+}
+
+/// What is wrong with a notation a person wrote, if anything.
+pub fn problem(notation: str) -> Option<str> {
+    if notation.len() == 0 { return .Some("is empty") }
+    let i: u64 = 0
+    while i < notation.len() {
+        let end = if notation.byte(i) == '<' { std.text.find_from(notation, ">", i + 1) ?? 0 } else { 0 }
+        if end <= i + 1 {
+            i += 1
+            continue
+        }
+        let inner = notation[i + 1..end].clone()
+        i = end + 1
+        if std.text.ascii_lower_str(inner) == "leader" || special(inner) is .Some(_) { continue }
+        let parts = inner.split("-")
+        let key = parts[parts.len() - 1].clone()
+        // `<C-->` is Ctrl and the minus sign.
+        if inner.ends_with("--") { continue }
+        for p in 0..parts.len() - 1 {
+            let m = std.text.ascii_upper_str(parts[p])
+            if m != "C" && m != "M" && m != "A" && m != "S" {
+                return .Some("names an unknown modifier `${parts[p]}` in <$inner>")
+            }
+        }
+        if special(key) is .None && std.text.char_count(key) != 1 || parts.len() == 1 {
+            return .Some("names an unknown key <$inner>")
+        }
+    }
+    .None
+}
+
+/// The bytes a terminal program expects for a notation. Only keys with one well-known encoding: a
+/// failure names the chord that has none.
+pub fn to_bytes(notation: str) -> std.bytes.Bytes fails { Unsupported } {
+    let out = std.bytes.Bytes.new()
+    for chord in parse(notation, .None) {
+        if std.text.char_count(chord) == 1 {
+            out.push_str(chord)
+            continue
+        }
+        if chord.starts_with("C-") && chord.len() == 3 {
+            let c = std.text.ascii_lower(chord.byte(2))
+            if c >= 'a' && c <= 'z' {
+                out.push_byte(c - 96)
+                continue
+            }
+        }
+        match chord {
+            "C-space" => out.push_byte(0)
+            "C-?" => out.push_byte(127)
+            "return" => out.push_byte(13)
+            "tab" => out.push_byte(9)
+            "escape" => out.push_byte(27)
+            "space" => out.push_byte(32)
+            "backspace" => out.push_byte(127)
+            "up" => out.push_str("\x1b[A")
+            "down" => out.push_str("\x1b[B")
+            "right" => out.push_str("\x1b[C")
+            "left" => out.push_str("\x1b[D")
+            _ => fail Unsupported { chord: chord.clone() }
+        }
+    }
+    out
+}
+
+/// A key with no agreed byte sequence.
+@derive(Eq, Show)
+pub struct Unsupported {
+    pub chord: str,
+}

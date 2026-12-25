@@ -1,0 +1,269 @@
+/// The running interface: what is on screen, what the pointer is doing, and what is left to do.
+namespace aimux.ui
+
+/// What acting on the user's word takes. Anything that may be slow goes to a worker as a `Job`.
+pub bundle Local = { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, aimux.paths.Posix }
+
+/// Work the drawing and input code asks for. The loop carries it out, so nothing here blocks.
+pub enum Todo {
+    /// To the daemon.
+    Send { request: aimux.ipc.Request },
+    /// To a worker; its answer comes back as an `Answer`.
+    Start { job: Job },
+    /// Bytes for the host terminal.
+    Host { bytes: str },
+    /// Gives the whole terminal to a program until it ends.
+    Borrow { argv: Vec<str>, cwd: str },
+    /// Leaves, then installs that version.
+    Update { version: str },
+    ReplaceDaemon,
+    /// The frames of recordings up to this one are no longer wanted.
+    StopMovie { number: u64 },
+    Quit,
+}
+
+/// A snippet just expanded in a pane, which a backspace takes out whole. In characters.
+pub struct Undo {
+    pub tab: str,
+    pub size: u64,
+    /// How many of them are right of the cursor.
+    pub after: u64,
+}
+
+/// A prompt to type into a program that has to come up first.
+pub struct Wait {
+    pub tab: str,
+    pub prompt: str,
+    /// Look again then.
+    pub at: i64,
+    /// Type it then, ready or not.
+    pub until: i64,
+    /// How often it was typed.
+    pub tries: u64 = 0,
+}
+
+/// A tab to open once the workspace it goes in exists.
+pub struct Launch {
+    pub assistant: str,
+    pub pending: aimux.state.Pending,
+}
+
+pub struct Drawn {
+    pub tab: str,
+    /// Where the program's cells are.
+    pub area: aimux.state.Rect,
+}
+
+/// What a press began.
+@derive(Eq, Show)
+pub enum Drag {
+    None,
+    Edge { side: aimux.state.Side, from: i64, width: i64 },
+    Rule { side: aimux.state.Side, index: u64, top: i64, rows: i64 },
+    Seam { edge: aimux.state.Boundary },
+    Entry { id: str, order: Vec<str>, last: str },
+    Project { id: str, drop: Option<u64> },
+    Select { tab: str, unit: aimux.input.Unit, start: aimux.input.Span },
+    /// The program in this pane has the mouse until the button comes up.
+    Program { tab: str },
+    /// A link in a pane whose program has the mouse and has not heard of the press.
+    Link { tab: str, down: aimux.input.Mouse },
+    /// A press on a picture, which opens it if the button comes up there.
+    Picture { tab: str, down: aimux.input.Mouse, listening: bool },
+    /// On the picture in the viewer, from where it was pressed: a click, or a rectangle.
+    Zone,
+}
+
+pub struct Selection {
+    pub tab: str,
+    pub span: aimux.input.Span,
+    pub rows: aimux.input.Rows,
+    /// Nothing is chosen until the pointer leaves the cell it was pressed on.
+    pub shown: bool = false,
+}
+
+pub struct Menu {
+    pub x: i64,
+    pub y: i64,
+    pub items: Vec<(str, Act)>,
+    pub selected: u64 = 0,
+}
+
+/// How far a workspace's branch is from its base.
+@derive(Copy, Eq, Show)
+pub struct Drift {
+    pub ahead: i64 = 0,
+    pub behind: i64 = 0,
+    pub added: i64 = 0,
+    pub removed: i64 = 0,
+}
+
+/// The first row shown of a list, and the selection it last followed.
+pub struct Scroll {
+    pub top: i64 = 0,
+    pub seen: str = "",
+}
+
+/// Brings `[at, at + size)` into a window of `room`, moving as little as possible, when `key`
+/// is not the one last shown; then keeps the window inside `total`.
+pub fn Scroll.follow(mut s: Scroll, key: str, at: i64, size: i64, room: i64, total: i64) {
+    if s.seen != key {
+        s.seen = key.clone()
+        if at + size > s.top + room { s.top = at + size - room }
+        if at < s.top { s.top = at }
+    }
+    s.top = std.num.clamp(s.top, 0, std.num.max(0, total - room))
+}
+
+const NO_SIZE: (i64, i64) = (0, 0)
+const OFF_SCREEN: (i64, i64) = (-1, -1)
+
+pub struct Ui {
+    pub app: aimux.state.App,
+    pub themes: aimux.theme.Themes,
+    pub host: aimux.theme.HostColors,
+    pub config: aimux.config.Config,
+    pub prefs: aimux.catalog.Prefs,
+    pub version: str = "",
+    pub home: str = "",
+    /// Where aimux makes its worktrees.
+    pub worktrees: str = "",
+    pub canvas: Canvas,
+    /// Milliseconds since 1970, read once per turn.
+    pub now: i64 = 0,
+    pub todo: Vec<Todo> = [],
+    /// The panes as last drawn.
+    pub panes: Vec<Drawn> = [],
+    /// The size each program was last told.
+    pub sizes: Vec<(str, (i64, i64))> = [],
+    pub client_size: (i64, i64) = NO_SIZE,
+
+    pub resolver: aimux.input.Resolver = aimux.input.Resolver.new(),
+    pub trigger: aimux.input.Trigger = aimux.input.Trigger.new(),
+    pub undo: Option<Undo> = .None,
+    pub clicks: aimux.input.Clicks = aimux.input.Clicks.new(),
+    pub drag: Drag = .None,
+    pub pointer: (i64, i64) = OFF_SCREEN,
+    pub selection: Option<Selection> = .None,
+    /// Where a link was pressed; it opens if the button comes up on the same cell.
+    pub link: Option<(aimux.input.Aim, i64, i64)> = .None,
+    pub menu: Option<Menu> = .None,
+    pub toasts: Vec<Toast> = [],
+
+    pub entry_scroll: Scroll = Scroll {},
+    pub project_scroll: Scroll = Scroll {},
+    pub list_scroll: Scroll = Scroll {},
+    /// The rows between projects, where one can be dropped.
+    pub gaps: Vec<i64> = [],
+
+    pub drift: Vec<(str, Drift)> = [],
+    /// Workspaces being removed.
+    pub deleting: Vec<str> = [],
+    /// The workspace being created, and the tab waiting for it.
+    pub creating: Option<str> = .None,
+    pub launch: Option<Launch> = .None,
+    /// The steps of the workspace being created, and how many are done.
+    pub steps: Vec<str> = [],
+    pub steps_done: u64 = 0,
+    pub setup_scripts: Vec<(str, bool)> = [],
+    /// The projects and workspaces met so far. A workspace new in a known project gets its setup.
+    pub seen: Vec<str> = [],
+    pub pulses: Vec<(str, str, i64)> = [],
+    /// The theme to go back to if the picker is cancelled.
+    pub theme_before: str = "",
+    /// Attach the current project then, once switching has settled.
+    pub attach_at: Option<i64> = .None,
+    pub save_at: Option<i64> = .None,
+    pub waits: Vec<Wait> = [],
+    pub search_at: Option<i64> = .None,
+    /// The checkouts to offer for a new project, and when they were looked for.
+    pub repos: Vec<aimux.state.Directory> = [],
+    pub repos_at: i64 = 0,
+    /// The daemon knows which project is open, and which tab.
+    pub attached: bool = false,
+    pub told_active: Option<str> = .None,
+    pub poll_at: i64 = 0,
+    pub measure_at: i64 = 0,
+    /// For each workspace, when it is measured next and how long it waited.
+    pub gauges: Vec<(str, (i64, i64))> = [],
+    pub measuring: bool = false,
+    /// A link opens then, unless a second click comes first.
+    pub open_at: Option<(i64, aimux.input.Aim)> = .None,
+    pub links: Links = Links {},
+    /// Scrolls a selection past the pane's edge: the way, the next step, and whether one is under way.
+    pub edge_scroll: i64 = 0,
+    pub edge_at: i64 = 0,
+    pub edge_busy: bool = false,
+    pub sounded_at: i64 = 0,
+    pub settings: Settings = Settings {},
+    pub stats: Stats = Stats {},
+    /// What runs in the tabs and listens on a port, as the daemon last said.
+    pub servers: Vec<aimux.servers.Server> = [],
+    /// The turns to look at, one at most for a tab.
+    pub ready: Vec<aimux.ready.Card> = [],
+    /// Elements of web pages on their way to a prompt.
+    pub arriving: Vec<Arriving> = [],
+    /// What the assistants last said of their quotas, and how many times they did.
+    pub snapshots: Vec<aimux.usage.Snapshot> = [],
+    pub snapshots_seen: u64 = 0,
+    pub zone: aimux.usage.Zone,
+    pub counters: aimux.usage.Counters,
+    pub git: Git = Git {},
+    pub log: Log = Log {},
+    pub media: Media = Media {},
+    pub share: Share = Share {},
+    pub shortcut: Shortcut = Shortcut {},
+    pub viewer: Viewer = Viewer {},
+    /// What deleting the workspace asked about would lose; `None` until it is known.
+    pub loss: Option<(str, aimux.git.Loss)> = .None,
+    pub asked: Vec<Asked> = [],
+    pub rows_offered: bool = false,
+    pub pictures: Pictures = Pictures {},
+    pub suggestion: Option<Suggestion> = .None,
+    /// A message for the commit is asked for then.
+    pub suggest_at: Option<i64> = .None,
+    /// The daemon could not be reached, and the user was told.
+    pub unreachable: bool = false,
+    /// Read when first wanted; `None` until they are.
+    pub sprites: Option<Vec<Sprite>> = .None,
+    pub sprites_asked: bool = false,
+    /// Code on the panes is coloured again; settled at the start, as the assistants are told not to colour it.
+    pub recolors: bool = false,
+    /// The language last seen on each tab, by its extension: the line that said so may have scrolled away.
+    pub languages: Vec<(str, str)> = [],
+    /// When something drawn moves on its own; 0 when nothing does.
+    pub again_at: i64 = 0,
+}
+
+/// Asks for another frame in `ms`.
+pub fn Ui.again(mut u: Ui, ms: i64) {
+    let at = u.now + std.num.max(1, ms)
+    if u.again_at == 0 || at < u.again_at { u.again_at = at }
+}
+
+pub fn Ui.send(mut u: Ui, move request: aimux.ipc.Request) { u.todo.push(.Send { request: move request }) }
+pub fn Ui.start(mut u: Ui, move job: Job) { u.todo.push(.Start { job: move job }) }
+/// Writes the catalog and preferences shortly, once a burst of changes is over.
+pub fn Ui.save(mut u: Ui) { u.save_at = .Some(u.now + 250) }
+
+pub fn Ui.palette(u: Ui) -> aimux.theme.Palette { u.themes.palette }
+
+priv const SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+pub const SPIN_MS: i64 = 80
+
+pub fn Ui.spinner(mut u: Ui) -> str {
+    u.again(SPIN_MS - u.now % SPIN_MS)
+    SPINNER[((u.now / SPIN_MS) % 10).to_u64()].clone()
+}
+
+/// The current project's record.
+pub fn Ui.project(u: Ui) -> Option<aimux.catalog.ProjectRecord> {
+    let .Some(i) = u.app.project_at() else { return .None }
+    .Some(u.app.projects[i].clone())
+}
+
+/// `path` with the home directory as `~`.
+pub fn Ui.short_path(u: Ui, path: str) -> str {
+    if u.home.len() > 0 && path.starts_with(u.home) { return "~${path[u.home.len()..path.len()]}" }
+    path.clone()
+}

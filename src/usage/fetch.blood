@@ -1,0 +1,277 @@
+/// Asking the assistants' services what is left of their quotas, with the user's own sign-in.
+///
+/// It is done by `aimux usage-task TOOL`, a process of its own, so that nothing here is waited for by a
+/// screen. The request goes through `curl`, which has the system's certificates and proxies; the
+/// token is given to it on stdin, never on its command line, where every user could read it.
+namespace aimux.usage
+
+priv const CLAUDE_URL: str = "https://api.anthropic.com/api/oauth/usage"
+priv const CODEX_BASE: str = "https://chatgpt.com/backend-api"
+priv const FETCH_MS: u64 = 15000
+priv const FIVE_HOURS: f64 = 18000.0
+priv const SEVEN_DAYS: f64 = 604800.0
+
+priv struct Trouble { message: str }
+
+priv struct Reply {
+    status: i64,
+    body: str,
+}
+
+/// `s` as a value in a file `curl` reads its options from.
+priv fn curl_quoted(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        let one = std.text.from_scalar(c)
+        if one == "\"" || one == "\\" { out.push("\\") }
+        if one != "\n" && one != "\r" { out.push(one) }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn get(url: str, headers: Vec<str>) -> Reply needs { std.sys.Process, std.sys.Env } fails { Trouble } {
+    let options = "url = ${curl_quoted(url)}\nsilent\nshow-error\nmax-time = 15\nwrite-out = \"\\n%{http_code}\"\n"
+    for h in headers { options.push("header = ${curl_quoted(h)}\n") }
+    let out = aimux.proc.run_spec(aimux.proc.Spec { argv: ["curl", "-q", "--config", "-"], stdin: options, timeout_ms: FETCH_MS + 1000 })
+    if !out.ok() { fail Trouble { message: std.text.join(out.reason().split_whitespace(), " ") } }
+    let cut = out.stdout.rfind("\n") ?? 0
+    let status = std.num.parse_i64(out.stdout[cut..out.stdout.len()].trim()) ?? 0
+    Reply { status, body: out.stdout[0..cut].clone() }
+}
+
+priv fn parsed(body: str, what: str) -> std.json.Value fails { Trouble } {
+    let .Ok(v) = (try std.json.Value.parse(body)) else { fail Trouble { message: "$what sent something that is not JSON" } }
+    v
+}
+
+priv fn capitalized(s: str) -> str {
+    if s.len() == 0 { return "" }
+    let first = std.text.decode_char(s, 0).len
+    "${std.text.upper(s[0..first])}${s[first..s.len()]}"
+}
+
+/// A text member, unless it is empty.
+priv fn said(v: std.json.Value, key: str) -> Option<str> {
+    if aimux.json.get_text(v, key) is .Some(s) && s.len() > 0 { .Some(s.clone()) } else { .None }
+}
+
+/// The snapshot of a tool that answered: its windows, headed by the session's or the week's.
+priv fn snapshot(tool: str, plan: Option<str>, move windows: Vec<Window>, now: i64) -> Snapshot {
+    let out = Snapshot { tool: tool.clone(), plan_tier: plan.clone(), last_updated: iso(now) }
+    for kind in ["weekly", "session"] {
+        for w in windows {
+            if w.kind == kind {
+                out.percent = w.percent
+                out.reset_at = w.reset_at.clone()
+                out.time_remaining = w.time_remaining.clone()
+            }
+        }
+    }
+    out.windows = move windows
+    out
+}
+
+// ---- Claude
+
+/// `Max`, `Pro`, …: the plan a credentials file tells of, in whichever way it does.
+priv fn claude_plan(oauth: std.json.Value) -> Option<str> {
+    let raw = said(oauth, "rateLimitTier") ?? (said(oauth, "rate_limit_tier") ?? (said(oauth, "subscriptionType") ?? ""))
+    let named = raw.trim()
+    let tiers = [("max", "Max"), ("pro", "Pro"), ("team", "Team"), ("enterprise", "Enterprise"), ("ultra", "Ultra")]
+    if named.len() > 0 {
+        let low = std.text.lower(named)
+        for t in tiers { if low.contains(t.0) { return .Some(t.1.clone()) } }
+        return .Some(capitalized(named))
+    }
+    for scope in aimux.json.items(aimux.json.get(oauth, "scopes")) {
+        let low = std.text.lower(scope.as_str() ?? "")
+        for t in tiers { if t.0 != "ultra" && low.contains(t.0) { return .Some(t.1.clone()) } }
+    }
+    .None
+}
+
+priv fn keychain() -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let out = aimux.proc.run_spec(aimux.proc.Spec {
+        argv: ["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"], timeout_ms: FETCH_MS,
+    })
+    let found = out.stdout.trim()
+    if out.ok() && found.len() > 0 { .Some(found) } else { .None }
+}
+
+priv fn credentials_file() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let found = (aimux.files.read("${claude_home()}/.credentials.json") ?? "").trim()
+    if found.len() > 0 { .Some(found) } else { .None }
+}
+
+/// The token and the plan of the user's own sign-in: macOS keeps them in the keychain, and everything
+/// else in a file; each is asked in turn.
+priv fn claude_sign_in() -> (str, Option<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Trouble } {
+    let mac = std.os.macos()
+    let raw = if mac { keychain() } else { credentials_file() }
+    if raw is .None { raw = if mac { credentials_file() } else { keychain() } }
+    let .Some(text) = raw else { fail Trouble { message: "no Claude credentials found — run `claude` to sign in" } }
+    let .Ok(v) = (try std.json.Value.parse(text)) else {
+        fail Trouble { message: "claude credentials unreadable — run `claude` to sign in" }
+    }
+    let oauth = aimux.json.get(v, "claudeAiOauth")
+    let .Some(token) = said(oauth, "accessToken") else {
+        fail Trouble { message: "no accessToken in Claude credentials — run `claude` to sign in" }
+    }
+    (token, claude_plan(oauth))
+}
+
+priv fn claude_window(kind: str, label: str, percent: Option<f64>, reset_at: Option<str>, seconds: f64, now: i64) -> Option<Window> {
+    let used: Option<f64> = if percent is .Some(p) { .Some(std.f64.min(std.f64.max(p, 0.0), 100.0)) } else { .None }
+    let resets = parse_ms(reset_at ?? "")
+    if used is .None && (reset_at ?? "").len() == 0 { return .None }
+    .Some(Window {
+        kind: kind.clone(), label: label.clone(), percent: used, reset_at: reset_at.clone(), window_seconds: .Some(seconds),
+        time_remaining: time_remaining(resets, now),
+        pace: if kind == "weekly" { pace(used, resets, .Some(seconds), now) } else { .None },
+    })
+}
+
+/// What Claude's service answers, as windows: the session, the week, and each model with a ceiling
+/// of its own.
+pub fn claude_windows(reply: std.json.Value, now: i64) -> Vec<Window> {
+    let out: Vec<Window> = []
+    let fixed = [
+        ("five_hour", "session", "Session", FIVE_HOURS), ("seven_day", "weekly", "Weekly", SEVEN_DAYS),
+        ("seven_day_opus", "opus", "Opus", SEVEN_DAYS), ("seven_day_sonnet", "sonnet", "Sonnet", SEVEN_DAYS),
+    ]
+    for f in fixed {
+        let w = aimux.json.get(reply, f.0)
+        if claude_window(f.1, f.2, aimux.json.get_num(w, "utilization"), aimux.json.get_text(w, "resets_at"), f.3, now) is .Some(x) {
+            out.push(x.clone())
+        }
+    }
+    for l in aimux.json.items(aimux.json.get(reply, "limits")) {
+        if aimux.json.get_text(l, "kind") != Option.Some("weekly_scoped") { continue }
+        let .Some(name) = said(aimux.json.get(aimux.json.get(l, "scope"), "model"), "display_name") else { continue }
+        let kind = std.text.lower(name)
+        let known = false
+        for w in out { if w.kind == kind { known = true } }
+        if known { continue }
+        if claude_window(kind, name, aimux.json.get_num(l, "percent"), aimux.json.get_text(l, "resets_at"), SEVEN_DAYS, now) is .Some(x) {
+            out.push(x.clone())
+        }
+    }
+    out
+}
+
+priv fn fetch_claude() -> Snapshot needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Trouble } {
+    let (token, plan) = claude_sign_in()?
+    let reply = get(CLAUDE_URL, ["anthropic-beta: oauth-2025-04-20", "Authorization: Bearer $token", "Content-Type: application/json"])?
+    let now = now_ms()
+    if reply.status == 401 || reply.status == 403 {
+        return failed("claude", "claude oauth expired — run `claude` to re-auth", plan, now)
+    }
+    if reply.status < 200 || reply.status > 299 { return failed("claude", "claude api ${reply.status}", plan, now) }
+    snapshot("claude", plan, claude_windows(parsed(reply.body, "claude api")?, now), now)
+}
+
+// ---- Codex
+
+/// Where Codex is told to send its requests, from its own `config.toml`.
+priv fn codex_url(config: str) -> str {
+    let base = ""
+    for raw in config.lines() {
+        let line = raw.split("#").get_cloned(0) ?? ""
+        let eq = line.find("=") ?? { continue }
+        if base.len() > 0 || line[0..eq].trim() != "chatgpt_base_url" { continue }
+        let value = line[eq + 1..line.len()].trim()
+        for q in ["\"", "'"] {
+            if value.len() > 1 && value.starts_with(q) && value.ends_with(q) { value = value[1..value.len() - 1].clone() }
+        }
+        base = value.trim()
+    }
+    if base.len() == 0 { base = CODEX_BASE.clone() }
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let ours = base.starts_with("https://chatgpt.com") || base.starts_with("https://chat.openai.com")
+    if ours && !base.contains("/backend-api") { base.push("/backend-api") }
+    if base.contains("/backend-api") { "$base/wham/usage" } else { "$base/api/codex/usage" }
+}
+
+priv fn codex_plan(reply: std.json.Value) -> Option<str> {
+    let raw = (said(reply, "plan_type") ?? "").trim()
+    if raw.len() == 0 { return .None }
+    let low = std.text.lower(raw)
+    if low == "education" { return .Some("Edu") }
+    for name in ["Pro", "Plus", "Free", "Team", "Business", "Enterprise", "Edu", "Go"] {
+        if low == std.text.lower(name) { return .Some(name.clone()) }
+    }
+    .Some(capitalized(raw))
+}
+
+priv fn codex_window(kind: str, label: str, w: std.json.Value, now: i64) -> Option<Window> {
+    if !(w is .Object { .. }) { return .None }
+    let percent: Option<f64> = if aimux.json.get_num(w, "used_percent") is .Some(p) { .Some(std.f64.min(std.f64.max(p, 0.0), 100.0)) } else { .None }
+    let at = aimux.json.get_num(w, "reset_at") ?? 0.0
+    let resets: Option<i64> = if at != 0.0 { .Some((at * 1000.0).to_i64()) } else { .None }
+    if percent is .None && resets is .None { return .None }
+    let seconds = aimux.json.get_num(w, "limit_window_seconds")
+    .Some(Window {
+        kind: kind.clone(), label: label.clone(), percent, window_seconds: seconds,
+        reset_at: if resets is .Some(ms) { .Some(iso(ms)) } else { .None },
+        time_remaining: time_remaining(resets, now),
+        pace: pace(percent, resets, seconds, now),
+    })
+}
+
+/// What Codex's service answers, as windows. It does not say which of its two is the session: the one
+/// of three to eight hours is.
+pub fn codex_windows(reply: std.json.Value, now: i64) -> Vec<Window> {
+    let limits = aimux.json.get(reply, "rate_limit")
+    let first = aimux.json.get(limits, "primary_window")
+    let second = aimux.json.get(limits, "secondary_window")
+    if !is_session(first) && is_session(second) { std.mem.swap(mut first, mut second) }
+    let out: Vec<Window> = []
+    if codex_window("session", "Session", first, now) is .Some(w) { out.push(w.clone()) }
+    if codex_window("weekly", "Weekly", second, now) is .Some(w) { out.push(w.clone()) }
+    out
+}
+
+priv fn is_session(w: std.json.Value) -> bool {
+    let s = aimux.json.get_num(w, "limit_window_seconds") ?? 0.0
+    s >= 10800.0 && s <= 28800.0
+}
+
+priv fn fetch_codex() -> Snapshot needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Trouble } {
+    let home = codex_home()
+    let auth = aimux.json.read_file("$home/auth.json")
+    let .Ok(v) = auth else { fail Trouble { message: "no Codex credentials found — run `codex` to sign in" } }
+    let tokens = aimux.json.get(v, "tokens")
+    let .Some(token) = said(tokens, "access_token") else {
+        fail Trouble { message: "no access_token in ~/.codex/auth.json — run `codex` to sign in" }
+    }
+    let headers = ["Accept: application/json", "Authorization: Bearer $token", "User-Agent: aimux"]
+    let reply = if said(tokens, "account_id") is .Some(account) {
+        get(codex_url(aimux.files.read("$home/config.toml") ?? ""), [headers[0].clone(), headers[1].clone(), headers[2].clone(), "ChatGPT-Account-Id: $account"])?
+    } else {
+        get(codex_url(aimux.files.read("$home/config.toml") ?? ""), [headers[0].clone(), headers[1].clone(), headers[2].clone()])?
+    }
+    let now = now_ms()
+    if reply.status == 401 || reply.status == 403 { return failed("codex", "codex oauth expired — run `codex` to re-auth", .None, now) }
+    if reply.status < 200 || reply.status > 299 { return failed("codex", "codex api ${reply.status}", .None, now) }
+    let body = parsed(reply.body, "codex api")?
+    let windows = codex_windows(body, now)
+    if windows.len() == 0 { return failed("codex", "no rate_limit data", codex_plan(body), now) }
+    snapshot("codex", codex_plan(body), move windows, now)
+}
+
+/// Asks one tool, here and now. Whatever goes wrong is in the answer.
+pub fn fetch(tool: str) -> Snapshot needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    try {
+        if tool == "claude" { return fetch_claude()? }
+        if tool == "codex" { return fetch_codex()? }
+        // Any other assistant has no quota to tell of, which is not an error.
+        Snapshot { tool: tool.clone(), last_updated: iso(now_ms()) }
+    } catch { Trouble { message } => failed(tool, message, .None, now_ms()) }
+}
+
+/// `aimux usage-task TOOL`: the snapshot, as JSON.
+pub fn serve_task(tool: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    std.sys.Stdio.write_out(std.json.encode(fetch(tool))) ?? ()
+    0
+}

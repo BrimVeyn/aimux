@@ -1,0 +1,96 @@
+/// Matches key presses against a mode's bindings, across sequences such as `<leader>b` and `dd`.
+namespace aimux.input
+
+@derive(Eq, Show)
+pub enum Match {
+    Action { action: str },
+    /// More keys may follow.
+    Pending,
+    Unbound,
+}
+
+struct Bound {
+    pub chords: Vec<str>,
+    pub action: str,
+    pub repeatable: bool,
+}
+
+pub struct Resolver {
+    priv mode: str = "",
+    priv bound: Vec<Bound> = [],
+    /// The keys of a sequence so far.
+    pub pending: Vec<str> = [],
+    /// When the keys so far count as finished, in milliseconds; set only if they mean something alone.
+    pub deadline: Option<i64> = .None,
+    /// The last key of a repeatable sequence and what it did: it works again on its own.
+    priv again: Option<(str, str)> = .None,
+    pub passthrough: bool = false,
+}
+
+pub fn Resolver.new() -> Resolver { Resolver {} }
+
+/// Goes to a mode. A sequence begun in another one is forgotten.
+pub fn Resolver.enter(mut r: Resolver, keymaps: aimux.keymaps.Keymaps, mode: str) {
+    if r.mode == mode { return }
+    r.reload(keymaps, mode)
+}
+
+pub fn Resolver.reload(mut r: Resolver, keymaps: aimux.keymaps.Keymaps, mode: str) {
+    r.mode = mode.clone()
+    r.pending = []
+    r.deadline = .None
+    r.again = .None
+    r.bound = []
+    r.passthrough = false
+    let .Some(m) = keymaps.mode(mode) else { return }
+    r.passthrough = m.passthrough
+    for b in m.bindings { r.bound.push(Bound { chords: keymaps.chords(b), action: b.action.clone(), repeatable: b.repeatable }) }
+}
+
+priv fn starts(chords: Vec<str>, keys: Vec<str>) -> bool {
+    if chords.len() < keys.len() { return false }
+    for i in 0..keys.len() { if chords[i] != keys[i] { return false } }
+    true
+}
+
+pub fn Resolver.press(mut r: Resolver, chord: str, now: i64, timeout: u64) -> Match {
+    r.deadline = .None
+    if r.pending.len() == 0 && r.again is .Some((key, action)) && key == chord { return .Action { action: action.clone() } }
+    let was_pending = r.pending.len() > 0
+    let keys = r.pending.clone()
+    keys.push(chord.clone())
+    let exact: Option<u64> = .None
+    let longer = false
+    for i in 0..r.bound.len() {
+        if !starts(r.bound[i].chords, keys) { continue }
+        // The last binding of the same keys wins.
+        if r.bound[i].chords.len() == keys.len() { exact = .Some(i) } else { longer = true }
+    }
+    r.again = .None
+    if longer {
+        r.pending = move keys
+        if exact is .Some(_) { r.deadline = .Some(now + timeout.to_i64()) }
+        return .Pending
+    }
+    r.pending = []
+    if exact is .Some(i) { return r.fire(i, chord) }
+    // The key that broke a sequence counts on its own.
+    if was_pending { return r.press(chord, now, timeout) }
+    .Unbound
+}
+
+priv fn Resolver.fire(mut r: Resolver, i: u64, chord: str) -> Match {
+    let action = r.bound[i].action.clone()
+    if r.bound[i].repeatable { r.again = .Some((chord.clone(), action.clone())) }
+    .Action { action }
+}
+
+/// The time ran out on keys that already mean something.
+pub fn Resolver.expire(mut r: Resolver, now: i64) -> Match {
+    let .Some(at) = r.deadline else { return .Unbound }
+    if now < at { return .Pending }
+    let keys = std.mem.take(mut r.pending)
+    r.deadline = .None
+    for i in 0..r.bound.len() { if r.bound[i].chords == keys { return r.fire(i, keys[keys.len() - 1]) } }
+    .Unbound
+}

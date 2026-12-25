@@ -1,4 +1,7 @@
 - For any file search or grep in the current git indexed directory use fff tools
-- Always run bun lint && bun format before ending the execution of a plan
+- Always run `blood check`, `blood lint` and `blood test` before ending the execution of a plan; `shellcheck` too for a changed script
+- `blood guide` has the syntax, `blood guide std` the standard library, `blood guide list` every topic: read them rather than guessing. The toolchain is pinned in `package.blood`; `release/toolchain.sh` installs it
+- Never touch the user's running aimux: try things with a throwaway `HOME`, `XDG_RUNTIME_DIR` and `AIMUX_PROFILE`, as `release/smoke.sh` does, and stop what you started by its PID
+- A change to a command, a config key or an action changes `docs/` and `skills/` with it
 - When asked about tickets / tasks / todos, use plane mcp to gather informations
 - Any change to how the TUI is drawn follows `STYLE.md` at the repo root — surfaces not rules, say each thing once

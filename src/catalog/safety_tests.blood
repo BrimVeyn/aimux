@@ -1,0 +1,77 @@
+/// What another version, another process or a slip of the editor left in a file survives a save.
+namespace aimux.catalog
+
+priv fn home(name: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "/tmp/aimux-catalog-${std.sys.Process.pid()}-$name"
+    std.sys.Fs.make_dir_all("$dir/.config/aimux")?
+    dir
+}
+
+test "a file that was not understood is set aside whatever the reason, and never twice over" {
+    provide { std.sys.Host } {
+        let dir = home("aside")?
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        provide { aimux.env.With([("HOME", dir.clone()), ("AIMUX_PROFILE", "")]) } {
+            let mine: Vec<SnippetRecord> = [SnippetRecord { id: "n", name: "n", content: "n" }]
+            let path = snippets_path()
+            let newer = "{\"version\":3,\"snippets\":[]}"
+            let half = "{\"version\":2,\"snippets\":[{\"id\":\"a\",\"name\":\"a\",\"content\":\"a\"},{\"id\":1}]}"
+            aimux.files.write(path, newer)?
+            save_snippets(mine)?
+            aimux.files.write(path, half)?
+            save_snippets(mine)?
+            save_snippets(mine)?
+            assert aimux.files.read("$path.unreadable") == .Some(newer.clone())
+            assert aimux.files.read("$path.unreadable.1") == .Some(half)
+            assert !aimux.files.exists("$path.unreadable.2")
+
+            let projects = projects_path()
+            aimux.files.write(projects, "{\"version\":2,\"projects\":[]}")?
+            let _ = aimux.proc.run(["chmod", "000", projects.clone()], "")
+            // To root, which containers run as, everything is readable.
+            if aimux.files.read(projects) is .None {
+                save_projects([])?
+                let _ = aimux.proc.run(["chmod", "600", "$projects.unreadable"], "")
+                assert aimux.files.read("$projects.unreadable") == .Some("{\"version\":2,\"projects\":[]}")
+            }
+
+            aimux.files.write(prefs_path(), "[1]")?
+            load_prefs().save()?
+            assert aimux.files.read("${prefs_path()}.unreadable") == .Some("[1]")
+        }
+    }
+}
+
+test "members this build does not know stay at the top of every file" {
+    provide { std.sys.Host } {
+        let dir = home("unknown")?
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        provide { aimux.env.With([("HOME", dir.clone()), ("AIMUX_PROFILE", "")]) } {
+            aimux.files.write(projects_path(), "{\"later\":1,\"version\":2,\"projects\":[]}")?
+            save_projects(load_projects().projects)?
+            assert (aimux.files.read(projects_path()) ?? "").contains("\"later\": 1")
+            aimux.files.write(snippets_path(), "{\"later\":1,\"version\":2,\"snippets\":[]}")?
+            save_snippets(load_snippets().snippets)?
+            assert (aimux.files.read(snippets_path()) ?? "").contains("\"later\": 1")
+            aimux.files.write(prefs_path(), "{\"later\":1,\"version\":3}")?
+            load_prefs().save()?
+            let prefs = aimux.files.read(prefs_path()) ?? ""
+            assert prefs.contains("\"later\": 1") && prefs.contains("\"version\": 3")
+        }
+    }
+}
+
+test "loading does not undo what was saved while git was asked" {
+    provide { std.sys.Host } {
+        let dir = home("race")?
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        provide { aimux.env.With([("HOME", dir.clone()), ("AIMUX_PROFILE", "")]) } {
+            let newer = "{\"version\":2,\"projects\":[],\"newer\":true}"
+            aimux.files.write(projects_path(), newer)?
+            write_back([], .Some("older"))
+            assert aimux.files.read(projects_path()) == .Some(newer.clone())
+            write_back([], .Some(newer.clone()))
+            assert aimux.files.read(projects_path()) != .Some(newer)
+        }
+    }
+}

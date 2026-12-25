@@ -1,0 +1,62 @@
+/// The whole screen: where each region goes, and the order they are painted in.
+namespace aimux.ui
+
+pub struct Places {
+    pub left: aimux.state.Rect,
+    pub right: aimux.state.Rect,
+    pub tabs: aimux.state.Rect,
+    pub panes: aimux.state.Rect,
+    pub status: aimux.state.Rect,
+}
+
+pub fn Ui.places(u: Ui) -> Places {
+    let cols = u.canvas.cols()
+    let rows = u.canvas.rows()
+    let status = std.num.min(rows, if u.config.flag("statusBar.hints") { 2 } else { 1 })
+    let body = rows - status
+    let full = u.app.focus.is_view()
+    let left = if full { 0 } else { std.num.min(cols, u.app.bars.left.columns()) }
+    let right = if full { 0 } else { std.num.min(cols - left, u.app.bars.right.columns()) }
+    let middle = cols - left - right
+    let tabs = if u.app.tab_bar || full { std.num.min(1, body) } else { 0 }
+    Places {
+        left: area(0, 0, left, body),
+        right: area(cols - right, 0, right, body),
+        tabs: area(left, 0, middle, tabs),
+        panes: area(left, tabs, middle, body - tabs),
+        status: area(0, body, cols, status),
+    }
+}
+
+/// Draws everything into the canvas and records what the mouse can reach.
+pub fn Ui.draw(mut u: Ui) {
+    let p = u.palette()
+    let at = u.places()
+    u.again_at = 0
+    u.canvas.hits = []
+    u.canvas.page = p.on_primary.rgb()
+    u.panes = []
+    terminal.hide_cursor(mut u.canvas.grid)
+    u.canvas.fill(area(0, 0, u.canvas.cols(), u.canvas.rows()), p.background)
+    u.draw_tabs(at.tabs)
+    if u.app.focus.is_view() {
+        u.draw_view(at.panes)
+    } else {
+        u.draw_bar(.Left, at.left)
+        u.draw_bar(.Right, at.right)
+        u.draw_panes(at.panes)
+    }
+    u.draw_status(at.status)
+    u.draw_pending()
+    u.draw_menu()
+    u.draw_modal()
+    u.draw_toasts()
+}
+
+/// The full-screen views.
+priv fn Ui.draw_view(mut u: Ui, r: aimux.state.Rect) {
+    if u.app.focus is .Git { u.draw_git_view(r); return }
+    if u.app.focus is .Log { u.draw_log(r); return }
+    if u.app.focus is .Settings { u.draw_settings(r); return }
+    u.draw_stats(r)
+}

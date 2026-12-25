@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Orchard</title>
+<style>
+  body { margin: 0; font: 17px/1.5 Georgia, serif; color: #33291f; background: #fbf6ec }
+  header { display: flex; justify-content: space-between; padding: 22px 56px; background: #2f4a36; color: #fbf6ec }
+  main { display: grid; grid-template-columns: 1fr 300px; gap: 48px; padding: 40px 56px }
+  h1 { margin: 0 0 24px; font-size: 32px }
+  .item { display: flex; align-items: center; gap: 24px; padding: 18px 0; border-top: 1px solid #ddd0b8 }
+  .fruit { width: 84px; height: 84px; border-radius: 50% }
+  .item b { flex: 1 }
+  button { font: inherit; padding: 10px 20px; border: 0; border-radius: 6px; background: #b5532c; color: #fff }
+  button.plain { background: #eee3cd; color: #a9987c }
+  aside { padding: 24px; background: #f1e7d3; border-radius: 10px; align-self: start }
+  aside p { display: flex; justify-content: space-between; margin: 0 0 12px }
+</style>
+<header><strong>Orchard</strong><span>Cart (3)</span></header>
+<main>
+  <section>
+    <h1>Your cart</h1>
+    <div class="item"><div class="fruit" style="background:#5b3a6e"></div><b>Plums, 1 kg</b><span>€4.20</span><button class="plain">Save for later</button></div>
+    <div class="item"><div class="fruit" style="background:#d9b23c"></div><b>Quinces, 1 kg crate</b><span>€5.10</span><button class="plain">Save for later</button></div>
+    <div class="item"><div class="fruit" style="background:#c98a3b"></div><b>Dry cider, 75 cl</b><span>€8.90</span><button class="plain">Save for later</button></div>
+  </section>
+  <aside><p><span>Subtotal</span><span>€18.20</span></p><p><strong>Total</strong><strong>€18.21</strong></p><button>Check out</button></aside>
+</main>

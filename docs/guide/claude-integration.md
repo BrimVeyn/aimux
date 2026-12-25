@@ -20,29 +20,19 @@ says `working`.
 
 ## Enabling It
 
-In your `aimux.config.ts`:
+In `aimux.toml`:
 
-```ts
-import { defineConfig } from '@brimveyn/aimux-config'
-
-export default defineConfig({
-  integrations: {
-    claudeHooks: true,
-  },
-})
+```toml
+[integrations]
+claude_hooks = true
 ```
 
-Or flip **Claude Code hooks** on the settings screen, which now takes effect
-immediately: the installer patches `~/.claude/settings.json` when the row turns
-on, and the daemon starts publishing its hook URL. Setting the flag back to
-`false` (or removing the key) stops aimux from _re-installing_ — but
-already-installed entries stay until you remove them manually (see [Opting
-Out](#opting-out)).
+Or flip **Claude Code hooks** on the settings screen. Turning it off stops aimux
+from _re-installing_ the entries; those already installed stay until you remove
+them (see [Opting Out](#opting-out)).
 
-This integration, and the theme bridge below it, are a plugin aimux ships
-(`aimux.claude`). To turn both off at once rather than one flag at a time, add
-`plugins: [{ id: 'aimux.claude', enabled: false }]` to your config — see
-[Plugins](plugins.md).
+The hooks also tell aimux which files Claude edits, which
+[Ready to test](ready-to-test.md) uses when several assistants share a workspace.
 
 ## What aimux Installs
 
@@ -57,7 +47,7 @@ appending six hook entries — one per event aimux needs:
         "hooks": [
           {
             "type": "command",
-            "command": "<aimux-install-dir>/assets/claude-hooks/aimux-agent-state.sh",
+            "command": "'/home/me/.local/bin/aimux' aimux-agent-state",
             "__aimux": true
           }
         ]
@@ -80,28 +70,27 @@ appending six hook entries — one per event aimux needs:
 ```
 
 Entries carry the marker `__aimux: true`. On every aimux startup the installer
-removes any existing aimux-marked entry and rewrites it with the current
-absolute script path. Hooks you added manually (without the marker) are
+removes its own entries, those of 1.x included, and writes them again with the
+path of the program that is running. Hooks you added manually (without the marker) are
 preserved untouched.
 
-## The Hook Bridge Script
+## The Hook Command
 
-`assets/claude-hooks/aimux-agent-state.sh` is a small POSIX shell script that:
+`aimux aimux-agent-state` is what Claude Code runs, once per event. It:
 
-1. Resolves the daemon's hook URL from `$AIMUX_HOOK_URL_FILE` (preferred) or
-   `$AIMUX_HOOK_URL` (legacy fallback).
-2. Reads the Claude hook payload from stdin.
-3. Augments it with `aimuxPaneId` (from `$AIMUX_PANE_ID`).
-4. POSTs the merged JSON to `http://127.0.0.1:<port>/hook/claude` with a 2 s
-   timeout.
-5. Always exits 0 — a hook failure must never break Claude.
+1. Finds the daemon's address in the file `$AIMUX_HOOK_URL_FILE` names.
+2. Reads Claude's event from stdin and adds `aimuxPaneId`, from `$AIMUX_PANE_ID`.
+3. Sends it to `http://127.0.0.1:<port>/hook/claude`, for two seconds at most.
+4. Keeps the pictures a tool answered, and in the classic screen has Claude leave
+   lines free for them. See [Pictures in the conversation](sharing-images.md#what-the-assistant-sees).
+   What tools answer is not sent to the daemon when there is a picture in it.
+5. Always exits 0: a failure here must never break Claude. Outside aimux it does
+   nothing and prints nothing.
 
-The script is invoked once per Claude lifecycle event, by Claude Code itself.
+## How It Finds the Daemon
 
-## How aimux Tells the Script Where to POST
-
-The daemon starts a local `Bun.serve` listener on `127.0.0.1` with an
-OS-assigned port. The URL is written to a stable per-profile file:
+The daemon listens on `127.0.0.1`, on a port the system picks, and writes the
+address to a file of the profile:
 
 ```text
 <runtime-dir>/aimux-<profile>/claude-hook.url
@@ -109,18 +98,15 @@ OS-assigned port. The URL is written to a stable per-profile file:
 
 (See [Runtime Paths](../reference/runtime-paths.md).)
 
-When the daemon spawns a PTY through the terminal-manager, it injects two
-environment variables:
+Every program started in a tab gets two variables:
 
 | Variable              | Value                                                        |
 | --------------------- | ------------------------------------------------------------ |
-| `AIMUX_PANE_ID`       | The tab id this PTY belongs to.                              |
-| `AIMUX_HOOK_URL_FILE` | Absolute path to the URL file above. **Not** the URL itself. |
+| `AIMUX_PANE_ID`       | The tab it runs in.                                          |
+| `AIMUX_HOOK_URL_FILE` | Absolute path to the file above. **Not** the address itself. |
 
-Pointing at the _file_ instead of baking the URL into env is deliberate: a
-long-lived PTY survives a daemon restart (the terminal-manager has a grace
-window). On the next Claude hook, the script re-reads the file and reaches
-the _new_ daemon — no stale URL, no dead-port timeouts.
+A tab outlives a daemon restart, and the new daemon has another port. Reading the
+file at each event is what makes the hooks find it.
 
 ## Subagent Filter
 
@@ -153,8 +139,8 @@ over.
 
 ## Opting Out
 
-1. In `aimux.config.ts`, set `integrations.claudeHooks` to `false` (or
-   remove the key). aimux will stop _re-installing_ on subsequent launches.
+1. In `aimux.toml`, set `integrations.claude_hooks` to `false` (or remove the
+   key). aimux will stop _re-installing_ on subsequent launches.
 2. Open `~/.claude/settings.json` and delete the entries carrying
    `"__aimux": true`. Other entries you may have added stay untouched.
 
@@ -163,7 +149,7 @@ entries in `settings.json` is what actually silences the callbacks.
 
 ## Verifying the Integration
 
-After launching aimux on a build that includes this integration:
+After starting aimux with the integration on:
 
 ```sh
 # 1. The daemon should have published its hook URL.
@@ -192,19 +178,9 @@ restarted — Claude Code reads `settings.json` at session start. If you just
 installed aimux or just enabled the integration, close and reopen the Claude
 tab.
 
-If `claude-hook.url` is missing under the runtime directory, the daemon
-either failed to bind a port (look for `daemon.hookServer.startFailed` in
-debug logs) or hasn't been restarted with a build that includes the
-integration (`aimux restart-daemon` and `aimux restart-terminal-manager`).
-
-The manager IPC protocol was bumped to v6 to carry the per-spawn `env`
-needed by this feature. A pre-v6 terminal-manager left running across an
-aimux upgrade will refuse the new daemon's handshake. Restart the terminal
-manager:
-
-```sh
-aimux restart-terminal-manager
-```
+If `claude-hook.url` is missing under the runtime directory, the daemon is not
+running or could not open a port. `aimux restart-daemon` starts it again; your
+tabs stay.
 
 ## Related Docs
 

@@ -1,0 +1,341 @@
+/// The git screen without its drawing: the changed files, the one selected, what is folded, filtered
+/// and reviewed, and the diffs fetched so far. A screen calls these methods and reads the fields; it
+/// starts the `aimux.git.Task`s itself and hands their answers to `refresh` and `set_diff`.
+namespace aimux.diff
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Pane { Diff, GitHub }
+
+pub const MIN_RATIO: f64 = 0.2
+pub const MAX_RATIO: f64 = 0.8
+
+/// A diff on the screen: what git answered, and for text its lines and their colours.
+pub struct Doc {
+    pub diff: aimux.git.Diff,
+    /// `None` when there is no text to show, or none that reads as a diff of one file.
+    pub patch: Option<Patch> = .None,
+    pub paint: Paint,
+}
+
+pub struct GitMode {
+    pub branch: Option<str> = .None,
+    pub ahead: i64 = 0,
+    pub behind: i64 = 0,
+    /// Why there is no list: `not-a-repo`, or what git said.
+    pub error: Option<str> = .None,
+    /// Every changed file, sorted. `rows` holds those shown, folders among them.
+    pub files: Vec<aimux.git.FileChange> = [],
+    pub rows: Vec<TreeRow> = [],
+    /// The key of the selected row, empty without one.
+    pub selected: str = "",
+    pub is_open: bool = false,
+    pub pane: Pane = .Diff,
+    pub list: ListMode = .Tree,
+    /// Joins folders that hold a single folder.
+    pub join: bool = true,
+    /// The share of the width the list takes.
+    pub ratio: f64 = 0.35,
+    pub closed: Set<str> = Set.new(),
+    /// The filter in force, and the one being typed while its bar is open.
+    pub filter: str = "",
+    pub draft: Option<str> = .None,
+    /// Review marks: line counts by `review_key`.
+    pub reviewed: Map<str, str> = Map.new(),
+    pub hide_reviewed: bool = false,
+    pub shape: Shape = .Split,
+    /// Markdown drawn as a document rather than as source.
+    pub rendered: bool = true,
+    /// The documents shown with every fold open, by file key.
+    pub unfolded: Set<str> = Set.new(),
+    /// How many commits before HEAD the files are compared with, or the base branch instead.
+    pub head_offset: i64 = 0,
+    pub against_base: bool = false,
+    /// The path a second press would discard.
+    pub pending_delete: str = "",
+    pub message: str = "",
+    pub docs: Map<str, Doc> = Map.new(),
+    pub folds: Map<str, Folds> = Map.new(),
+    pub loading: Set<str> = Set.new(),
+}
+
+/// The filter the list obeys: what is being typed, as it is typed.
+pub fn GitMode.active_filter(m: GitMode) -> str { m.draft.clone() ?? m.filter.clone() }
+
+priv fn GitMode.keys(m: GitMode) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in m.rows { out.push(r.key.clone()) }
+    out
+}
+
+/// Makes the rows again and keeps the selection on one of them, `before` being the rows it was among.
+priv fn GitMode.rebuild(mut m: GitMode, preferred: str, before: Vec<str>) {
+    let marks: Option<Map<str, str>> = if m.hide_reviewed { .Some(m.reviewed.clone()) } else { .None }
+    m.rows = tree_rows(m.files, filter_files(m.files, m.active_filter(), marks), m.closed, m.list, m.join)
+    let _ = m.choose(settle(m.rows, m.selected, preferred, before))
+}
+
+priv fn GitMode.choose(mut m: GitMode, key: str) -> bool {
+    if key == m.selected { return false }
+    m.selected = key.clone()
+    m.pending_delete = ""
+    true
+}
+
+pub fn GitMode.selected_row(m: GitMode) -> Option<TreeRow> {
+    for r in m.rows { if r.key == m.selected { return .Some(r.clone()) } }
+    .None
+}
+
+pub fn GitMode.selected_file(m: GitMode) -> Option<aimux.git.FileChange> {
+    let .Some(r) = m.selected_row() else { return .None }
+    let .Some(i) = r.file else { return .None }
+    .Some(m.files[i].clone())
+}
+
+pub fn GitMode.is_reviewed(m: GitMode, f: aimux.git.FileChange) -> bool {
+    m.reviewed.lookup_str(review_key(f)) == .Some(review_signature(f))
+}
+
+pub fn GitMode.enter(mut m: GitMode) {
+    if m.is_open { return }
+    m.is_open = true
+    m.message = ""
+    m.pending_delete = ""
+    m.selected = ""
+    m.rebuild("", [])
+}
+
+pub fn GitMode.leave(mut m: GitMode) {
+    if !m.is_open { return }
+    m.is_open = false
+    m.message = ""
+    m.filter = ""
+    m.draft = .None
+    m.against_base = false
+    m.head_offset = 0
+    m.drop_diffs()
+    m.rebuild("", [])
+}
+
+/// Forgets every diff, for when they are taken against another commit.
+priv fn GitMode.drop_diffs(mut m: GitMode) {
+    m.docs = Map.new()
+    m.folds = Map.new()
+    m.loading = Set.new()
+}
+
+/// The list read again. Diffs of files that moved since are forgotten; ask for them anew.
+pub fn GitMode.refresh(mut m: GitMode, s: aimux.git.Status) {
+    let files = sort_files(s.files)
+    let now: Map<str, str> = Map.new()
+    for f in files { now.insert(key_of(f), signature(f)) }
+    for f in m.files {
+        if now.lookup_str(key_of(f)) != .Some(signature(f)) { m.forget_path(f.path) }
+    }
+    let was: Set<str> = Set.new()
+    for f in m.files { was.insert(key_of(f)) }
+    for f in files { if !was.contains_str(key_of(f)) { m.forget_path(f.path) } }
+    m.branch = s.branch.clone()
+    m.ahead = s.ahead
+    m.behind = s.behind
+    m.error = .None
+    let before = m.keys()
+    m.files = files
+    m.rebuild("", before)
+}
+
+priv fn signature(f: aimux.git.FileChange) -> str { "${f.status}|${review_signature(f)}|${f.renamed_from ?? ""}" }
+
+pub fn GitMode.fail(mut m: GitMode, why: str) {
+    m.error = .Some(why.clone())
+    m.files = []
+    m.rows = []
+    m.selected = ""
+    m.pending_delete = ""
+}
+
+/// Another project or workspace: nothing here is about it. The way things are shown stays.
+pub fn GitMode.reset(mut m: GitMode) {
+    m.branch = .None
+    m.ahead = 0
+    m.behind = 0
+    m.error = .None
+    m.files = []
+    m.rows = []
+    m.selected = ""
+    m.pending_delete = ""
+    m.reviewed = Map.new()
+    m.drop_diffs()
+}
+
+/// Moves by one row, around the ends; `files_only` skips folders.
+pub fn GitMode.move_by(mut m: GitMode, delta: i64, files_only: bool) -> bool {
+    let at: Vec<u64> = []
+    for i in 0..m.rows.len() { if !files_only || !m.rows[i].is_folder() { at.push(i) } }
+    if at.len() == 0 { return false }
+    let now: Option<i64> = .None
+    for k in 0..at.len() { if m.rows[at[k]].key == m.selected { now = .Some(k.to_i64()) } }
+    let from = now ?? (if files_only && delta > 0 { -1 } else { 0 })
+    let n = at.len().to_i64()
+    let key = m.rows[at[((from + delta + n) % n).to_u64()]].key.clone()
+    m.choose(key)
+}
+
+pub fn GitMode.select(mut m: GitMode, key: str) -> bool {
+    for r in m.rows { if r.key == key { return m.choose(key) } }
+    false
+}
+
+/// Opens or closes a folder.
+pub fn GitMode.toggle_folder(mut m: GitMode, key: str) -> bool {
+    let known = false
+    for r in m.rows { if r.key == key && r.is_folder() { known = true } }
+    if !known { return false }
+    m.set_folder(key, !m.closed.contains_str(key))
+    true
+}
+
+/// A selection that closing the folder hides goes to the folder.
+priv fn GitMode.set_folder(mut m: GitMode, key: str, close: bool) {
+    let _ = if close { m.closed.insert(key.clone()) } else { m.closed.shift_remove(key) }
+    m.rebuild("", [m.selected.clone(), key.clone()])
+}
+
+/// Left: closes the selected folder, or goes up to the one around it.
+pub fn GitMode.collapse(mut m: GitMode) -> bool {
+    let .Some(r) = m.selected_row() else { return false }
+    if r.is_folder() && !r.closed {
+        m.set_folder(r.key, true)
+        return true
+    }
+    if r.parent.len() == 0 { return false }
+    m.choose(r.parent)
+}
+
+pub fn GitMode.expand(mut m: GitMode) -> bool {
+    let .Some(r) = m.selected_row() else { return false }
+    if !r.is_folder() || !r.closed { return false }
+    m.set_folder(r.key, false)
+    true
+}
+
+pub fn GitMode.set_list(mut m: GitMode, list: ListMode, join: bool) {
+    m.list = list
+    m.join = join
+    m.pending_delete = ""
+    m.rebuild("", [])
+}
+
+pub fn GitMode.resize(mut m: GitMode, delta: f64) { m.ratio = std.num.max(MIN_RATIO, std.num.min(MAX_RATIO, m.ratio + delta)) }
+
+/// Shows the list as if `text` were the filter; `apply_filter` keeps it and `cancel_filter` does not.
+pub fn GitMode.type_filter(mut m: GitMode, text: str) {
+    m.draft = .Some(text.clone())
+    m.rebuild("", [])
+}
+
+pub fn GitMode.apply_filter(mut m: GitMode) {
+    m.filter = m.active_filter()
+    m.draft = .None
+    m.rebuild("", [])
+}
+
+pub fn GitMode.cancel_filter(mut m: GitMode) {
+    m.draft = .None
+    m.rebuild("", [])
+}
+
+pub fn GitMode.clear_filter(mut m: GitMode) {
+    m.filter = ""
+    m.cancel_filter()
+}
+
+/// Marks the selected file as reviewed, until its line counts move, or takes the mark off.
+pub fn GitMode.toggle_reviewed(mut m: GitMode) -> bool {
+    let .Some(f) = m.selected_file() else { return false }
+    if m.is_reviewed(f) { let _ = m.reviewed.shift_remove(review_key(f)) } else { m.reviewed.insert(review_key(f), review_signature(f)) }
+    m.rebuild("", m.keys())
+    true
+}
+
+pub fn GitMode.toggle_hide_reviewed(mut m: GitMode) {
+    m.hide_reviewed = !m.hide_reviewed
+    m.rebuild("", m.keys())
+}
+
+pub fn GitMode.toggle_shape(mut m: GitMode) { m.shape = if m.shape == .Split { .Stacked } else { .Split } }
+
+pub fn GitMode.toggle_unfolded(mut m: GitMode, key: str) {
+    if !m.unfolded.shift_remove(key) { let _ = m.unfolded.insert(key.clone()) }
+}
+
+/// Goes back and forth in history; 0 is the working tree against HEAD.
+pub fn GitMode.set_offset(mut m: GitMode, offset: i64) -> bool {
+    let to = std.num.max(0, offset)
+    if to == m.head_offset { return false }
+    m.head_offset = to
+    m.pending_delete = ""
+    m.drop_diffs()
+    true
+}
+
+pub fn GitMode.toggle_base(mut m: GitMode) {
+    m.against_base = !m.against_base
+    m.head_offset = 0
+    m.message = ""
+    m.pending_delete = ""
+    m.drop_diffs()
+}
+
+/// A diff git answered. Its text is read here, some milliseconds for a hundred thousand lines; the
+/// same text again keeps what was read and coloured.
+pub fn GitMode.set_diff(mut m: GitMode, key: str, move d: aimux.git.Diff) {
+    let _ = m.loading.shift_remove(key)
+    if m.docs.get_view_str(key) is .Some(old) { if old.diff == d { return } }
+    let paint = Paint.new(d.path)
+    let patch: Option<Patch> = if d.text.len() > 0 { parse(d.text) } else { .None }
+    m.docs.insert(key.clone(), Doc { diff: d, patch, paint })
+}
+
+/// Forgets what was fetched about a path, in every section.
+pub fn GitMode.forget_path(mut m: GitMode, path: str) {
+    m.docs.retain { _, d => d.diff.path != path }
+    m.folds.retain { k, _ => !k.ends_with(":$path") }
+    m.loading.retain { k => !k.ends_with(":$path") }
+}
+
+pub fn GitMode.folds_of(m: GitMode, key: str) -> Folds { m.folds.lookup_str(key) ?? Folds {} }
+
+pub fn GitMode.set_folds(mut m: GitMode, key: str, move folds: Folds) {
+    if folds.is_empty() { let _ = m.folds.shift_remove(key) } else { m.folds.insert(key.clone(), folds) }
+}
+
+/// Lays the diff of `key` out as the screen shows it now, `None` while there is no text to lay out.
+pub fn GitMode.layout(m: GitMode, key: str, widths: Widths) -> Option<Layout> {
+    let .Some(doc) = m.docs.get_view_str(key) else { return .None }
+    let .Some(p) = doc.patch else { return .None }
+    .Some(lay_out(p, m.shape, m.folds_of(key), widths))
+}
+
+/// Shows at once what staging, unstaging or discarding will do, before git has answered: the file goes
+/// to section `to`, or away when it is empty. The selection follows it, or goes to its neighbour.
+pub fn GitMode.move_file(mut m: GitMode, path: str, from: str, to: str) -> bool {
+    let at: Option<u64> = .None
+    let twin = false
+    for i in 0..m.files.len() {
+        if m.files[i].path != path { continue }
+        if at is .None && m.files[i].section == from { at = .Some(i) } else if m.files[i].section == to { twin = true }
+    }
+    let .Some(i) = at else { return false }
+    let before = m.keys()
+    let moved = m.files[i].clone()
+    let follows = m.selected == key_of(moved)
+    if to.len() == 0 || twin { let _ = m.files.remove(i) ?? { return false } } else {
+        m.files[i].section = to.clone()
+    }
+    m.files = sort_files(m.files)
+    m.pending_delete = ""
+    if to.len() > 0 { moved.section = to.clone() }
+    m.rebuild(if follows && to.len() > 0 { key_of(moved) } else { "" }, before)
+    true
+}

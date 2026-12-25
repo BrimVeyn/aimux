@@ -1,0 +1,107 @@
+/// Follows the sequences aimux must see for itself, a byte at a time so one split across two reads is
+/// still seen: DECSCUSR (`CSI Ps SP q`) and private mode 1007, whose "never sent" state `vt` does not
+/// keep, and two questions `vt` does not answer: DECXCPR (`CSI ? 6 n`) and sizes in pixels (`CSI 14 t`, `CSI 16 t`).
+/// It also stops a graphics query that is a decompression bomb: `vt` bounds what a program stores, not what it asks.
+namespace aimux.tracker
+
+@derive(Copy, Eq)
+priv enum State { Ground, Escape, Params, Apc, Keys }
+
+/// A question to answer at that very point of the stream.
+@derive(Copy, Eq)
+pub enum Asked { Nothing, Cursor, PixelsOfText, PixelsOfCell, Bomb }
+
+pub struct Tracker {
+    priv state: State = .Ground,
+    priv params: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub cursor: aimux.snapshot.CursorLook = aimux.snapshot.CursorLook {},
+    pub alt_scroll: bool = false,
+    /// Inside a command that was cut short: its bytes are nobody's until it ends.
+    pub swallows: bool = false,
+}
+
+pub fn Tracker.new() -> Tracker { Tracker {} }
+
+/// Longer than any sequence tracked here; past it the sequence is somebody else's.
+priv const MAX_PARAMS: u64 = 128
+priv const MAX_KEYS: u64 = 512
+
+/// Scans `data[from..]` and returns where to stop: just past a question, or the end of `data`.
+pub fn Tracker.scan(mut t: Tracker, data: [u8], from: u64) -> (u64, Asked) {
+    for i in from..data.len {
+        let b = data[i]
+        if b == 0x1bu8 {
+            t.state = .Escape
+            continue
+        }
+        match t.state {
+            .Ground => {}
+            .Escape => {
+                t.params.clear()
+                t.state = if b == '[' { .Params } else if b == '_' { .Apc } else { .Ground }
+            }
+            .Apc => t.state = if b == 'G' { .Keys } else { .Ground }
+            .Keys => {
+                if b == ';' {
+                    t.state = .Ground
+                    if is_bomb(t.params.to_str() ?? "") { return (i + 1, .Bomb) }
+                } else if t.params.len() < MAX_KEYS {
+                    t.params.push_byte(b)
+                }
+            }
+            .Params => {
+                if b >= 0x40u8 && b <= 0x7eu8 {
+                    t.state = .Ground
+                    if b == 'n' && t.params.view_of() == b"?6" { return (i + 1, .Cursor) }
+                    if b == 't' && t.params.view_of() == b"14" { return (i + 1, .PixelsOfText) }
+                    if b == 't' && t.params.view_of() == b"16" { return (i + 1, .PixelsOfCell) }
+                    t.finish(b)
+                } else if t.params.len() >= MAX_PARAMS {
+                    t.state = .Ground
+                } else {
+                    t.params.push_byte(b)
+                }
+            }
+        }
+    }
+    (data.len, .Nothing)
+}
+
+/// Whether a query says it unpacks to more than a tab may keep. One with more keys than are looked at is taken for
+/// one too: no program needs them to ask.
+priv fn is_bomb(keys: str) -> bool {
+    let sides: [u64; 2] = [1, 1]
+    let asks = false
+    for k in keys.split(",") {
+        if k == "a=q" { asks = true }
+        if k.starts_with("s=") { sides[0] = std.num.min(std.num.parse_u64(k[2..k.len()]) ?? 0, 4294967295) }
+        if k.starts_with("v=") { sides[1] = std.num.min(std.num.parse_u64(k[2..k.len()]) ?? 0, 4294967295) }
+    }
+    (asks && sides[0] * sides[1] > aimux.pictures.PER_TAB / 4) || keys.len() >= MAX_KEYS
+}
+
+/// Where the command being swallowed ends in `data[from..]`; the terminal takes over from there.
+pub fn Tracker.swallow(mut t: Tracker, data: [u8], from: u64) -> u64 {
+    for i in from..data.len {
+        if data[i] == 0x1bu8 { t.swallows = false; return i }
+    }
+    data.len
+}
+
+priv fn Tracker.finish(mut t: Tracker, final_b: u8) {
+    let params = t.params.to_str() ?? ""
+    if final_b == 'q' && params.ends_with(" ") {
+        let shape: view str = params[0..params.len() - 1]
+        t.cursor = cursor_look(std.num.parse_u64(shape) ?? 0)
+    } else if (final_b == 'h' || final_b == 'l') && params.starts_with("?") {
+        let modes = params[1..params.len()].clone()
+        if modes.split(";").contains("1007") { t.alt_scroll = final_b == 'h' }
+    }
+}
+
+/// DECSCUSR: odd blinks; 1-2 block, 3-4 underline, 5-6 bar; anything else is the host's own cursor.
+priv fn cursor_look(ps: u64) -> aimux.snapshot.CursorLook {
+    if ps == 0 || ps > 6 { return aimux.snapshot.CursorLook {} }
+    let shape: vt.CursorShape = if ps <= 2 { .Block } else if ps <= 4 { .Underline } else { .Bar }
+    aimux.snapshot.CursorLook { shape: .Some(shape), blink: ps % 2 == 1 }
+}

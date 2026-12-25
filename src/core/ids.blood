@@ -1,0 +1,35 @@
+/// Identifiers and the time, as the catalogs write them.
+namespace aimux.ids
+
+const DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+pub fn random_below(n: u64) -> u64 needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(7) ?? []
+    let x: u64 = 0
+    for b in bytes { x = x * 256 + b.to_u64() }
+    x % n
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+/// `workspace-1766600000000-k3x9ab`: a prefix, the time in milliseconds, six random characters.
+pub fn prefixed(prefix: str) -> str needs { std.sys.Clock, std.sys.Random } {
+    let out = "$prefix-${now_ms()}-"
+    for _ in 0..6 {
+        let at = random_below(36)
+        out.push(DIGITS[at..at + 1])
+    }
+    out
+}
+
+/// A time as JavaScript's `toISOString` prints it.
+pub fn iso(ms: i64) -> str {
+    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: ms / 1000 * 1000000000 })
+    let out = whole[0..19].clone()
+    out.push(".")
+    out.push_u64_pad_start((ms % 1000).to_u64(), 3, std.text.Char('0'))
+    out.push("Z")
+    out
+}
+
+pub fn now_iso() -> str needs { std.sys.Clock } { iso(now_ms()) }

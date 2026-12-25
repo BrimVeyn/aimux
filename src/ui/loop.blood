@@ -1,0 +1,718 @@
+/// The event loop: one wait on the keyboard, the daemon, the workers and the next timer.
+namespace aimux.ui
+
+/// What the process as a whole takes, beside what acting takes.
+pub bundle Wires = { std.sys.Net, std.sys.Unix, std.sys.Poll }
+
+/// How long a lone Escape may still turn out to begin a sequence.
+const ESCAPE_MS: i64 = 25
+/// The least time between two frames nobody pressed a key for.
+const FRAME_MS: i64 = 8
+const RETRY_MS: i64 = 250
+const POLL_MS: i64 = 4000
+const PALETTE_MS: i64 = 200
+/// Between two looks at whether the quotas have come.
+const ASKING_MS: i64 = 100
+
+/// The way to the daemon.
+struct Wire {
+    client: Option<aimux.ipc.Client> = .None,
+    /// The question whose answer attaches, and the project it was about.
+    attaching: Option<(str, str)> = .None,
+    /// Tabs being created, by question.
+    creating: Vec<(str, str)> = [],
+    /// The question for a part of a picture, if one is open.
+    fetching: str = "",
+    /// The dialler is at it.
+    dialling: bool = false,
+    /// Said before there was anybody to say it to. Goes out behind the attach.
+    held: Vec<aimux.ipc.Request> = [],
+    /// Try again then.
+    retry_at: i64 = 0,
+    /// Why the running daemon cannot be used; the user has to agree to replace it.
+    outdated: bool = false,
+}
+
+pub enum Ending { Quit, Update { version: str } }
+
+/// Everything read from disk, before the terminal is touched.
+priv fn load(version: str) -> Ui needs { Local } {
+    let prefs = aimux.catalog.load_prefs()
+    let config = aimux.config.load()
+    let themes = aimux.theme.Themes.new()
+    let issues = themes.load_dir("${aimux.paths.config_dir()}/themes")
+    let id = "aimux"
+    if config.theme_id is .Some(t) { id = t.clone() }
+    if prefs.theme_id() is .Some(t) && themes.is_known(t) { id = t }
+    themes.apply(id)
+    let mode = "dark"
+    if config.theme_mode is .Some(m) { mode = m.clone() }
+    if prefs.theme_mode() is .Some(m) { mode = m }
+    themes.set_light(mode == "light")
+    themes.set_transparent(prefs.theme_transparent() ?? false)
+
+    let app = aimux.state.new_app()
+    // Goes through the saved form, which also brings older layouts forward.
+    let laid = aimux.catalog.load_prefs()
+    laid.set_bars(laid.bars())
+    app.bars = aimux.state.read_bars(aimux.json.get(laid.raw, "bars"))
+    app.tab_bar = prefs.project_bar_visible() ?? (config.project_bar_visible ?? true)
+    app.custom_commands = prefs.custom_commands()
+    app.shell = aimux.env.get("SHELL") ?? "sh"
+    app.now = aimux.ids.now_iso()
+    let catalog = aimux.catalog.load_projects()
+    app.projects = catalog.projects.clone()
+    let own = aimux.catalog.load_snippets()
+    app.snippets = aimux.catalog.merge_snippets(config.snippets, own.snippets)
+
+    // 1.x had the quotas as a plugin, switched on among the plugins.
+    let usage = "statusBar.aiUsage.enabled"
+    if aimux.catalog.had_usage_plugin() && !config.is_declared(usage) && !config.is_stored(usage) {
+        config.change(mut prefs, usage, .Some(aimux.json.boolean(true)))
+    }
+    let u = Ui {
+        zone: aimux.usage.Zone.load(),
+        counters: aimux.usage.Counters.start(aimux.ids.now_ms(), aimux.usage.Zone.load()),
+        app: move app, themes: move themes, host: aimux.theme.HostColors.new(), config: move config, prefs: move prefs,
+        version: version.clone(), home: aimux.env.home(), worktrees: aimux.worktrees.root(), canvas: canvas(80, 24), now: aimux.ids.now_ms(),
+    }
+    u.media.find_out()
+    u.recolors = u.config.flag("theme.beta.experimentalSyntaxHighlight")
+    let pane = u.prefs.git_pane()
+    u.git.mode.list = if aimux.json.get_text(pane, "fileListMode") == .Some("flat") { .Flat } else { .Tree }
+    u.git.mode.join = aimux.json.get_bool(pane, "treeCompaction") ?? true
+    let share = aimux.json.get_num(pane, "diffModeRatio") ?? u.git.mode.ratio
+    if share >= aimux.diff.MIN_RATIO && share <= aimux.diff.MAX_RATIO { u.git.mode.ratio = share }
+    for i in issues { u.toast(.Error, "theme $i") }
+    for i in u.config.issues.clone() { u.toast(.Error, "aimux.toml:${i.line}: ${i.message}") }
+    if catalog.issue is .Some(why) { u.toast(.Error, why) }
+    if own.issue is .Some(why) { u.toast(.Error, why) }
+    for p in u.app.projects.clone() {
+        u.seen.push(p.id.clone())
+        for w in aimux.state.workspaces_of(p) { u.seen.push(w.id.clone()) }
+        aimux.state.put(mut u.setup_scripts, p.id, aimux.catalog.has_setup(p.id))
+    }
+    if aimux.catalog.most_recent(u.app.projects) is .Some(i) {
+        u.app.load_project(u.app.projects[i].id.clone(), false)
+        u.attach_at = .Some(u.now)
+    } else {
+        u.open_picker()
+    }
+    if (aimux.env.get("AIMUX_DISABLE_UPDATE_CHECK") ?? "") != "1" && aimux.paths.profile() != "dev" {
+        u.start(.CheckUpdate)
+    }
+    if !u.prefs.pruned_branches() {
+        let repos: Vec<str> = []
+        for p in u.app.projects {
+            if p.project_path is .Some(path) && path != "" && !repos.contains(path) { repos.push(path.clone()) }
+        }
+        u.start(.PruneBranches { repos })
+    }
+    u
+}
+
+/// Writes what changed. A failure is shown: losing it silently would be worse.
+priv fn Ui.write_out(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
+    u.save_at = .None
+    u.app.keep_snapshot()
+    try {
+        aimux.catalog.save_projects(u.app.projects)?
+        u.prefs.save()?
+    } catch {
+        std.sys.IoError { kind, .. } => u.toast(.Error, "could not save: ${aimux.files.why(kind)}"),
+    }
+}
+
+pub fn run(version: str) -> u8 needs {
+    Local, Wires, std.sys.Stdio, std.tasks.Tasks, terminal.TermWakeCtlSys, terminal.TermWakeSys, terminal.HostSys, std.os.Libc,
+    std.os.ExitCleanup
+} {
+    let u = load(version)
+    let h = terminal.Host.open_options(terminal.HostOptions {})
+    if !h.is_tty() {
+        let _ = terminal.Host.close(move h)
+        std.sys.Stdio.eprintln("aimux needs a terminal")
+        return 1
+    }
+    let wake = terminal.WakeChannel.open()
+    let waker = wake.waker()
+    let serial: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let loose: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.new(0)
+    let dials: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let helpers: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let stopped = std.sync.Atomic.new(0u64)
+    let env = std.sys.Env.snapshot()
+    // Its directory in `PATH` and the shell's own files are only read and written, so it need not hold up the first frame.
+    u.start(.Settle { claude_hooks: u.config.flag("integrations.claudeHooks") })
+    scope {
+        // Changes to repositories one at a time; everything else beside them.
+        let first = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(serial, answers, waker, stopped) } }
+        let a = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        let b = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        let c = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        let d = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve_dials(dials, answers, waker) } }
+        // Two more, as taking a capture waits for the user, and so may the first look at their desktop.
+        let e = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        let f = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
+        // Waits for the shortcut to be pressed.
+        let g = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve_helpers(helpers, answers, waker) } }
+        let end = turn_until_done(mut u, move h, wake, serial, loose, dials, helpers, answers, stopped)
+        // A recording being read is let go of, with what it had written.
+        if u.share.movie is .Some(m) && m.frames.len() == 0 { stopped.store(m.number, .Relaxed); std.sys.Clock.sleep(std.time.millis(400)) }
+        let code = finish(end)
+        // Work still running is not waited for: git leaves a repository whole when it is cut off.
+        std.os.exit(code)
+        std.sync.Channel.close(serial)
+        std.sync.Channel.close(loose)
+        std.sync.Channel.close(dials)
+        std.sync.Channel.close(helpers)
+        std.tasks.Task.join_ok(move first)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move c)
+        std.tasks.Task.join_ok(move d)
+        std.tasks.Task.join_ok(move e)
+        std.tasks.Task.join_ok(move f)
+        std.tasks.Task.join_ok(move g)
+    }
+    std.sync.Channel.release(move serial)
+    std.sync.Channel.release(move loose)
+    std.sync.Channel.release(move dials)
+    std.sync.Channel.release(move helpers)
+    std.sync.Channel.release(move answers)
+    terminal.WakeChannel.close(move wake)
+    0
+}
+
+priv fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker, stopped: std.sync.Atomic<u64>)
+    needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net, terminal.TermWakeSys }
+{
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
+        let last = work(job, stopped) { (move a: Answer) -> () => {
+            let _ = answers.try_send(move a)
+            let _ = waker.wake()
+        } }
+        let _ = answers.try_send(move last)
+        let _ = waker.wake()
+    }
+}
+
+priv fn serve_dials(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Poll, terminal.TermWakeSys }
+{
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
+        let _ = answers.try_send(dial(job is .Connect { replace: true }))
+        let _ = waker.wake()
+    }
+}
+
+priv fn serve_helpers(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker)
+    needs { std.sys.Process, std.sys.Env, terminal.TermWakeSys }
+{
+    serve_shortcut(jobs) { (move a: Answer) -> () => {
+        let _ = answers.try_send(move a)
+        let _ = waker.wake()
+    } }
+}
+
+/// After the terminal is the shell's again.
+priv fn finish(end: Ending) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if end is .Quit { return 0 }
+    std.sys.Stdio.write_out("\n") ?? ()
+    let code = run_here([aimux.proc.own_path(), "update"], "")
+    if code == 0 { std.sys.Stdio.write_out("Run `aimux` to start the new version.\n") ?? () }
+    std.num.clamp(code, 0, 255).to_u8()
+}
+
+/// Runs a program in this terminal and waits for it.
+priv fn run_here(argv: Vec<str>, cwd: str) -> i64 needs { std.sys.Process } {
+    let words: Vec<std.bytes.Bytes> = []
+    for w in ["/bin/sh", "-c", "cd \"$$1\" && shift && exec \"$$@\"", "sh", if cwd == "" { "." } else { cwd.clone() }] { words.push(bytes_of(w)) }
+    for w in argv { words.push(bytes_of(w)) }
+    let how = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    try { match std.sys.run_raw_inherit(std.sys.RawCommand.new(words), how)? {
+        .Code(n) => n.to_i64(),
+        .Signal(n) => 128 + n.to_i64(),
+        _ => 128,
+    } } catch { std.sys.IoError { .. } => 127 }
+}
+
+priv fn turn_until_done(
+    mut u: Ui, move h: terminal.Host, wake: terminal.WakeChannel, serial: std.sync.Channel<Job>, loose: std.sync.Channel<Job>,
+    dials: std.sync.Channel<Job>, helpers: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, stopped: std.sync.Atomic<u64>,
+) -> Ending needs { Local, Wires, terminal.TermWakeCtlSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let wire = Wire {}
+    let reader = aimux.input.Reader.new()
+    let encoder = terminal.new_encoder(true)
+    let out = std.bytes.Bytes.new()
+    let shape: terminal.CursorShape = .Default
+    let modes = terminal.Modes { kitty: 5, want: 1 }
+    let _ = h.apply(mut modes)
+    let ask = std.bytes.Bytes.new()
+    // First, as the colours tell when the terminal is done answering.
+    ask.push_str(picture_query())
+    aimux.theme.push_query(mut ask)
+    let _ = h.write(ask.view_of())
+    u.fit(h.size())
+    let buffer: [u8; 16384] = [0; 16384]
+    // Programs ask for the terminal's colours as they start, so give its answers a moment.
+    let palette_by = u.now + PALETTE_MS
+    let palette_heard = false
+    let settle_at: Option<i64> = .None
+    let drawn_at: i64 = 0
+    let dirty = true
+    let hurry = true
+    let ending: Option<Ending> = .None
+    let poll_seconds = u.config.number("statusBar.aiUsage.pollSeconds").to_u64()
+    let watch = aimux.usage.Watch.new(u.config.usage_tools.clone() ?? [], poll_seconds)
+    loop {
+        u.now = aimux.ids.now_ms()
+        u.app.now = aimux.ids.iso(u.now)
+        if settle_at is .Some(t) && u.now >= t {
+            settle_at = .None
+            for i in reader.settle() { u.on_input(i) }
+            dirty = true
+        }
+        if palette_heard || u.now >= palette_by {
+            if u.tick(mut wire) { dirty = true }
+        }
+        let every = u.config.number("statusBar.aiUsage.pollSeconds").to_u64()
+        if every != poll_seconds {
+            poll_seconds = every
+            aimux.usage.Watch.stop(move watch)
+            watch = aimux.usage.Watch.new(u.config.usage_tools.clone() ?? [], poll_seconds)
+        }
+        if u.usage_on() && (watch.busy() || u.now >= watch.next_due()) && watch.poll(u.now) {
+            u.snapshots = watch.snapshots()
+            u.snapshots_seen += 1
+            dirty = true
+        }
+        // Work may ask for more work, and drawing measures the panes that sizes are sent for.
+        let rounds: u64 = 0
+        while rounds < 8 {
+            rounds += 1
+            for t in u.take_todo() {
+                match t {
+                    .Send { request } => u.tell_daemon(mut wire, request),
+                    .StopMovie { number } => stopped.store(number, .Relaxed),
+                    .ReplaceDaemon => { wire.dialling = true; u.start(.Connect { replace: true }) }
+                    .Start { job } => {
+                        let _ = if job is .Connect { .. } { dials.try_send(job.clone()) } else if job is .HoldShortcut { .. } { helpers.try_send(job.clone()) } else if job.changes_git() { serial.try_send(job.clone()) } else { loose.try_send(job.clone()) }
+                    }
+                    .Host { bytes } => { let _ = h.write(std.bytes.of_str(bytes)) }
+                    .Borrow { argv, cwd } => {
+                        let _ = terminal.Host.close(move h)
+                        let code = run_here(argv, cwd)
+                        h = terminal.Host.open_options(terminal.HostOptions {})
+                        modes = terminal.Modes { kitty: 5, want: 1 }
+                        let _ = h.apply(mut modes)
+                        shape = .Default
+                        u.fit(h.size())
+                        terminal.redraw(mut u.canvas.grid, mut encoder)
+                        u.pictures.lost()
+                        if code != 0 { u.toast(.Error, "editor exited with code $code") }
+                        dirty = true
+                    }
+                    .Update { version } => ending = .Some(.Update { version: version.clone() }),
+                    .Quit => ending = .Some(.Quit),
+                }
+            }
+            if ending is .Some(_) { break }
+            if dirty && (hurry || u.now - drawn_at >= FRAME_MS) {
+                dirty = false
+                hurry = false
+                drawn_at = u.now
+                u.pictures.begin()
+                u.draw()
+                let (before, after) = u.settle_pictures()
+                // The terminal would scroll the pictures placed on it along with the text.
+                encoder.hard_scroll = u.pictures.placed.len() == 0 && !u.media.pictures.any({ p => p.at is .Some(_) })
+                u.look_at_log()
+                u.report_sizes()
+                out.clear()
+                // Cells and pictures change together.
+                if before != "" || after != "" { out.push_str("\u{1b}[?2026h$before") }
+                let _ = terminal.diff(mut u.canvas.grid, mut encoder, mut out)
+                if before != "" || after != "" { out.push_str("$after\u{1b}[?2026l") }
+                if out.len() > 0 { let _ = h.write(out.view_of()) }
+                let pictures = u.media.changes(u.modal_focus() && !(u.app.modal.kind is .Captures | .Recording) || u.app.modal.kind is .Help)
+                if pictures != "" { let _ = h.write(std.bytes.of_str(pictures)) }
+                let want = u.cursor_shape()
+                if want != shape { let _ = h.set_cursor_shape(want); shape = want }
+            }
+            if u.todo.len() == 0 { break }
+        }
+        if ending is .Some(_) { break }
+
+        let due = u.next_due(wire)
+        if settle_at is .Some(t) { due = std.num.min(due, t) }
+        if !palette_heard && palette_by > u.now { due = std.num.min(due, palette_by) }
+        if dirty { due = std.num.min(due, drawn_at + FRAME_MS) }
+        if u.usage_on() { due = std.num.min(due, if watch.busy() { u.now + ASKING_MS } else { watch.next_due() }) }
+        let wait = if due == FAR { -1 } else { std.num.max(0, due - aimux.ids.now_ms()) * 1000000 }
+        let fd = if wire.client is .Some(c) { c.fd() } else { -1 }
+        let ready = wake.wait_host(mut h, fd, wait)
+        u.now = aimux.ids.now_ms()
+        if ready < 0 && ready != 0 - std.os.EINTR { ending = .Some(.Quit); break }
+        if ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED) != 0 {
+            u.fit(h.size())
+            if ready & terminal.WAIT_RESUMED != 0 { terminal.redraw(mut u.canvas.grid, mut encoder); u.pictures.lost() }
+            dirty = true
+            hurry = true
+        }
+        if ready & (terminal.WAIT_INPUT | terminal.WAIT_RESIZE) != 0 {
+            let n = h.read(1, mut buffer)
+            if n < 0 { ending = .Some(.Quit); break }
+            for i in reader.feed(buffer[0..n.to_u64()]) {
+                match i {
+                    .Report { raw } => if u.hear_host(raw) { palette_heard = true },
+                    .Resize { .. } => { u.fit(h.size()); dirty = true; hurry = true }
+                    _ => { u.on_input(i); dirty = true; hurry = true }
+                }
+            }
+            settle_at = if reader.is_waiting() { .Some(u.now + ESCAPE_MS) } else { .None }
+        }
+        if ready & terminal.WAIT_EXTRA != 0 && u.hear_daemon(mut wire) { dirty = true }
+        if wire.client is .Some(c) && c.wants_write() { wire.flush() }
+        loop {
+            match move answers.try_recv() {
+                .Ok(a) => {
+                    // The folder of captures is looked at all day long, mostly for nothing.
+                    let news = !(a is .Captures { seen, .. } && seen.found is .None)
+                    u.take_or_connect(mut wire, move a)
+                    if news { dirty = true }
+                }
+                .Err(_) => break
+            }
+        }
+    }
+    u.write_out()
+    u.counters.flush(aimux.ids.now_ms())
+    aimux.usage.Watch.stop(move watch)
+    if wire.client.take() is .Some(c) { aimux.ipc.Client.close(move c) }
+    let _ = h.write(std.bytes.of_str(u.picture_leftovers()))
+    let _ = terminal.Host.close(move h)
+    ending ?? .Quit
+}
+
+const FAR: i64 = 9000000000000000000
+
+priv fn Ui.take_todo(mut u: Ui) -> Vec<Todo> {
+    let all: Vec<Todo> = []
+    std.mem.swap(mut all, mut u.todo)
+    all
+}
+
+/// Follows the terminal's size.
+priv fn Ui.fit(mut u: Ui, s: terminal.Winsize) {
+    if s.ws_xpixel > 0 && s.ws_ypixel > 0 && s.ws_col > 0 && s.ws_row > 0 {
+        u.media.cell = (s.ws_xpixel.to_f64() / s.ws_col.to_f64(), s.ws_ypixel.to_f64() / s.ws_row.to_f64())
+    }
+    let cols = std.num.max(1, s.ws_col.to_u64())
+    let rows = std.num.max(1, s.ws_row.to_u64())
+    if cols.to_i64() == u.canvas.cols() && rows.to_i64() == u.canvas.rows() { return }
+    terminal.resize(mut u.canvas.grid, cols, rows)
+    u.media.wiped()
+    u.pictures.moved = true
+}
+
+fn Ui.on_input(mut u: Ui, i: aimux.input.Input) needs { Local } {
+    match i {
+        .Key { key } => u.on_key(key),
+        .Mouse { mouse } => u.on_mouse(mouse),
+        .Paste { text } => u.on_paste(text),
+        .Focus { .. } | .Resize { .. } | .Report { .. } => {}
+    }
+}
+
+/// Takes an answer about the terminal's colours. Whether it was the last one.
+priv fn Ui.hear_host(mut u: Ui, raw: str) -> bool {
+    u.pictures.hear(raw)
+    if !raw.starts_with("\u{1b}]") { return false }
+    let end = raw.len() - if raw.ends_with("\u{07}") { 1 } else { 2 }
+    let text = raw[2..end].clone()
+    u.host.hear(text) && text.starts_with("12;")
+}
+
+/// The shape the program in the active pane gave its cursor.
+priv fn Ui.cursor_shape(u: Ui) -> terminal.CursorShape {
+    if !(u.app.focus is .Insert) || u.modal_focus() { return .Default }
+    let .Some(i) = u.app.active_at() else { return .Default }
+    let .Some(s) = u.app.tabs[i].screen.clone() else { return .Default }
+    match s.cursor_style ?? "" {
+        "bar" => if s.cursor_blink ?? false { .BarBlink } else { .Bar },
+        "underline" => if s.cursor_blink ?? false { .UnderlineBlink } else { .Underline },
+        "block" => if s.cursor_blink ?? false { .BlockBlink } else { .Block },
+        _ => .Default,
+    }
+}
+
+// Timers ----------------------------------------------------------------------------------------
+
+/// Does what is due. Whether the screen may have changed.
+priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
+    let changed = false
+    let now = u.now
+    if u.resolver.deadline is .Some(t) && now >= t {
+        if u.resolver.expire(now) is .Action { action } { u.run(action) }
+        changed = true
+    }
+    if u.again_at != 0 && now >= u.again_at { u.again_at = 0; changed = true }
+    if u.attach_at is .Some(t) && now >= t && !wire.outdated { u.attach_at = .None; u.attach(mut wire); changed = true }
+    if u.search_at is .Some(t) && now >= t { u.search_at = .None; u.search_folders(); changed = true }
+    if u.open_at.clone() is .Some((t, aim)) && now >= t { u.open_at = .None; u.follow(aim, false) }
+    if u.waits.len() > 0 { u.look_at_waits() }
+    u.look_at_git()
+    u.look_for_captures()
+    u.bring_elements()
+    u.tend_shortcut()
+    u.forget_unseen()
+    u.hand_out()
+    if u.suggest_at is .Some(t) && now >= t { u.suggest_at = .None; u.suggest(false) }
+    u.scroll_edge()
+    if u.save_at is .Some(t) && now >= t { u.write_out(); changed = changed || u.toasts.len() > 0 }
+    if now >= u.poll_at { u.poll_at = now + POLL_MS; if u.look_around() { changed = true }; u.counters.tick(now) }
+    if now >= u.measure_at && !u.measuring { u.measure() }
+    u.tell_pictures()
+    if u.attached && !u.app.focus.is_view() {
+        if u.told_active != u.app.active {
+            u.told_active = u.app.active.clone()
+            u.send(.SetActiveTab { tab: u.app.active.clone() })
+        }
+        // A tab without a process starts when it is looked at.
+        if u.app.active_at() is .Some(i) && u.app.tabs[i].asleep { u.restart_tab(u.app.tabs[i].id.clone()); changed = true }
+    }
+    changed
+}
+
+/// When `tick` next has something to do.
+priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
+    let due = u.poll_at
+    if !u.measuring { due = std.num.min(due, u.measure_at) }
+    if u.resolver.deadline is .Some(t) { due = std.num.min(due, t) }
+    if u.again_at != 0 { due = std.num.min(due, u.again_at) }
+    if u.attach_at is .Some(t) && !wire.outdated { due = std.num.min(due, t) }
+    if u.search_at is .Some(t) { due = std.num.min(due, t) }
+    if u.open_at is .Some((t, _)) { due = std.num.min(due, t) }
+    if u.save_at is .Some(t) { due = std.num.min(due, t) }
+    if u.suggest_at is .Some(t) { due = std.num.min(due, t) }
+    due = std.num.min(due, std.num.min(u.git_due(), std.num.min(u.share_due(), u.shortcut_due())))
+    if u.arriving.len() > 0 { due = std.num.min(due, u.now + 100) }
+    for w in u.waits { due = std.num.min(due, w.at) }
+    if u.edge_scroll != 0 && !u.edge_busy { due = std.num.min(due, u.edge_at) }
+    due
+}
+
+/// Sees which branch each workspace is on, and which projects have a setup script.
+priv fn Ui.look_around(mut u: Ui) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let changed = false
+    for p in 0..u.app.projects.len() {
+        let id = u.app.projects[p].id.clone()
+        let there = aimux.catalog.has_setup(id)
+        let known = u.setup_scripts.any { s => s.0 == id && s.1 == there }
+        if !known { aimux.state.put(mut u.setup_scripts, id, there); changed = true }
+        let all = aimux.state.workspaces_of(u.app.projects[p])
+        let moved = false
+        for i in 0..all.len() {
+            let .Some(b) = checked_out(all[i].path) else { continue }
+            if all[i].branch != .Some(b.clone()) { all[i].branch = .Some(b); moved = true }
+        }
+        if moved { u.app.projects[p].workspaces = .Some(move all); u.save(); changed = true }
+    }
+    changed
+}
+
+/// The branch checked out in `path`, read straight from the repository.
+fn checked_out(path: str) -> Option<str> needs { std.sys.Fs } {
+    if path == "" { return .None }
+    let dir = "$path/.git"
+    if !aimux.files.is_dir(dir) {
+        let .Some(link) = aimux.files.read(dir) else { return .None }
+        if !link.starts_with("gitdir: ") { return .None }
+        let to = link[8..link.len()].trim().clone()
+        dir = if to.starts_with("/") { to } else { "$path/$to" }
+    }
+    let .Some(head) = aimux.files.read("$dir/HEAD") else { return .None }
+    let head = head.trim().clone()
+    if !head.starts_with("ref: refs/heads/") { return .None }
+    .Some(head[16..head.len()].clone())
+}
+
+/// Has the workspaces whose turn it is measured against their bases.
+priv fn Ui.measure(mut u: Ui) {
+    let of: Vec<Measure> = []
+    let next = u.now + POLL_MS
+    for p in u.app.projects {
+        let all = aimux.state.workspaces_of(p)
+        for w in all {
+            let .Some(branch) = w.branch.clone() else { continue }
+            if branch == "" { continue }
+            if (u.gauges.any { g => g.0 == w.id && g.1.0 > u.now }) { continue }
+            let base = (w.base_ref ?? "").clone()
+            if base == "" { base = "$branch@{upstream}" }
+            of.push(Measure { workspace: w.id.clone(), path: w.path.clone(), branch: branch.clone(), base })
+        }
+    }
+    u.measure_at = next
+    if of.len() == 0 { return }
+    u.measuring = true
+    u.start(.Measure { of })
+}
+
+/// Each workspace is measured less often while its numbers hold still.
+fn Ui.take_measures(mut u: Ui, asked: Vec<str>, drift: Vec<(str, Drift)>) {
+    u.measuring = false
+    for id in asked {
+        let now: Option<Drift> = .None
+        for (w, d) in drift { if w == id { now = .Some(d) } }
+        let was: Option<Drift> = .None
+        for (w, d) in u.drift { if w == id { was = .Some(d) } }
+        let every: i64 = 2000
+        for (w, g) in u.gauges { if w == id { every = g.1 } }
+        every = if now is .Some(_) && now != was { 4000 } else { std.num.min(30000, every * 2) }
+        aimux.state.put(mut u.gauges, id, (u.now + every, every))
+        if now is .Some(d) { aimux.state.put(mut u.drift, id, d) }
+    }
+}
+
+// The daemon ------------------------------------------------------------------------------------
+
+/// Asks for the current project's tabs, connecting first if needed.
+priv fn Ui.attach(mut u: Ui, mut wire: Wire) needs { Local, Wires } {
+    let .Some(p) = u.app.project_at() else { return }
+    if u.now < wire.retry_at { u.attach_at = .Some(wire.retry_at); return }
+    if wire.client is .None {
+        if !wire.dialling { wire.dialling = true; u.start(.Connect { replace: false }) }
+        return
+    }
+    let size = u.pane_size()
+    let snapshot: Option<str> = if u.app.projects[p].snapshot is .Some(s) { .Some(std.json.encode(s)) } else { .None }
+    let id = u.app.projects[p].id.clone()
+    let .Some(c) = wire.client.take() else { return }
+    // Before the tabs, whose programs ask as they start.
+    u.pictures.served = c.has("pictures")
+    if u.pictures.served {
+        u.pictures.told = .Some(u.picture_host())
+        let _ = c.send(.SetPictures { host: u.picture_host() })
+    }
+    let ask = c.send(.Attach {
+        version: c.hello.selected.to_f64(), project: id.clone(), cols: size.0.to_u64(), rows: size.1.to_u64(), snapshot, thin: false,
+    })
+    wire.attaching = .Some((ask, id))
+    for r in wire.held {
+        let id = c.send(r)
+        if r is .CreateTab { tab } { wire.creating.push((id, tab.tab.clone())) }
+    }
+    wire.held = []
+    wire.client = .Some(move c)
+}
+
+/// Takes the dialler's answers itself, as they carry the way to the daemon, and passes on the others.
+priv fn Ui.take_or_connect(mut u: Ui, mut wire: Wire, move a: Answer) needs { Local, Wires } {
+    match move a {
+        .Connected { client } => {
+            wire.dialling = false
+            wire.outdated = false
+            if wire.client.take() is .Some(old) { aimux.ipc.Client.close(move old) }
+            wire.client = .Some(move client)
+            u.attach_at = .Some(u.now)
+        }
+        .Stats { data } => u.hear_stats(move data),
+        .Sprites { all } => u.hear_sprites(move all),
+        .Outdated => {
+            wire.dialling = false
+            wire.outdated = true
+            u.app.open_modal(aimux.state.Modal { kind: .BreakingUpdate })
+        }
+        .Unreachable { message, replacing } => {
+            wire.dialling = false
+            if replacing {
+                wire.outdated = false
+                u.toast(.Error, "Could not restart the terminal manager: $message")
+            } else if !u.unreachable {
+                u.unreachable = true
+                u.toast(.Error, "Could not reach the daemon: $message")
+            }
+            wire.retry_at = u.now + RETRY_MS * 4
+            u.attach_at = .Some(wire.retry_at)
+        }
+        other => u.take(other),
+    }
+}
+
+priv fn Ui.tell_daemon(mut u: Ui, mut wire: Wire, request: aimux.ipc.Request) needs { Local, Wires } {
+    if wire.client is .None {
+        // An attach says all there is to say about sizes and the tab in front.
+        if request is .CreateTab { .. } { wire.held.push(request.clone()) }
+        if request is .GetPicture { .. } { u.pictures.asking = .None }
+        return
+    }
+    let .Some(c) = wire.client.take() else { return }
+    if request is .Consult { .. } && !c.has("reports") { wire.client = .Some(move c); return }
+    let id = c.send(request)
+    if request is .GetPicture { .. } { wire.fetching = id.clone() }
+    if request is .CreateTab { tab } { wire.creating.push((id, tab.tab.clone())) }
+    wire.client = .Some(move c)
+}
+
+priv fn Wire.flush(mut wire: Wire) needs { std.sys.Net } {
+    let .Some(c) = wire.client.take() else { return }
+    c.flush()
+    wire.client = .Some(move c)
+}
+
+/// Reads all the daemon has said. Whether the screen may have changed.
+priv fn Ui.hear_daemon(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
+    let .Some(c) = wire.client.take() else { return false }
+    c.on_readable()
+    let changed = false
+    let lost = false
+    loop {
+        let m = try { c.next()? } catch { aimux.ipc.Trouble.Unreachable { .. } | aimux.ipc.Trouble.Refused { .. } | aimux.ipc.Trouble.Lost { .. } => { lost = true; break } }
+        let .Some(message) = m else { break }
+        changed = true
+        match message {
+            .Event { event } => u.hear(event),
+            .Reply { id, answer } => u.hear_reply(mut wire, id, answer),
+        }
+    }
+    if !lost { wire.client = .Some(move c); return changed }
+    aimux.ipc.Client.close(move c)
+    wire.attaching = .None
+    wire.creating = []
+    wire.fetching = ""
+    u.pictures.disconnected()
+    u.attached = false
+    u.told_active = .None
+    u.sizes = []
+    wire.retry_at = u.now + RETRY_MS
+    u.attach_at = .Some(wire.retry_at)
+    true
+}
+
+priv fn Ui.hear_reply(mut u: Ui, mut wire: Wire, id: str, answer: aimux.ipc.Answer) needs { Local } {
+    if wire.attaching.clone() is .Some((ask, project)) && ask == id {
+        wire.attaching = .None
+        match answer {
+            .Attached { attached } => { u.unreachable = false; u.take_attached(project, attached) }
+            .Error { message } => u.toast(.Error, message),
+            _ => {}
+        }
+        return
+    }
+    if wire.fetching == id { wire.fetching = ""; u.hear_part(answer); return }
+    let at = wire.creating.find_index { x => x.0 == id }
+    let .Some(i) = at else { return }
+    let tab = wire.creating[i].1.clone()
+    wire.creating.try_remove(i)
+    if answer is .Error { message } { u.app.fail_tab(tab, message) }
+}
+
+priv fn bytes_of(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    b
+}

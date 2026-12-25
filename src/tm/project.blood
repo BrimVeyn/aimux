@@ -1,0 +1,344 @@
+/// A project's saved state as it arrives in `attachSession`, and the rules for bringing its tabs
+/// back. Mirrors `src/state/validation.ts` and `src/state/project-persistence.ts`.
+namespace aimux.project
+
+pub const DEFAULT_MODES: str = "{\"mouseTrackingMode\":\"none\",\"sendFocusMode\":false,\"alternateScrollMode\":false,\"isAlternateBuffer\":false,\"bracketedPasteMode\":false}"
+
+@derive(Copy, Eq, Show)
+pub enum Status { Starting, Running, Disconnected, Error, Exited }
+
+pub fn Status.name(s: Status) -> str {
+    match s {
+        .Starting => "starting",
+        .Running => "running",
+        .Disconnected => "disconnected",
+        .Error => "error",
+        .Exited => "exited",
+    }
+}
+
+/// One tab as the daemon sees it. `modes` and `viewport` stay JSON: they are only ever passed on.
+@derive(Eq, Show)
+pub struct Tab {
+    pub id: str = "",
+    pub assistant: str = "",
+    pub title: str = "",
+    pub command: str = "",
+    pub status: Status = .Starting,
+    pub idle: bool = true,
+    pub buffer: str = "",
+    pub modes: str = DEFAULT_MODES,
+    pub viewport: Option<str> = .None,
+    pub error_message: Option<str> = .None,
+    pub exit_code: Option<str> = .None,
+    pub session_id: Option<str> = .None,
+    pub workspace_id: Option<str> = .None,
+    pub worker_name: Option<str> = .None,
+    pub auto_rename: Option<str> = .None,
+}
+
+/// A split: the tabs in it, in layout order.
+@derive(Eq, Show)
+pub struct Group {
+    pub id: str,
+    pub tabs: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub active: Option<str> = .None,
+    pub tabs: Vec<Tab> = [],
+    pub groups: Vec<Group> = [],
+}
+
+pub fn push_optional(mut out: std.bytes.Bytes, key: str, value: Option<str>) {
+    if value is .Some(text) {
+        out.push_str(",\"$key\":")
+        std.json.push_str(mut out, text)
+    }
+}
+
+/// Appends the tab as the `TabSession` object the client expects.
+pub fn Tab.push(t: Tab, mut out: std.bytes.Bytes) {
+    out.push_str("{\"id\":")
+    std.json.push_str(mut out, t.id)
+    push_optional(mut out, "assistant", .Some(t.assistant.clone()))
+    push_optional(mut out, "title", .Some(t.title.clone()))
+    push_optional(mut out, "command", .Some(t.command.clone()))
+    push_optional(mut out, "buffer", .Some(t.buffer.clone()))
+    push_optional(mut out, "status", .Some(t.status.name()))
+    if t.idle { out.push_str(",\"activity\":\"idle\"") }
+    out.push_str(",\"terminalModes\":")
+    out.push_str(t.modes)
+    if t.viewport is .Some(json) {
+        out.push_str(",\"viewport\":")
+        out.push_str(json)
+    }
+    if t.exit_code is .Some(json) {
+        out.push_str(",\"exitCode\":")
+        out.push_str(json)
+    }
+    push_optional(mut out, "errorMessage", t.error_message)
+    push_optional(mut out, "sessionId", t.session_id)
+    push_optional(mut out, "workspaceId", t.workspace_id)
+    push_optional(mut out, "workerName", t.worker_name)
+    push_optional(mut out, "autoRenameStatus", t.auto_rename)
+    out.push_byte('}')
+}
+
+/// The value is not a valid `ProjectSnapshotV1`.
+@derive(Copy, Eq, Show)
+pub struct Invalid {}
+
+pub fn parse_snapshot(c: std.json.Cursor) -> Snapshot fails { Invalid } {
+    try {
+        read_snapshot(c)?
+    } catch {
+        std.json.Bad { .. } => fail Invalid {},
+        Invalid {} => fail Invalid {},
+    }
+}
+
+priv fn need(ok: bool) fails { Invalid } {
+    if !ok { fail Invalid {} }
+}
+
+priv fn raw_text(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    std.bytes.to_str(c.raw()?) ?? ""
+}
+
+priv fn read_snapshot(c: std.json.Cursor) -> Snapshot fails { Invalid, std.json.Bad } {
+    let out = Snapshot {}
+    need(c.kind()? is .Object)?
+    need(c.f64_or("version", 0.0)? == 1.0)?
+    let _ = c.field("savedAt")?.as_str()?
+    let active = c.field("activeTabId")?
+    if !(active.kind()? is .Null) { out.active = .Some(active.as_str()?) }
+    let sidebar = c.field("sidebar")?
+    let _ = sidebar.field("visible")?.as_bool()?
+    let _ = sidebar.field("width")?.as_f64()?
+
+    let tabs = c.field("tabs")?
+    need(tabs.kind()? is .Array)?
+    while tabs.next_elem()? is .Some(item) { out.tabs.push(read_tab(item)?) }
+
+    let has_map = false
+    if c.get_field("tabGroupMap")? is .Some(found) {
+        let map = found
+        need(map.kind()? is .Object)?
+        while map.next_field()? is .Some(f) { let _ = f.value.as_str()? }
+        has_map = true
+    }
+    let legacy: Vec<Group> = []
+    if c.get_field("layoutTree")? is .Some(tree) {
+        let ids: Vec<str> = []
+        read_layout(tree, mut ids)?
+        legacy.push(Group { id: "legacy", tabs: move ids })
+    }
+    let trees: Option<Vec<Group>> = .None
+    if c.get_field("layoutTrees")? is .Some(found) {
+        let map = found
+        need(map.kind()? is .Object)?
+        let groups: Vec<Group> = []
+        while map.next_field()? is .Some(f) {
+            let ids: Vec<str> = []
+            read_layout(f.value, mut ids)?
+            groups.push(Group { id: f.key_str()?, tabs: move ids })
+        }
+        trees = .Some(move groups)
+    }
+    if has_map && trees is .Some(groups) { out.groups = groups.clone() } else { out.groups = move legacy }
+    out
+}
+
+/// Checks a layout tree and collects its leaves, left to right.
+priv fn read_layout(c: std.json.Cursor, mut ids: Vec<str>) fails { Invalid, std.json.Bad } {
+    need(c.kind()? is .Object)?
+    let kind = c.field("type")?.as_str()?
+    if kind == "leaf" {
+        let id = c.field("tabId")?.as_str()?
+        need(id.len() > 0)?
+        ids.push(move id)
+        return
+    }
+    need(kind == "split")?
+    let direction = c.field("direction")?.as_str()?
+    need(direction == "horizontal" || direction == "vertical")?
+    let ratio = c.field("ratio")?.as_f64()?
+    need(ratio > 0.0 && ratio < 1.0)?
+    read_layout(c.field("first")?, mut ids)?
+    read_layout(c.field("second")?, mut ids)?
+}
+
+/// One pass over the tab's fields: a saved tab carries its whole screen, so looking fields up one by
+/// one would scan it again for each.
+priv fn read_tab(c: std.json.Cursor) -> Tab fails { Invalid, std.json.Bad } {
+    need(c.kind()? is .Object)?
+    let t = Tab {}
+    let seen: u64 = 0
+    let fields = c
+    while fields.next_field()? is .Some(f) {
+        let v = f.value
+        match f.key_str()? {
+            "id" => { t.id = v.as_str()?; seen += 1 }
+            "assistant" => { t.assistant = v.as_str()?; seen += 1 }
+            "title" => { t.title = v.as_str()?; seen += 1 }
+            "command" => { t.command = v.as_str()?; seen += 1 }
+            "buffer" => { t.buffer = v.as_str()?; seen += 1 }
+            "status" => {
+                t.status = match v.as_str()? {
+                    "starting" => .Starting,
+                    "running" => .Running,
+                    "error" => .Error,
+                    "exited" => .Exited,
+                    _ => fail Invalid {},
+                }
+                seen += 1
+            }
+            "terminalModes" => {
+                check_modes(v)?
+                t.modes = raw_text(v)?
+                seen += 1
+            }
+            "viewport" => {
+                check_viewport(v)?
+                t.viewport = .Some(raw_text(v)?)
+            }
+            "exitCode" => {
+                let _ = v.as_f64()?
+                t.exit_code = .Some(raw_text(v)?)
+            }
+            "errorMessage" => t.error_message = .Some(v.as_str()?)
+            "sessionId" => { if v.kind()? is .Str { t.session_id = .Some(v.as_str()?) } }
+            "workspaceId" => t.workspace_id = .Some(v.as_str()?)
+            "workerName" => t.worker_name = .Some(v.as_str()?)
+            "autoRenameStatus" => {
+                let status = v.as_str()?
+                need(status == "eligible" || status == "attempted")?
+                t.auto_rename = .Some(move status)
+            }
+            _ => {}
+        }
+    }
+    need(seen == 7 && t.assistant.len() > 0)?
+    t
+}
+
+priv fn check_modes(c: std.json.Cursor) fails { Invalid, std.json.Bad } {
+    let mouse = c.field("mouseTrackingMode")?.as_str()?
+    need(mouse == "none" || mouse == "x10" || mouse == "vt200" || mouse == "drag" || mouse == "any")?
+    let _ = c.field("sendFocusMode")?.as_bool()?
+    let _ = c.field("alternateScrollMode")?.as_bool()?
+    let _ = c.field("isAlternateBuffer")?.as_bool()?
+    let _ = c.field("bracketedPasteMode")?.as_bool()?
+}
+
+priv fn check_viewport(c: std.json.Cursor) fails { Invalid, std.json.Bad } {
+    let _ = c.field("viewportY")?.as_f64()?
+    let _ = c.field("baseY")?.as_f64()?
+    let _ = c.field("cursorVisible")?.as_bool()?
+    if c.get_field("cursorBlink")? is .Some(v) { let _ = v.as_bool()? }
+    if c.get_field("cursorRow")? is .Some(v) { let _ = v.as_f64()? }
+    if c.get_field("cursorCol")? is .Some(v) { let _ = v.as_f64()? }
+    if c.get_field("cursorStyle")? is .Some(v) {
+        let style = v.as_str()?
+        need(style == "default" || style == "block" || style == "underline" || style == "bar")?
+    }
+    let lines = c.field("lines")?
+    need(lines.kind()? is .Array)?
+    while lines.next_elem()? is .Some(line) {
+        let spans = line.field("spans")?
+        need(spans.kind()? is .Array)?
+        while spans.next_elem()? is .Some(span) { check_span(span)? }
+    }
+}
+
+priv fn check_span(c: std.json.Cursor) fails { Invalid, std.json.Bad } {
+    need(c.kind()? is .Object)?
+    let has_text = false
+    let fields = c
+    while fields.next_field()? is .Some(f) {
+        let kind = f.value.kind()?
+        if f.key_eq("text") {
+            need(kind is .Str)?
+            has_text = true
+        } else if f.key_eq("fg") || f.key_eq("bg") || f.key_eq("link") {
+            need(kind is .Str)?
+        } else if f.key_eq("bold") || f.key_eq("italic") || f.key_eq("underline") || f.key_eq("cursor") {
+            need(kind is .Bool)?
+        }
+    }
+    need(has_text)?
+}
+
+/// The saved tabs as they come back when nothing of the project is running: exited ones are gone,
+/// and the others wait to be started again.
+pub fn restore_tabs(s: Snapshot) -> Vec<Tab> {
+    let out: Vec<Tab> = []
+    for saved in s.tabs {
+        if saved.status is .Exited { continue }
+        let t = saved.clone()
+        if t.status is .Running | .Starting { t.status = .Disconnected }
+        if t.session_id is .None { t.session_id = recover_session_id(t.command) }
+        t.idle = true
+        out.push(move t)
+    }
+    out
+}
+
+/// Older snapshots lost `sessionId` but kept the id on the command line.
+pub fn recover_session_id(command: str) -> Option<str> {
+    let words = command.split_whitespace()
+    for i in 1..words.len() {
+        let flag = std.text.ascii_lower_str(words[i - 1])
+        if (flag == "-r" || flag == "--resume" || flag == "--session-id") && is_uuid(words[i]) {
+            return .Some(words[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn is_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 {
+        let b = s.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (b == '-') { return false }
+        if !dash && !aimux.replies.is_hex(b) { return false }
+    }
+    true
+}
+
+/// Puts the tabs of a split next to each other, where its first tab stands. A split needs two of
+/// its tabs alive to still be one.
+pub fn order_by_groups(tabs: Vec<Tab>, groups: Vec<Group>) -> Vec<Tab> {
+    let group_of: Map<str, u64> = Map.new()
+    for g in 0..groups.len() {
+        let live: Vec<str> = []
+        for id in groups[g].tabs {
+            for t in tabs {
+                if t.id == id {
+                    live.push(id.clone())
+                    break
+                }
+            }
+        }
+        if live.len() < 2 { continue }
+        for id in live { group_of.insert(id.clone(), g) }
+    }
+    let out: Vec<Tab> = []
+    let done: Vec<u64> = []
+    for t in tabs {
+        match group_of.get_cloned(t.id) {
+            .None => out.push(t.clone())
+            .Some(g) => {
+                if done.contains(g) { continue }
+                done.push(g)
+                for other in tabs {
+                    if group_of.get_cloned(other.id) is .Some(h) && h == g { out.push(other.clone()) }
+                }
+            }
+        }
+    }
+    out
+}

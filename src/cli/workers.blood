@@ -1,0 +1,404 @@
+/// `aimux worker …`: named tabs an agent hands work to.
+namespace aimux.cli
+
+const UPTAKE_MS: u64 = 15000
+/// After the prompt was written and nothing started, one more Enter gets this long.
+const RESUBMIT_MS: u64 = 5000
+const FIRST_PAINT_MS: u64 = 10000
+/// Between a program's first drawing and it reading keys.
+const PAINT_SETTLE_MS: i64 = 250
+
+/// A worker and the project it lives in, which the caller may not have named.
+priv struct Worker {
+    project: aimux.catalog.ProjectRecord,
+    tab: aimux.ipc.TabSummary,
+}
+
+pub fn worker_command(verb: str, a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    match verb {
+        "run" => worker_run(a)?
+        "list" => worker_list(a)?
+        "doctor" => worker_doctor(a)?
+        "stop" => worker_stop(a)?
+        _ => {
+            let t = target(a)?
+            let d = connect()?
+            let w = find_worker(mut d, t, a.word(0))?
+            let (outcome, code) = match verb {
+                "prompt" => {
+                    let text = prompt_text(a, 1)?
+                    dispatch(mut d, w.project, w.tab.id, text, a, false)?
+                }
+                "submit" => submit(mut d, w.project, w.tab.id, a.whole("uptake-timeout", UPTAKE_MS))?
+                _ => {
+                    need_turns(d)?
+                    let found = tab_in(attach(mut d, w.project)?, w.tab.id)?
+                    let (turn, ms) = await_tab(mut d, found, a.whole("timeout", TURN_MS))?
+                    (turn.to_json(ms, "status"), turn.code())
+                }
+            }
+            say_outcome(w.project, worker_json(w.project, w.tab, false), outcome)
+            code
+        }
+    }
+}
+
+priv fn say_outcome(p: aimux.catalog.ProjectRecord, worker: str, outcome: str) needs { std.sys.Stdio } {
+    say("{\"project\":${identity(p)},\"schemaVersion\":1,\"worker\":$worker,\"outcome\":$outcome}")
+}
+
+priv fn need_turns(d: aimux.ipc.Client) fails { Fail } {
+    need(d, [c.clone() for c in TURN_CAPABILITIES], "daemon predates worker turn lifecycle — restart aimux")?
+}
+
+priv fn need_workers(d: aimux.ipc.Client) fails { Fail } {
+    need(d, ["listTabs", "workerMetadata"], "daemon predates worker commands — restart aimux")?
+}
+
+/// A worker as every answer shows it; `whose` adds the project it is in.
+priv fn worker_json(p: aimux.catalog.ProjectRecord, t: aimux.ipc.TabSummary, whose: bool) -> str {
+    let place: Option<aimux.catalog.WorkspaceRecord> = if t.workspace_id is .Some(id) { p.workspace(id) } else { .None }
+    let (branch, path, repo): (Option<str>, Option<str>, Option<str>) = if place is .Some(w) {
+        (w.branch.clone(), .Some(w.path.clone()), .Some(w.repo_root.clone()))
+    } else { (.None, .None, p.repo_root()) }
+    let o = aimux.ipc.Obj.new()
+    if t.activity is .Some(x) { o.text("activity", x.name()) }
+    o.text("assistant", t.assistant)
+    o.text_or_null("branch", branch)
+    o.text("command", t.command)
+    o.opt_text("lastLine", t.last_line)
+    o.text_or_null("name", t.worker_name)
+    o.text_or_null("path", path)
+    o.text_or_null("repoRoot", repo)
+    o.text("status", t.status.name())
+    o.text("tabId", t.id)
+    o.text("title", t.title)
+    o.text_or_null("workspaceId", t.workspace_id)
+    if whose { o.raw("project", identity(p)) }
+    o.finish()
+}
+
+priv fn workers_in(mut d: aimux.ipc.Client, p: aimux.catalog.ProjectRecord) -> Vec<Worker> needs { System } fails { Fail, aimux.ipc.Trouble } {
+    need_workers(d)?
+    let out: Vec<Worker> = []
+    for t in d.list_tabs(p.id)?.0 {
+        if t.worker_name is .Some(_) { out.push(Worker { project: p.clone(), tab: t.clone() }) }
+    }
+    out
+}
+
+priv fn workers_everywhere(mut d: aimux.ipc.Client) -> Vec<Worker> needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let out: Vec<Worker> = []
+    for p in projects() { for w in workers_in(mut d, p)? { out.push(w.clone()) } }
+    out
+}
+
+/// A worker by name or tab id. One in another project is reached only when nothing pinned the project:
+/// a name is unique within one, and acting on the wrong repository's is not undone.
+priv fn find_worker(mut d: aimux.ipc.Client, t: Target, selector: str) -> Worker needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let here: Vec<Worker> = [w.clone() for w in workers_in(mut d, t.record)? if named(w, selector)]
+    if here.len() > 1 {
+        let ids: Vec<str> = [w.tab.id.clone() for w in here]
+        fail broken("worker selector is ambiguous in project \"${t.record.name}\": $selector (${std.text.join(ids, ", ")})")
+    }
+    if here.len() == 1 { return here[0].clone() }
+    let elsewhere: Vec<Worker> = [w.clone() for w in workers_everywhere(mut d)? if w.project.id != t.record.id && named(w, selector)]
+    if elsewhere.len() == 1 && t.origin == "active" { return elsewhere[0].clone() }
+    if elsewhere.len() > 0 {
+        let places: Vec<str> = ["${w.project.name} (${w.tab.id})" for w in elsewhere]
+        fail broken("worker not found in project \"${t.record.name}\": $selector — it lives in ${std.text.join(places, ", ")}; re-run with --project")
+    }
+    fail broken("worker not found in project \"${t.record.name}\": $selector")
+}
+
+priv fn named(w: Worker, selector: str) -> bool { w.tab.id == selector || w.tab.worker_name == .Some(selector.clone()) }
+
+priv fn worker_list(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let selector = a.word(0)
+    if a.on("all-projects") {
+        let d = connect()?
+        let rows: Vec<str> = []
+        for w in workers_everywhere(mut d)? {
+            if a.words.len() == 0 || w.tab.worker_name == .Some(selector.clone()) {
+                rows.push(worker_json(w.project, w.tab, true))
+            }
+        }
+        say("{\"schemaVersion\":1,\"workers\":${aimux.ipc.json_list(rows)}}")
+        return OK
+    }
+    let t = target(a)?
+    let d = connect()?
+    // The project is named even with no worker in it: none here is not none left.
+    let (p, all): (aimux.catalog.ProjectRecord, Vec<Worker>) = if a.words.len() > 0 {
+        let w = find_worker(mut d, t, selector)?
+        (w.project.clone(), [w])
+    } else { (t.record.clone(), workers_in(mut d, t.record)?) }
+    let rows: Vec<str> = [worker_json(p, w.tab, false) for w in all]
+    say("{\"project\":${identity(p)},\"schemaVersion\":1,\"workers\":${aimux.ipc.json_list(rows)}}")
+    OK
+}
+
+priv fn is_worker_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if std.text.is_ascii_alnum(c) { continue }
+        if i == 0 || c != '.' && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+priv fn worker_run(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    let name = a.text("name") ?? ""
+    let assistant = a.text("assistant") ?? ""
+    if !is_worker_name(name) {
+        fail wrong("worker name must be 1-64 characters: letters, numbers, dot, underscore, or hyphen")
+    }
+    if assistant.len() == 0 { fail wrong("--assistant is required") }
+    let shared = a.text("workspace")
+    if shared is .Some(_) && a.on("no-workspace") {
+        fail wrong("--workspace and --no-workspace are mutually exclusive")
+    }
+    let text = prompt_text(a, 0)?
+    let t = target(a)?
+    let fresh: Option<str> = if a.on("no-workspace") || shared is .Some(_) { .None } else { .Some(name.clone()) }
+    let w = Wanted {
+        assistant, model: a.text("model") ?? "", effort: a.text("effort") ?? "", title: .Some(name.clone()),
+        workspace: shared, new_workspace: fresh, base: a.text("base"), branch: a.text("branch"), worker: .Some(name),
+    }
+    check(w)?
+    let (option, words) = invocation(w)?
+    let d = connect()?
+    let made = create_tab(mut d, t.record, w, option, words)?
+    let found: Option<aimux.ipc.TabSummary> = .None
+    for x in d.list_tabs(t.record.id)?.0 { if x.id == made.tab { found = .Some(x.clone()) } }
+    let .Some(tab) = found else { fail broken("created worker disappeared: ${made.tab}") }
+    let worker = worker_json(t.record, tab, false)
+    let (outcome, code) = dispatch(mut d, t.record, made.tab, text, a, true)?
+    say_outcome(t.record, worker, outcome)
+    code
+}
+
+/// Waits for a program that has just started to draw something and take keys.
+priv fn first_paint(mut d: aimux.ipc.Client, t: aimux.ipc.Tab) needs { System } fails { aimux.ipc.Trouble } {
+    if is_painted(t.viewport) { return }
+    let deadline = after_ms(FIRST_PAINT_MS)
+    loop {
+        let .Some(event) = d.next_event(.Some(deadline))? else { return }
+        if event is .TabRender { tab, viewport, .. } && tab == t.id && is_painted(.Some(viewport.clone())) {
+            std.sys.Clock.sleep(std.time.millis(PAINT_SETTLE_MS))
+            return
+        }
+    }
+}
+
+priv fn is_painted(viewport: Option<str>) -> bool {
+    for l in screen_lines(viewport, true) { if l.len() > 0 { return true } }
+    false
+}
+
+/// Hands a worker its prompt, then waits for the turn to end, or with `--detach` only for it to
+/// start. Answers the outcome and the status to end with.
+priv fn dispatch(mut d: aimux.ipc.Client, p: aimux.catalog.ProjectRecord, tab: str, text: str, a: Args, fresh: bool) -> (str, u8) needs { System } fails { Fail, aimux.ipc.Trouble } {
+    need_turns(d)?
+    let found = tab_in(attach(mut d, p)?, tab)?
+    if fresh { first_paint(mut d, found)? }
+    if a.on("replace") { let _ = write(mut d, tab, keyed("<C-u>")?, false)? }
+    if !a.on("detach") {
+        let (turn, ms) = await_turn(mut d, tab, false, .Some(typed(text)), a.whole("timeout", TURN_MS))?
+        return (turn.to_json(ms, "status"), turn.code())
+    }
+    drain(mut d)?
+    let start = clock_ms()
+    let _ = write(mut d, tab, typed(text), true)?
+    let resubmits: u64 = 0
+    let seen = uptake(mut d, p, tab, start, a.whole("uptake-timeout", UPTAKE_MS))?
+    if seen is .None {
+        // The prompt is in the composer: Enter alone sends what is there.
+        resubmits = 1
+        d.expect_ok(.Write { tab: tab.clone(), data: "\r" })?
+        seen = uptake(mut d, p, tab, start, RESUBMIT_MS)?
+    }
+    let failed = "prompt is in the composer but no turn started after ${resubmits + 1} submit attempt(s); recover with `aimux worker submit`"
+    uptake_outcome(seen, start, .Some(resubmits), failed)
+}
+
+/// Waits for a tab to start on what it was sent: its activity and how long that took. The start may
+/// have been missed, so the tab is asked once more at the end.
+priv fn uptake(mut d: aimux.ipc.Client, p: aimux.catalog.ProjectRecord, tab: str, start: u64, wait_ms: u64) -> Option<(aimux.ipc.Activity, u64)> needs { System } fails { aimux.ipc.Trouble } {
+    if wait_working(mut d, tab, after_ms(wait_ms))? { return .Some((.Working, clock_ms() - start)) }
+    for t in d.list_tabs(p.id)?.0 {
+        if t.id != tab { continue }
+        let .Some(now) = t.activity else { return .None }
+        if now is .Working || now is .WaitingInput { return .Some((now, clock_ms() - start)) }
+    }
+    .None
+}
+
+priv fn uptake_outcome(seen: Option<(aimux.ipc.Activity, u64)>, start: u64, resubmits: Option<u64>, failed: str) -> (str, u8) needs { std.sys.Clock } {
+    let u = aimux.ipc.Obj.new()
+    if seen is .Some(s) {
+        u.text("activity", s.0.name())
+        u.flag("confirmed", true)
+        u.number("ms", s.1.to_i64())
+    } else { u.flag("confirmed", false) }
+    if resubmits is .Some(n) { u.number("resubmits", n.to_i64()) }
+    let o = aimux.ipc.Obj.new()
+    o.number("durationMs", (clock_ms() - start).to_i64())
+    if seen is .None { o.text("error", failed) }
+    o.text("status", if seen is .None { "pending-submit" } else { "dispatched" })
+    o.raw("uptake", u.finish())
+    (o.finish(), if seen is .None { PENDING } else { OK })
+}
+
+/// Sends what already sits in a worker's composer.
+priv fn submit(mut d: aimux.ipc.Client, p: aimux.catalog.ProjectRecord, tab: str, wait_ms: u64) -> (str, u8) needs { System } fails { Fail, aimux.ipc.Trouble } {
+    need_turns(d)?
+    let _ = tab_in(attach(mut d, p)?, tab)?
+    drain(mut d)?
+    let start = clock_ms()
+    d.expect_ok(.Write { tab: tab.clone(), data: "\r" })?
+    let seen = uptake(mut d, p, tab, start, wait_ms)?
+    uptake_outcome(seen, start, .None, "submitted but no turn started — the composer may be empty")
+}
+
+priv fn worker_stop(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble, aimux.git.Failed } {
+    let t = target(a)?
+    let d = connect()?
+    let w = find_worker(mut d, t, a.word(0))?
+    let cleanup = a.on("cleanup-workspace")
+    let force = a.on("force")
+    let place: Option<aimux.catalog.WorkspaceRecord> = if w.tab.workspace_id is .Some(id) { w.project.workspace(id) } else { .None }
+    if cleanup {
+        let .Some(r) = place else { fail broken("worker has no registered workspace to clean up") }
+        if r.source != .AimuxTemp || !r.created_by_aimux {
+            fail broken("refusing to clean up a primary or externally managed workspace")
+        }
+        let others = tabs_in(d.list_tabs(w.project.id)?.0, r.id, w.tab.id)
+        if others.len() > 0 {
+            fail broken("refusing to clean up shared workspace; live tabs: ${std.text.join(others, ", ")}")
+        }
+        need(d, ["workspaceLifecycleEvents"], "daemon predates safe workspace cleanup — restart aimux")?
+        if !force && aimux.git.is_dirty(r.path)? { fail broken("refusing to clean up a dirty workspace without --force") }
+    }
+    let _ = attach(mut d, w.project)?
+    // Two effects, told apart: a tab that does not close must not leave a merged workspace behind.
+    let trouble: Option<str> = .None
+    try {
+        d.expect_ok(.CloseTab { tab: w.tab.id.clone() })?
+    } catch {
+        e => {
+            if !cleanup { fail e }
+            trouble = .Some(e.message())
+        }
+    }
+    if cleanup && place is .Some(r) {
+        aimux.git.remove_worktree(r.repo_root, r.path, force)?
+        aimux.worktrees.prune_empty_parent(r.path)
+        try {
+            d.expect_ok(.RemoveWorkspace { project: w.project.id.clone(), workspace_id: r.id.clone() })?
+        } catch {
+            e => fail broken("worker stopped and git worktree removed, but catalog reconciliation failed: ${e.message()}")
+        }
+    }
+    let o = aimux.ipc.Obj.new()
+    o.flag("closed", trouble is .None)
+    o.opt_text("closeError", trouble)
+    o.raw("project", identity(w.project))
+    o.number("schemaVersion", 1)
+    o.raw("worker", worker_json(w.project, w.tab, false))
+    o.flag("workspaceRemoved", cleanup)
+    say(o.finish())
+    if trouble is .None { OK } else { RUNTIME }
+}
+
+priv fn missing_from(wanted: Vec<str>, have: Vec<str>) -> Vec<str> { [w.clone() for w in wanted if !have.contains(w)] }
+
+priv fn check_json(name: str, list: Vec<str>, ok: bool) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.texts(name, list)
+    o.flag("ok", ok)
+    o.finish()
+}
+
+priv fn worker_doctor(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let d = connect()?
+    let t = target(a)?
+    let p = t.record.clone()
+    let h = d.hello.clone()
+    let custom = aimux.catalog.load_prefs().custom_commands()
+    let rows: Vec<str> = []
+    let available: Vec<str> = []
+    for x in aimux.assistants.all(custom) {
+        let words = aimux.assistants.shell_split(aimux.assistants.command_of(x, custom))
+        let found = std.sys.which(words.get_cloned(0) ?? "", .AllowScripts) is .Some(_)
+        if found { available.push(x.id.clone()) }
+        let o = aimux.ipc.Obj.new()
+        o.flag("available", found)
+        o.text("id", x.id)
+        o.flag("supportsEffort", x.effort_args.len() > 0)
+        o.flag("supportsModel", x.model_flag.len() > 0)
+        rows.push(o.finish())
+    }
+    let wanted: Vec<str> = ["listTabs", "questionEvents", "thinAttach", "turnLifecycle", "workerMetadata", "workspaceLifecycleEvents"]
+    let missing = missing_from(wanted, h.capabilities)
+    let manager_missing = missing_from(["workerMetadata"], h.manager_capabilities)
+    let primary = p.primary() is .Some(_)
+    let skill = skill_path("aimux-orchestrator")
+    let has_skill = aimux.files.exists(skill)
+    let issues: Vec<str> = []
+    if missing.len() > 0 { issues.push("restart or update aimux; daemon is missing: ${std.text.join(missing, ", ")}") }
+    if manager_missing.len() > 0 {
+        issues.push("restart the terminal manager; it is missing: ${std.text.join(manager_missing, ", ")}")
+    }
+    if !primary { issues.push("project has no primary workspace; default isolated worker runs are unavailable") }
+    if available.len() == 0 { issues.push("no configured assistant executable is available on PATH") }
+    if !has_skill { issues.push("packaged orchestrator skill is missing: $skill") }
+    // Not an issue, but the one way a run can land in another repository between two calls.
+    let warnings: Vec<str> = []
+    if t.origin == "active" {
+        warnings.push("project \"${p.name}\" was inferred from the most recently opened project and follows the UI; pin it with --project or AIMUX_PROJECT")
+    }
+
+    let place = aimux.ipc.Obj.new()
+    place.flag("hasPrimaryWorkspace", primary)
+    place.text("name", p.name)
+    place.flag("ok", primary)
+    place.text_or_null("repoRoot", p.repo_root())
+    place.text("source", t.origin)
+    let shipped = aimux.ipc.Obj.new()
+    shipped.flag("ok", has_skill)
+    shipped.text("path", skill)
+    let checks = aimux.ipc.Obj.new()
+    checks.raw("assistants", check_json("available", available, available.len() > 0))
+    checks.raw("daemonCapabilities", check_json("missing", missing, missing.len() == 0))
+    checks.raw("managerCapabilities", check_json("missing", manager_missing, manager_missing.len() == 0))
+    checks.raw("project", place.finish())
+    checks.raw("skill", shipped.finish())
+    let daemon = aimux.ipc.Obj.new()
+    daemon.text_or_null("appVersion", h.app_version)
+    daemon.texts("capabilities", h.capabilities)
+    daemon.texts("managerCapabilities", h.manager_capabilities)
+    if h.manager_version is .Some(n) { daemon.number("managerProtocolVersion", n.to_i64()) } else { daemon.raw("managerProtocolVersion", "null") }
+    daemon.text("processVersion", h.process_version)
+    daemon.number("protocolVersion", h.selected.to_i64())
+    let whose = aimux.ipc.Obj.new()
+    whose.text("id", p.id)
+    whose.text("name", p.name)
+    whose.text_or_null("projectPath", p.project_path)
+    whose.text_or_null("repoRoot", p.repo_root())
+    whose.text("source", t.origin)
+    let o = aimux.ipc.Obj.new()
+    o.raw("assistants", aimux.ipc.json_list(rows))
+    o.raw("checks", checks.finish())
+    o.text("cliVersion", aimux.VERSION)
+    o.raw("daemon", daemon.finish())
+    o.texts("issues", issues)
+    o.raw("project", whose.finish())
+    o.flag("ready", issues.len() == 0)
+    o.number("schemaVersion", 1)
+    o.text("skillPath", skill)
+    o.texts("warnings", warnings)
+    say(o.finish())
+    if issues.len() == 0 { OK } else { RUNTIME }
+}

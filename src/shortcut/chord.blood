@@ -1,0 +1,101 @@
+/// The combination that takes a capture from any application: reading how it is written, and what
+/// macOS calls it.
+namespace aimux.shortcut
+
+@derive(Eq, Show)
+pub struct Chord {
+    pub control: bool = false,
+    pub option: bool = false,
+    pub shift: bool = false,
+    pub command: bool = false,
+    /// What is printed on the key, in lower case; or `F5`, or `Space`.
+    pub key: str = "",
+}
+
+priv const COMMAND: u32 = 256
+priv const SHIFT: u32 = 512
+priv const OPTION: u32 = 2048
+priv const CONTROL: u32 = 4096
+/// All of them, without what macOS adds for keys such as F5.
+pub const MODIFIERS: u32 = 6912
+
+/// The place of F1, F2, and so on, which no layout moves.
+priv const F_KEYS: [u32; 20] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+priv const SPACE: u32 = 49
+
+priv fn f_number(key: str) -> Option<u64> {
+    if key.len() < 2 || !(key.starts_with("F") || key.starts_with("f")) { return .None }
+    let n = std.num.parse_u64(key[1..key.len()]) ?? 0
+    if n >= 1 && n <= 20 { .Some(n) } else { .None }
+}
+
+/// Reads `Control+Option+S`. The error says what is wrong with it.
+pub fn Chord.parse(text: str) -> Result<Chord, str> {
+    let words: Vec<str> = []
+    let from: u64 = 0
+    // A plus may be the key itself: `Control++`.
+    for i in 0..text.len() { if text.byte(i) == '+' && i > from { words.push(text[from..i].trim().clone()); from = i + 1 } }
+    words.push(text[from..text.len()].trim().clone())
+    let c = Chord {}
+    for i in 0..words.len() {
+        let word = std.text.lower(words[i])
+        let last = i + 1 == words.len()
+        match word {
+            "control" | "ctrl" | "⌃" => c.control = true,
+            "option" | "opt" | "alt" | "⌥" => c.option = true,
+            "shift" | "⇧" => c.shift = true,
+            "command" | "cmd" | "⌘" => c.command = true,
+            _ => {
+                if !last { return .Err("\"${words[i]}\" is not one of Control, Option, Shift and Command") }
+                if f_number(word) is .Some(n) { c.key = "F$n" } else if word == "space" { c.key = "Space" } else if std.text.char_count(word) == 1 { c.key = word } else {
+                    return .Err(if word == "" { "it has no key" } else { "\"${words[i]}\" is not a key it can use: a letter, a digit, a sign, Space or F1 to F20" })
+                }
+            }
+        }
+    }
+    if c.key == "" { return .Err("it has no key beside ${c.show()}") }
+    // Anything less is how text is typed, in every application.
+    if !c.control && !c.command && f_number(c.key) is .None { return .Err("it needs Control or Command, or it would take a key you type with") }
+    .Ok(c)
+}
+
+pub fn Chord.show(c: Chord) -> str {
+    let words: Vec<str> = []
+    if c.control { words.push("Control") }
+    if c.option { words.push("Option") }
+    if c.shift { words.push("Shift") }
+    if c.command { words.push("Command") }
+    if c.key != "" { words.push(if std.text.char_count(c.key) == 1 { std.text.upper(c.key) } else { c.key.clone() }) }
+    std.text.join(words, "+")
+}
+
+pub fn Chord.modifiers(c: Chord) -> u32 {
+    (if c.command { COMMAND } else { 0 }) | (if c.shift { SHIFT } else { 0 }) | (if c.option { OPTION } else { 0 }) | (if c.control { CONTROL } else { 0 })
+}
+
+/// The place of the key, when it is the same on every keyboard.
+pub fn Chord.fixed(c: Chord) -> Option<u32> {
+    if c.key == "Space" { return .Some(SPACE) }
+    if f_number(c.key) is .Some(n) && c.key.len() > 1 { .Some(F_KEYS[n - 1]) } else { .None }
+}
+
+/// The place of the key that has `key` printed on it. `prints` says what a place gives in one of three
+/// ways: 0 as it is, 1 with Shift (the digits of AZERTY), 2 on the Latin layout beside one without Latin
+/// letters.
+pub fn find_key(key: str, prints: (u32, u32) -> str) -> Option<u32> {
+    for way in 0u32..3 {
+        // Further on are the number pad and the keys that move.
+        for code in 0u32..51 { if std.text.lower(prints(code, way)) == key { return .Some(code) } }
+    }
+    .None
+}
+
+/// A name for the file that says who has it.
+pub fn Chord.file_name(c: Chord) -> str {
+    let key = c.key.clone()
+    if !(key.len() > 1 && c.fixed() is .Some(_)) {
+        key = ""
+        for i in 0..c.key.len() { key.push("${c.key.byte(i)}") }
+    }
+    "shortcut-${c.modifiers()}-$key.lock"
+}

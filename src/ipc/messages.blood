@@ -1,0 +1,230 @@
+/// The client ↔ daemon protocol, v19 (`src/ipc/protocol.ts`): what each side can say.
+///
+/// Frames are those of `aimux.protocol` (length, newline, JSON). Values that are only ever passed on
+/// or stored (a project snapshot, a workspace record, a screen) stay JSON text; `parse_screen` reads
+/// a screen when one has to be looked at.
+///
+/// To talk to a daemon, start from `client.blood` (`Client`) and `start.blood` (`connect_or_start`).
+namespace aimux.ipc
+
+pub const VERSION: u64 = 19
+pub const MIN_VERSION: u64 = 17
+
+/// What this daemon offers. `eventStream` is `FollowEvents`, and `uiControl` is `AskUi`.
+pub fn capabilities() -> Vec<str> {
+    [
+        "listTabs", "thinAttach", "createTabSizeFallback", "tabLifecycleEvents", "createTabWorkspaceId",
+        "projectLifecycle", "workspaceLifecycleEvents", "tabTail", "turnLifecycle", "questionEvents",
+        "listTabsLastLine", "tabMetadata", "workerMetadata", "eventStream", "uiControl", "reports", "pictures",
+    ]
+}
+
+@derive(Copy, Eq, Show)
+pub enum Activity { Working, WaitingInput, Idle }
+
+pub fn Activity.name(a: Activity) -> str {
+    match a {
+        .Working => "working",
+        .WaitingInput => "waiting-input",
+        .Idle => "idle",
+    }
+}
+
+pub fn Activity.parse(name: str) -> Option<Activity> {
+    match name {
+        "working" => .Some(.Working),
+        "waiting-input" => .Some(.WaitingInput),
+        "idle" => .Some(.Idle),
+        _ => .None,
+    }
+}
+
+/// Whether anything in a project is working, and whether anything waits on the user.
+@derive(Copy, Eq, Show)
+pub struct ProjectStatus {
+    pub working: bool,
+    pub waiting: bool,
+}
+
+/// Counts in one more tab.
+pub fn ProjectStatus.add(mut s: ProjectStatus, tab: Activity) {
+    if tab is .Working { s.working = true }
+    if tab is .WaitingInput { s.waiting = true }
+}
+
+pub fn ProjectStatus.to_json(s: ProjectStatus) -> str {
+    "{\"waiting\":${if s.waiting { "true" } else { "false" }},\"working\":${if s.working { "true" } else { "false" }}}"
+}
+
+/// A tab to open. `cols` or `rows` of 0 means the size the project was last shown at.
+@derive(Eq, Show)
+pub struct NewTab {
+    pub tab: str,
+    pub assistant: str,
+    pub title: str,
+    pub command: str,
+    pub args: Vec<str> = [],
+    pub cols: u64 = 0,
+    pub rows: u64 = 0,
+    pub cwd: Option<str> = .None,
+    pub workspace_id: Option<str> = .None,
+    /// A handle for the tab, unique in its project.
+    pub worker_name: Option<str> = .None,
+    /// The title is a placeholder, so the tab may be named after its first prompt.
+    pub auto_rename: bool = false,
+    /// The host terminal's colours, as JSON, for answering what programs ask about them.
+    pub term_colors: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub enum Request {
+    Hello { min: f64, max: f64 },
+    /// `snapshot` is the project's saved state as JSON. A `thin` client shows nothing: it does not
+    /// resize the project, and changes to the catalog are not left to it.
+    Attach { version: f64, project: str, cols: u64, rows: u64, snapshot: Option<str>, thin: bool },
+    ListTabs { project: str },
+    CreateTab { tab: NewTab },
+    Write { tab: str, data: str },
+    RenameTab { tab: str, title: str },
+    ResizeClient { cols: u64, rows: u64 },
+    ResizeTab { tab: str, cols: u64, rows: u64 },
+    Scroll { tab: str, lines: i64 },
+    ScrollToBottom { tab: str },
+    SetActiveTab { tab: Option<str> },
+    CloseTab { tab: str },
+    /// Closes every tab of the attached project.
+    DisposeAll,
+    Ping,
+    CreateProject { name: str, path: Option<str>, switch_to: bool },
+    SwitchProject { project: str },
+    CloseProject { project: str },
+    /// Said by a UI once it shows another project.
+    AnnounceProjectSwitched { project: str },
+    /// `workspace` is a `WorkspaceRecord` as JSON.
+    AddWorkspace { project: str, workspace: str },
+    RemoveWorkspace { project: str, workspace_id: str },
+    /// Asks for the daemon's own events (`tab:added`, `project:status`, …) as `Event.Daemon`.
+    FollowEvents,
+    /// Puts a question to the attached UI: `ui:state`, `ui:capture`, `keymap:resolve`, `action:run` or
+    /// `action:list`, with a JSON payload. Answered by `Result`, whose `attached` is false when no UI
+    /// is there.
+    AskUi { verb: str, payload: str },
+    /// Asks the daemon itself for something it reports, or tells it something about that: `servers`.
+    /// Answered by `Result`. Only to a daemon with the capability `reports`.
+    Consult { verb: str, payload: str },
+    /// Said by a UI: whether its terminal draws pictures, and the pixels of a cell. Programs are told the same.
+    SetPictures { host: aimux.pictures.Host },
+    /// A part of a picture on a tab's screen (`Screen.pictures`), from the byte `offset` on. Answered by `Result`; see
+    /// `PicturePart`.
+    GetPicture { tab: str, name: u64, offset: u64 },
+    /// A UI's answer to `Event.UiAsked`: JSON, or what went wrong.
+    UiReply { call: str, outcome: Result<str, str> },
+}
+
+/// A tab as an attach returns it.
+@derive(Eq, Show)
+pub struct Tab {
+    pub id: str,
+    pub assistant: str,
+    pub title: str,
+    pub command: str,
+    pub status: aimux.project.Status = .Starting,
+    pub activity: Option<Activity> = .None,
+    pub buffer: str = "",
+    /// JSON; see `parse_modes`.
+    pub modes: str = aimux.project.DEFAULT_MODES,
+    /// JSON; see `parse_screen`.
+    pub viewport: Option<str> = .None,
+    pub error_message: Option<str> = .None,
+    pub exit_code: Option<i64> = .None,
+    pub session_id: Option<str> = .None,
+    pub workspace_id: Option<str> = .None,
+    pub worker_name: Option<str> = .None,
+    /// `eligible` while the tab may still be named automatically, `attempted` once it has been.
+    pub auto_rename: Option<str> = .None,
+}
+
+/// A tab as `ListTabs` describes it.
+@derive(Eq, Show)
+pub struct TabSummary {
+    pub id: str,
+    pub assistant: str,
+    pub title: str,
+    pub command: str,
+    pub status: aimux.project.Status,
+    pub activity: Option<Activity> = .None,
+    pub workspace_id: Option<str> = .None,
+    pub worker_name: Option<str> = .None,
+    /// The last line with anything on it.
+    pub last_line: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Hello {
+    pub min: u64,
+    pub max: u64,
+    pub selected: u64,
+    pub process_version: str,
+    pub app_version: Option<str> = .None,
+    pub capabilities: Vec<str> = [],
+    pub manager_capabilities: Vec<str> = [],
+    pub manager_version: Option<u64> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Attached {
+    pub version: u64,
+    pub tabs: Vec<Tab>,
+    pub active: Option<str>,
+    pub projects: Vec<(str, ProjectStatus)>,
+}
+
+/// What a request came back with.
+@derive(Eq, Show)
+pub enum Answer {
+    Ok,
+    Error { message: str },
+    Hello { hello: Hello },
+    Attached { attached: Attached },
+    Tabs { tabs: Vec<TabSummary>, active: Option<str> },
+    /// JSON, for `FollowEvents`, `AskUi` and `GetPicture`.
+    Result { json: str },
+}
+
+/// Something the daemon says on its own.
+@derive(Eq, Show)
+pub enum Event {
+    /// `viewport` and `modes` are JSON; see `parse_screen` and `parse_modes`.
+    TabRender { tab: str, viewport: str, modes: str },
+    TabExit { tab: str, exit_code: i64 },
+    TabError { tab: str, message: str },
+    TabStatus { project: str, tab: str, status: Activity, workspace_id: Option<str> },
+    /// A turn is over: the tab has been idle for `idle_ms`. Once per turn.
+    TabTurnComplete { project: str, tab: str, idle_ms: i64, workspace_id: Option<str> },
+    /// The tab waits on the user. `kind` is `question` or `permission`.
+    TabQuestion { project: str, tab: str, kind: str, prompt: str, options: Option<Vec<str>> },
+    TabAdded { project: str, tab: Tab },
+    TabMetadata { project: str, tab: str, title: Option<str>, auto_rename: Option<str> },
+    ProjectStatus { project: str, status: ProjectStatus },
+    /// The next three ask a UI to do what a CLI wants, as it owns the open project's state.
+    ProjectCreateRequested { name: str, path: Option<str>, switch_to: bool },
+    ProjectSwitchRequested { project: str },
+    ProjectCloseRequested { project: str },
+    ProjectSwitched { project: str },
+    WorkspaceAdded { project: str, workspace: str },
+    WorkspaceRemoved { project: str, workspace_id: str },
+    /// One of the daemon's own events, after `FollowEvents`. `payload` is JSON.
+    Daemon { at: str, name: str, payload: str },
+    /// A question for this UI, from `AskUi`. Answer with `UiReply` and the same `call`.
+    UiAsked { call: str, verb: str, payload: str },
+    /// What the daemon now knows of a subject `Consult` asks about, whole. For the UIs. JSON.
+    Report { name: str, payload: str },
+    /// A type this side does not know.
+    Other { kind: str },
+}
+
+@derive(Eq, Show)
+pub enum Message {
+    Reply { id: str, answer: Answer },
+    Event { event: Event },
+}

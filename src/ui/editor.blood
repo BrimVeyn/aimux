@@ -1,0 +1,71 @@
+/// Files opened in the user's own editor.
+namespace aimux.ui
+
+priv const WINDOWED: [str; 27] = [
+    "appcode", "atom", "clion", "code", "code-insiders", "codium", "cursor", "datagrip", "fleet", "gedit", "goland", "gvim",
+    "idea", "kate", "macvim", "mate", "mvim", "phpstorm", "pycharm", "rider", "rubymine", "subl", "sublime_text", "vscodium",
+    "webstorm", "windsurf", "zed",
+]
+
+priv fn usual_args(editor: str) -> Vec<str> {
+    match editor {
+        "code" | "code-insiders" | "codium" | "cursor" | "vscodium" | "windsurf" => ["-g", "{file}:{line}"],
+        "clion" | "goland" | "idea" | "phpstorm" | "pycharm" | "rider" | "rubymine" | "webstorm" => ["--line", "{line}", "{file}"],
+        "emacs" | "gvim" | "mvim" | "nano" | "nvim" | "vim" => ["+{line}", "{file}"],
+        "fleet" | "helix" | "hx" | "micro" | "subl" | "sublime_text" | "zed" => ["{file}:{line}"],
+        _ => ["{file}"],
+    }
+}
+
+/// The template with the file in it. Without a line, what only carried the line goes too.
+pub fn editor_args(template: Vec<str>, file: str, line: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..template.len() {
+        if line is .Some(n) { out.push(template[i].replace("{file}", file).replace("{line}", n)); continue }
+        if i + 1 < template.len() && template[i + 1] == "{line}" { continue }
+        if template[i] == "{line}" || template[i] == "+{line}" || template[i] == ":{line}" { continue }
+        out.push(template[i].replace("+{line}", "").replace(":{line}", "").replace("{file}", file))
+    }
+    out
+}
+
+/// Opens `path` for editing. Answers what is wrong when it cannot.
+pub fn Ui.edit(mut u: Ui, path: str, cwd: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } { u.edit_at(path, .None, cwd) }
+
+pub fn Ui.edit_at(mut u: Ui, path: str, line: Option<str>, cwd: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let command = u.config.text("externalEditor.command").trim().clone()
+    if command == "" { command = aimux.env.get("VISUAL") ?? "" }
+    if command == "" { command = aimux.env.get("EDITOR") ?? "" }
+    if command.trim() == "" { return .Some("no $$EDITOR/$$VISUAL set — configure external_editor in aimux.toml") }
+    let words = aimux.assistants.shell_split(command)
+    let .Some(program) = words.get_cloned(0) else { return .Some("invalid editor command") }
+    let name = aimux.state.last_part(program)
+    let argv: Vec<str> = words.clone()
+    let template = if u.config.editor_args is .Some(a) { a.clone() } else { usual_args(name) }
+    for a in editor_args(template, path, line) { argv.push(a.clone()) }
+    if !on_path(program) { return .Some("editor not found in PATH: $program") }
+    let kind = u.config.text("externalEditor.kind")
+    if kind == "gui" || kind != "tui" && (WINDOWED.any { w => w == name }) {
+        u.start(.Run { argv, cwd: cwd.clone(), about: "editor" })
+        return .None
+    }
+    if u.config.editor_terminal is .Some(terminal_words) && terminal_words.len() > 0 {
+        let quoted: Vec<str> = []
+        for a in argv { quoted.push(aimux.assistants.shell_quote(a)) }
+        let line = "cd ${aimux.assistants.shell_quote(cwd)} && ${std.text.join(quoted, " ")}"
+        let window: Vec<str> = []
+        for a in terminal_words { window.push(a.replace("{cmd}", line).replace("{cwd}", cwd)) }
+        u.start(.Run { argv: window, cwd: cwd.clone(), about: "editor" })
+        return .None
+    }
+    u.todo.push(.Borrow { argv, cwd: cwd.clone() })
+    .None
+}
+
+/// Opens the file a snippet is written in.
+pub fn Ui.open_snippet_source(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(i) = u.selected_snippet() else { return }
+    let path = if u.app.snippets[i].is_pinned() { aimux.config.config_path() } else { aimux.catalog.snippets_path() }
+    let why = u.edit(path, aimux.paths.config_dir())
+    if why is .Some(_) { u.app.modal.problem = why }
+}

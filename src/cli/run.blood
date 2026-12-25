@@ -1,0 +1,157 @@
+/// `aimux <group> <verb> …`: help, then the command, then what became of it.
+namespace aimux.cli
+
+const RENAMED_GROUP: str = "`aimux worktree` was renamed to `aimux workspace`, and the old `aimux workspace` is now `aimux project`. See docs/reference/cli.md"
+
+const NO_PLUGINS: str = "aimux 2.0 has no plugins"
+
+/// Whether a first argument names a group of commands, or one there was.
+pub fn is_group(word: str) -> bool { word == "worktree" || word == "plugin" || groups().contains(word) }
+
+const ALONE: [str; 10] = [
+    "capture", "completion", "__complete", "doctor", "--doctor", "update", "restart-daemon", "restart-terminal-manager", "--help",
+    "-h",
+]
+
+/// Whether a first argument is for this module; the others start the interface or a server.
+pub fn takes(word: str) -> bool {
+    for w in ALONE { if w == word { return true } }
+    word == "help" || is_group(word)
+}
+
+/// Runs a whole command line, without the program's own name.
+pub fn main(argv: Vec<str>) -> u8 needs { System } {
+    let rest: Vec<str> = []
+    for i in 1..argv.len() { rest.push(argv[i].clone()) }
+    match argv.get_cloned(0) ?? "" {
+        "capture" => capture_command(rest)
+        "completion" => completion_command(rest)
+        "__complete" => complete(rest)
+        "doctor" | "--doctor" => doctor()
+        "update" => update()
+        "restart-daemon" => restart_daemon()
+        "restart-terminal-manager" => restart_manager()
+        _ => run_cli(argv)
+    }
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) ?? () }
+
+/// Runs a command line, without the program's own name, and answers the status to exit with.
+pub fn run_cli(argv: Vec<str>) -> u8 needs { System } {
+    let group = argv.get_cloned(0) ?? ""
+    let verb = argv.get_cloned(1) ?? ""
+    if group.len() == 0 || group == "--help" || group == "-h" || group == "help" {
+        print(help())
+        return OK
+    }
+    if group == "worktree" {
+        complain(RENAMED_GROUP)
+        return USAGE
+    }
+    if group == "plugin" {
+        complain("$NO_PLUGINS; the git log is built in, on <leader>o")
+        return USAGE
+    }
+    if verb.len() == 0 || verb == "--help" || verb == "-h" {
+        if is_group(group) {
+            print(group_help(group))
+            return OK
+        }
+        complain("unknown group: $group")
+        print(help())
+        return USAGE
+    }
+    let p = ambient_profile()
+    if p.from == "ambiguous" {
+        complain("several aimux profiles are running (${std.text.join(p.running, ", ")}) and none of them is \"default\": set AIMUX_PROFILE to say which one you mean")
+        return USAGE
+    }
+    if p.from == "only-running" {
+        provide { aimux.env.With([("AIMUX_PROFILE", p.name.clone())]) } { run_verb(group, verb, argv) }
+    } else { run_verb(group, verb, argv) }
+}
+
+priv fn run_verb(group: str, verb: str, argv: Vec<str>) -> u8 needs { System } {
+    let command = "$group $verb"
+    let known = false
+    for c in COMMANDS { if c.0 == group && c.1 == verb { known = true } }
+    if !known {
+        complain("unknown command: $command")
+        print(help())
+        return USAGE
+    }
+    let rest: Vec<str> = []
+    for i in 2..argv.len() { rest.push(argv[i].clone()) }
+    if rest.contains("--help") || rest.contains("-h") {
+        print(command_help(group, verb))
+        return OK
+    }
+    let a = try { parse_args(command, rest)? } catch {
+        Fail { message, .. } => {
+            complain(message)
+            complain("usage: aimux $command")
+            say_wrong(command, message)
+            return USAGE
+        }
+    }
+    let profile = a.text("profile") ?? ""
+    if profile.len() == 0 { return outcome(group, verb, a) }
+    provide { aimux.env.With([("AIMUX_PROFILE", profile)]) } { outcome(group, verb, a) }
+}
+
+priv fn say_wrong(command: str, message: str) needs { std.sys.Stdio } {
+    let o = aimux.ipc.Obj.new()
+    o.text("command", command)
+    o.text("error", message)
+    o.text("kind", "usage-error")
+    say(o.finish())
+}
+
+priv fn say_failed(message: str, kind: str) needs { std.sys.Stdio } {
+    complain(message)
+    let o = aimux.ipc.Obj.new()
+    o.text("error", message)
+    o.text("kind", kind)
+    say(o.finish())
+}
+
+priv fn outcome(group: str, verb: str, a: Args) -> u8 needs { System } {
+    try {
+        match group {
+            "tab" => tab_command(verb, a)?
+            "project" => project_command(verb, a)?
+            "workspace" => workspace_command(verb, a)?
+            "worker" => worker_command(verb, a)?
+            "server" => server_list(a)?
+            "picker" => picker_pair(a)?
+            "skill" => skill_command(verb, a)?
+            "profile" => profile_list(a)
+            "events" => events_follow(a)?
+            _ => ui_command(group, a)?
+        }
+    } catch {
+        Fail { message, usage } => {
+            if usage {
+                complain(message)
+                say_wrong("$group $verb", message)
+                USAGE
+            } else {
+                say_failed(message, "runtime-error")
+                RUNTIME
+            }
+        }
+        aimux.git.Failed { message } => {
+            say_failed(message, "runtime-error")
+            RUNTIME
+        }
+        aimux.ipc.Trouble.Unreachable { message } => {
+            say_failed(message, "daemon-unreachable")
+            UNREACHABLE
+        }
+        aimux.ipc.Trouble.Refused { message } | aimux.ipc.Trouble.Lost { message } => {
+            say_failed(message, "runtime-error")
+            RUNTIME
+        }
+    }
+}

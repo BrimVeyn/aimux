@@ -1,0 +1,327 @@
+/// The terminal manager: owns every PTY, and serves them to the daemon over a Unix socket. One
+/// thread and one readiness queue; nothing here waits on a client or on a program.
+namespace aimux.server
+
+priv const DEFAULT_IDLE_EXIT_MS: u64 = 60000
+priv const DEFAULT_DEBOUNCE_MS: u64 = 8
+priv const READ_CHUNK: u64 = 65536
+/// A client this far behind is stuck: screens kept for it would fill the memory every tab lives in.
+priv const MAX_BACKLOG: u64 = 67108864
+
+priv struct Client {
+    fd: i32,
+    inbox: aimux.protocol.Inbox,
+    outbox: std.bytes.Bytes,
+    /// The protocol version agreed on, once there is one.
+    version: Option<u64>,
+}
+
+priv struct Server {
+    poll: std.sys.Poller,
+    listener: i32,
+    manager: aimux.manager.Manager,
+    clients: Vec<Client>,
+    /// Descriptors in the queue, and whether each is also watched for writing.
+    watched: Map<i32, bool>,
+    idle_exit_ns: u64,
+    idle_since: Option<u64>,
+}
+
+pub fn run() -> u8 needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, pty.PtySys, std.os.Libc } {
+    let dir = aimux.paths.runtime_dir()
+    aimux.paths.ensure_private_dir(dir)
+    let path = "$dir/terminal-manager.sock"
+    if is_served(path) {
+        std.sys.Stdio.eprintln("aimux terminal manager already running")
+        return 1
+    }
+    std.sys.Fs.remove(path) ?? ()
+    try {
+        serve(path)?
+        0
+    } catch {
+        std.sys.IoError { kind, path: at } => {
+            std.sys.Stdio.eprintln("aimux terminal manager: ${std.sys.io(kind, at)}")
+            1
+        }
+    }
+}
+
+/// Whether somebody answers on `path`; a socket file left by a crash refuses.
+priv fn is_served(path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
+    try {
+        let fd = std.sys.Unix.connect(path)?
+        std.sys.Net.close_quiet(move fd)
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn serve(path: str) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Term, .Int])?
+    defer { signals.close() ?? () }
+    let signal_fd = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { -1 }
+    let listener = std.sys.Unix.listen(path, 64)?
+    defer std.sys.Net.close_quiet(move listener)
+    // Unlinked first on the way out, so nobody connects to a manager that is leaving.
+    defer { std.sys.Fs.remove(path) ?? () }
+    aimux.paths.chmod(path, 384)
+    std.sys.Net.set_nonblocking(listener, true)?
+
+    let s = Server {
+        poll: std.sys.Poll.open()?,
+        listener: listener.borrow().raw_fd(),
+        manager: aimux.manager.Manager.new(aimux.paths.env_ms("AIMUX_RENDER_DEBOUNCE_MS", DEFAULT_DEBOUNCE_MS)),
+        clients: [],
+        watched: Map.new(),
+        idle_exit_ns: aimux.paths.env_ms("AIMUX_TM_IDLE_EXIT_MS", DEFAULT_IDLE_EXIT_MS) * 1000000,
+        idle_since: .Some(std.sys.Clock.now()),
+    }
+    s.watch(s.listener, false)
+    if signal_fd >= 0 { s.watch(signal_fd, false) }
+    let failed: Option<std.sys.IoError> = try {
+        s.loop_until_done(signal_fd)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    let Server { poll, manager, clients, .. } = move s
+    manager.shut_down()
+    for c in clients { close_fd(c.fd) }
+    std.sys.Poll.close(mut poll) ?? ()
+    if failed is .Some(err) { fail err }
+}
+
+priv fn close_fd(fd: i32) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move std.os.from_raw(fd))
+}
+
+/// Watches `fd` for reading, and for writing when `writing`; does nothing if it already is.
+priv fn Server.watch(mut s: Server, fd: i32, writing: bool) needs { std.sys.Poll } {
+    let interest = std.sys.Interest.of(.Readable)
+    if writing { interest = interest.with(.Writable) }
+    let token = std.sys.Token { raw: fd.to_u64() }
+    match s.watched.get_cloned(fd) {
+        .Some(before) => {
+            if before == writing { return }
+            std.sys.Poll.modify(mut s.poll, fd, token, interest) ?? ()
+        }
+        .None => std.sys.Poll.register(mut s.poll, fd, token, interest) ?? ()
+    }
+    s.watched.insert(fd, writing)
+}
+
+priv fn Server.unwatch(mut s: Server, fd: i32) needs { std.sys.Poll } {
+    if s.watched.remove(fd) is .Some(_) { std.sys.Poll.deregister(mut s.poll, fd) ?? () }
+}
+
+/// How long to sleep: until a render or a reap is due, or the idle grace runs out.
+priv fn Server.timeout(s: Server, now: u64) -> Option<u64> {
+    let due = s.manager.next_due(now)
+    if s.idle_since is .Some(since) && s.idle_exit_ns > 0 {
+        let end = since + s.idle_exit_ns
+        due = .Some(std.num.min(end, due ?? end))
+    }
+    if due is .Some(at) { .Some(if at > now { at - now } else { 0 }) } else { .None }
+}
+
+/// Serves until a signal arrives, or nobody has needed this process for the whole idle grace.
+priv fn Server.loop_until_done(mut s: Server, signal_fd: i32) needs { aimux.paths.Posix, std.sys.Poll, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    loop {
+        let wait = s.timeout(std.sys.Clock.now())
+        let _ = std.sys.Poll.wait(mut s.poll, mut ready, wait)?
+        for i in 0..ready.len() {
+            let ev = ready[i]
+            let fd = ev.token.raw.to_i32()
+            if fd == signal_fd { return }
+            if fd == s.listener {
+                s.accept_all()
+            } else if s.manager.pane_of_fd(fd) is .Some(pane) {
+                if ev.writable { s.manager.panes[pane].flush() }
+                if ev.readable || ev.hangup || ev.error { s.manager.on_readable(pane, std.sys.Clock.now()) }
+            } else {
+                s.on_client(fd)
+            }
+            s.release_closed()
+        }
+        let now = std.sys.Clock.now()
+        s.manager.tick(now)
+        s.deliver()
+        s.update_watches()
+
+        if s.clients.len() > 0 || s.manager.is_busy() {
+            s.idle_since = .None
+        } else {
+            let since = s.idle_since ?? now
+            s.idle_since = .Some(since)
+            if s.idle_exit_ns > 0 && now - since >= s.idle_exit_ns { return }
+        }
+    }
+}
+
+priv fn Server.release_closed(mut s: Server) needs { std.sys.Poll } {
+    for fd in s.manager.closed.clone() { s.unwatch(fd) }
+    s.manager.closed.clear()
+}
+
+/// Hands pending events to every client. Order holds: an event raised by a request is queued before
+/// that request's answer.
+priv fn Server.deliver(mut s: Server) {
+    for json in s.manager.events {
+        for client in mut s.clients { aimux.protocol.push_frame(mut client.outbox, json) }
+    }
+    s.manager.events.clear()
+}
+
+/// Sends what the sockets and terminals accept now, and asks to hear when they take more.
+priv fn Server.update_watches(mut s: Server) needs { std.sys.Poll, std.sys.Net } {
+    let i: u64 = 0
+    while i < s.clients.len() {
+        if !send(mut s.clients[i]) || s.clients[i].outbox.len() > MAX_BACKLOG {
+            s.drop_client(i)
+            continue
+        }
+        s.watch(s.clients[i].fd, s.clients[i].outbox.len() > 0)
+        i += 1
+    }
+    for p in 0..s.manager.panes.len_linear() {
+        s.watch(s.manager.panes[p].fd, s.manager.panes[p].wants_write())
+    }
+}
+
+priv fn Server.drop_client(mut s: Server, i: u64) needs { std.sys.Poll, std.sys.Net } {
+    let fd = s.clients[i].fd
+    s.unwatch(fd)
+    close_fd(fd)
+    let _ = s.clients.try_remove(i)
+}
+
+/// Writes until the socket is full; `false` when the client is gone.
+priv fn send(mut c: Client) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(c.fd)
+    let at: u64 = 0
+    let open = true
+    while at < c.outbox.len() {
+        let sent: u64 = try {
+            std.sys.Net.send_from(fd, c.outbox, at)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { open = false }
+                0
+            }
+        }
+        if sent == 0 { break }
+        at += sent
+    }
+    let _ = std.os.into_raw(move fd)
+    c.outbox.consume(at)
+    open
+}
+
+priv fn Server.accept_all(mut s: Server) needs { std.sys.Poll, std.sys.Net } {
+    loop {
+        let l = std.os.from_raw(s.listener)
+        let next: i32 = try {
+            std.os.into_raw(std.sys.Net.accept_nonblocking(l)?)
+        } catch {
+            std.sys.IoError { .. } => -1,
+        }
+        let _ = std.os.into_raw(move l)
+        if next < 0 { return }
+        s.clients.push(Client {
+            fd: next,
+            inbox: aimux.protocol.Inbox.new(),
+            outbox: std.bytes.Bytes.new(),
+            version: .None,
+        })
+        s.watch(next, false)
+    }
+}
+
+priv fn Server.client(s: Server, fd: i32) -> Option<u64> {
+    for i in 0..s.clients.len() {
+        if s.clients[i].fd == fd { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Server.on_client(mut s: Server, fd: i32) needs { std.sys.Poll, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } {
+    let .Some(i) = s.client(fd) else { return }
+    let sock = std.os.from_raw(fd)
+    let open = try {
+        std.sys.Net.recv_upto(sock, mut s.clients[i].inbox.bytes, READ_CHUNK)? > 0
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .WouldBlock,
+    }
+    let _ = std.os.into_raw(move sock)
+    loop {
+        let more: bool = try {
+            match s.clients[i].inbox.next()? {
+                .None => false
+                .Some(payload) => {
+                    let (id, request) = aimux.protocol.parse(payload.view_of())?
+                    let answer = s.handle(i, id, move request)
+                    s.deliver()
+                    aimux.protocol.push_frame(mut s.clients[i].outbox, answer)
+                    true
+                }
+            }
+        } catch {
+            aimux.protocol.Refused { id, message } => {
+                let named = if id.len() > 0 { id } else { "unreadable-request" }
+                aimux.protocol.push_frame(mut s.clients[i].outbox, aimux.protocol.error_response(named, message))
+                true
+            }
+        }
+        if !more { break }
+    }
+    if !open { s.drop_client(i) }
+}
+
+/// Carries out one request and returns its answer as JSON.
+priv fn Server.handle(mut s: Server, client: u64, id: str, move request: aimux.protocol.Request) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } {
+    let ours = aimux.protocol.VERSION
+    if request is .Hello { min, max } {
+        if min > ours.to_f64() || max < ours.to_f64() {
+            return aimux.protocol.error_response(id, "No compatible terminal-manager protocol version")
+        }
+        s.clients[client].version = .Some(ours)
+        return aimux.protocol.response(id, "helloResult", "{\"minVersion\":$ours,\"maxVersion\":$ours,\"selectedVersion\":$ours,\"processVersion\":\"blood-${aimux.VERSION}\",\"capabilities\":[\"setBroadcastEnabled\",\"createTabWorkspaceId\",\"tabMetadata\",\"workerMetadata\",\"pictures\"]}")
+    }
+    let ok = aimux.protocol.response(id, "ok", "{}")
+    if request is .Ping { return ok }
+    if s.clients[client].version is .None {
+        return aimux.protocol.error_response(id, "Protocol handshake required before using terminal manager")
+    }
+    let now = std.sys.Clock.now()
+    match move request {
+        .Hello { .. } | .Ping => {}
+        .Attach { version, project, cols, rows, snapshot } => {
+            if version != ours.to_f64() {
+                return aimux.protocol.error_response(id, "Manager protocol mismatch: client v$version, server v$ours")
+            }
+            s.manager.resize_all(project, cols, rows, now)
+            let payload = s.manager.attach(project, snapshot, ours)
+            return aimux.protocol.response(id, "attachResult", payload)
+        }
+        .Create { project, tab, options } => s.manager.create(project, tab, options, now)
+        .Write { project, tab, data } => s.manager.write(project, tab, data)
+        .Metadata { project, tab, title, auto_rename } => s.manager.set_metadata(project, tab, title, auto_rename)
+        .ResizeAll { project, cols, rows } => s.manager.resize_all(project, cols, rows, now)
+        .Resize { project, tab, cols, rows } => s.manager.resize(project, tab, cols, rows, now)
+        .Scroll { project, tab, lines } => s.manager.scroll(project, tab, .Some(lines), now)
+        .ScrollToBottom { project, tab } => s.manager.scroll(project, tab, .None, now)
+        .SetActive { project, tab } => s.manager.set_active(project, tab)
+        .Close { project, tab } => s.manager.close_tab(project, tab, now)
+        .Dispose { project } => s.manager.dispose(project, now)
+        .SetBroadcast { on } => s.manager.set_broadcast(on)
+        .SetPictures { host } => s.manager.set_pictures(host)
+        .Picture { project, tab, name, offset } => {
+            if s.manager.picture(project, tab, name, offset) is .Some(json) { return aimux.protocol.response(id, "pictureResult", json) }
+            return aimux.protocol.error_response(id, "No such picture")
+        }
+    }
+    ok
+}

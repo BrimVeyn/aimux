@@ -1,0 +1,16 @@
+namespace aimux.proc
+
+test "what is not text is read as text with replacements, or as it is" {
+    provide { std.sys.Host } {
+        assert run(["printf", "a\\377b"], "").stdout == "a\u{fffd}b"
+        let bytes = run_bytes(["printf", "a\\377b"], 100) ?? { assert false }
+        assert std.text.to_hex([b for b in bytes.view_of()]) == "61ff62"
+        assert run_bytes(["printf", "abcd"], 3) is .None
+        assert run_bytes(["false"], 3) is .None
+    }
+}
+
+test "a program replaced while it runs is where it was" {
+    assert aimux.proc.installed_at("/home/me/.local/bin/aimux (deleted)") == "/home/me/.local/bin/aimux"
+    assert aimux.proc.installed_at("/home/me/.local/bin/aimux") == "/home/me/.local/bin/aimux"
+}

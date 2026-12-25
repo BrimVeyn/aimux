@@ -1,0 +1,38 @@
+/// `aimux server list`: what the programs in the tabs listen on, and which branch each belongs to.
+namespace aimux.cli
+
+pub fn server_list(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble } {
+    let wanted = a.text("workspace") ?? ""
+    let t = target(a)?
+    let d = connect()?
+    need(d, ["reports"], "the running daemon predates server detection — restart aimux to pick up the new daemon")?
+    // The daemon knows the tabs of the projects it was attached to.
+    let _ = attach(mut d, t.record)?
+    let answer = d.request(.Consult { verb: "servers", payload: "{}" })?
+    let .Result { json } = answer else { fail broken("unexpected daemon response") }
+    let found = aimux.servers.read_servers(aimux.json.get(std.json.Value.parse(json) ?? .Null, "servers").encode())
+    let all = projects()
+    let out: Vec<str> = []
+    for s in found {
+        if !a.on("all-projects") && s.project != t.record.id { continue }
+        if wanted != "" && !is_in(s, wanted) { continue }
+        let v = std.json.Value.parse(s.to_json()) ?? { continue }
+        for p in all {
+            if p.id != s.project { continue }
+            aimux.json.set_text(mut v, "project", p.name)
+            if workspace_of(p, s) is .Some(w) {
+                aimux.json.set(mut v, "branch", aimux.json.text_or_null(w.branch))
+                aimux.json.set_text(mut v, "path", w.path)
+            }
+        }
+        out.push(v.encode())
+    }
+    say("{\"servers\":${aimux.ipc.json_list(out)}}")
+    OK
+}
+
+priv fn is_in(s: aimux.servers.Server, workspace: str) -> bool { if s.workspace is .Some(w) { w == workspace } else { false } }
+
+priv fn workspace_of(p: aimux.catalog.ProjectRecord, s: aimux.servers.Server) -> Option<aimux.catalog.WorkspaceRecord> {
+    if s.workspace is .Some(id) { p.workspace(id) } else { .None }
+}

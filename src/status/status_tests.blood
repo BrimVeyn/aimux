@@ -1,0 +1,159 @@
+namespace aimux.status
+
+priv fn screen(lines: Vec<str>) -> Look {
+    let rows: Vec<str> = []
+    for l in lines { rows.push("{\"spans\":[{\"text\":${aimux.ipc.quoted(l)}}]}") }
+    let json = "{\"baseY\":0,\"cursorVisible\":true,\"viewportY\":0,\"lines\":[${std.text.join(rows, ",")}]}"
+    Look.read(json[0..json.len()])
+}
+
+priv fn shows(assistant: str, lines: Vec<str>) -> aimux.ipc.Activity {
+    classify(assistant, assistant, screen(lines), 0, 100000000000)
+}
+
+test "claude's states" {
+    assert shows("claude", ["✱ Thinking…", "  esc/ctrl+c to interrupt"]) is .Working
+    assert shows("claude", ["✱ Thinking…"]) is .Working
+    assert shows("claude", ["Do you want to proceed?", "> 1. Yes  2. No"]) is .WaitingInput
+    assert shows("claude", ["❯ type your prompt"]) is .Idle
+    assert shows("claude", [
+        "Claude Code v2.1.150", "Opus 4.7 (1M context) with xhigh effort · Claude Max", "/private/tmp/x", "",
+        "> Try \"edit app.tsx to...\"", "", "  ▶▶ bypass permissions on (shift+tab to cycle) · ← for agents",
+    ]) is .Idle
+}
+
+test "claude's spinner is seen above the todo list, and a finished one is not" {
+    assert shows("claude", [
+        "● 4 tâches créées (#1 à #4).", "", "✳ Sautéed for 10s", "", "❯ travaille pendant 10 secondes", "",
+        "✳ Flowing… (3s · thinking with high effort)", "  └ ☐ Test todo 1", "    ☐ Test todo 2", "    ☐ Test todo 3",
+        "    ☐ Test todo 4", "", "", "❯ ", "", "  Opus 5 (1M context) | Context: 5% | Branch: main",
+        "  ▶▶ auto mode on (shift+tab to cycle) · ⌥+⏎ agent",
+    ]) is .Working
+    assert shows("claude", [
+        "✳ Sautéed for 10s", "", "● Voilà, c’est fait.", "  └ ☒ Test todo 1", "", "❯ ", "", "  Opus 5 (1M context)",
+    ]) is .Idle
+}
+
+test "codex, opencode and grok" {
+    assert shows("codex", ["• Working (12s)", "  esc to interrupt"]) is .Working
+    assert shows("codex", ["Continue? [y/n]"]) is .WaitingInput
+    assert shows("opencode", ["△ Permission required to run command"]) is .WaitingInput
+    assert shows("grok", ["Thought for 3.4s", "  esc to interrupt"]) is .Working
+    assert shows("grok", ["Thinking… some reasoning"]) is .Working
+    assert shows("grok", ["[ a ] pprove [ c ] omment [ q ] uit plan"]) is .WaitingInput
+    assert shows("grok", ["Waiting on answers for 3 questions", "Enter :select"]) is .WaitingInput
+    assert shows("grok", ["Do you want to proceed with this change?"]) is .WaitingInput
+    assert shows("grok", ["grok-4.5 · ask", "❯ type your prompt here"]) is .Idle
+}
+
+test "kimi's states" {
+    assert shows("kimi", ["▶ Run this command?", "1. Approve", "2. Reject"]) is .WaitingInput
+    assert shows("kimi", ["Ready to build with this plan?", "1. Approve plan"]) is .WaitingInput
+    assert shows("kimi", ["↑/↓ select · 1/2/3 choose · ↵ confirm"]) is .WaitingInput
+    assert shows("kimi", ["⠋ working..."]) is .Working
+    assert shows("kimi", ["🌑  · Tip: press Esc to interrupt"]) is .Working
+    assert shows("kimi", ["Welcome to Kimi Code CLI!", "Model: K2.7 Code", "> type your prompt"]) is .Idle
+}
+
+test "other programs work while their screen changes, and shells never do" {
+    let look = screen(["line A", "line B"])
+    assert classify("mine", "my-agent", look, 5000000000, 5100000000) is .Working
+    assert classify("mine", "my-agent", look, 5000000000, 10000000000) is .Idle
+    assert classify("mine", "/bin/bash", look, 0, 10) is .Idle
+    assert classify("terminal", "vim", look, 0, 10) is .Idle
+    assert shows("mine", ["Proceed with changes? (y/n)"]) is .WaitingInput
+}
+
+test "shells are known by name" {
+    for c in ["bash", "/bin/zsh", "/usr/local/bin/fish -l", "pwsh.exe"] { assert is_shell(c) }
+    for c in ["claude", "codex", "my-agent", "", "zshx"] { assert !is_shell(c) }
+}
+
+test "a scrolled view is judged by the live screen" {
+    let json = "{\"viewportY\":0,\"baseY\":10,\"lines\":[{\"spans\":[{\"text\":\"old\"}]}],\"tailLines\":[{\"spans\":[{\"text\":\"✱ Thinking…\"}]},{\"spans\":[]}]}"
+    let look = Look.read(json[0..json.len()])
+    assert classify("claude", "claude", look, 0, 0) is .Working
+    assert look.last_line == .Some("old")
+}
+
+test "questions and their choices" {
+    assert read_question(screen(["", "   ", ""])) is .None
+    let q = read_question(screen([
+        "Do you want to make this edit to foo.ts?", "❯ 1. Yes", "  2. Yes, and don't ask again", "  3. No, and tell Claude",
+    ])).get()?
+    assert q.kind == "permission"
+    assert q.options == .Some(["Yes", "Yes, and don't ask again", "No, and tell Claude"])
+    let q = read_question(screen(["line one   ", "line two [y/n]  ", "", ""])).get()?
+    assert q == Question { kind: "question", prompt: "line one\nline two [y/n]", options: .Some(["Yes", "No"]) }
+    let q = read_question(screen(["Apply patch?", "Press Enter to confirm"])).get()?
+    assert q.kind == "permission" && q.options is .None
+    let q = read_question(screen(["What database should the migration target?"])).get()?
+    assert q.kind == "question" && q.options is .None
+    assert read_question(screen(["Pick", "❯ Yes"])).get()?.options == .Some(["Yes"])
+}
+
+priv const MS: u64 = 1000000
+
+/// One round over a project with one claude tab showing `line`, or with none.
+priv fn round(mut w: Watch, line: Option<str>, at_ms: u64) -> Vec<Signal> {
+    w.signals = []
+    w.begin_sweep()
+    let status = aimux.ipc.ProjectStatus { working: false, waiting: false }
+    let projects: Vec<str> = []
+    if line is .Some(text) {
+        let look: Option<Look> = .Some(screen([text.clone()]))
+        let tab = Subject { id: "t", assistant: "claude", command: "claude", workspace_id: .Some("w"), look }
+        status.add(w.look_at("p", tab, true, at_ms * MS))
+        w.set_project("p", status)
+        projects.push("p")
+    }
+    w.end_sweep(projects)
+    w.signals.clone()
+}
+
+priv fn turns(signals: Vec<Signal>) -> u64 {
+    let n: u64 = 0
+    for s in signals { if s is .TurnComplete { .. } { n += 1 } }
+    n
+}
+
+test "a turn ends once, after idling long enough" {
+    let w = Watch.new(1500)
+    let first = round(mut w, .Some("✱ Thinking…"), 0)
+    assert first[0] == .Tab { project: "p", tab: "t", status: .Working, workspace_id: .Some("w") }
+    assert first[1] == .Project { project: "p", status: aimux.ipc.ProjectStatus { working: true, waiting: false } }
+    assert turns(round(mut w, .Some("done"), 500)) == 0
+    assert turns(round(mut w, .Some("✱ Thinking…"), 1000)) == 0
+    assert turns(round(mut w, .Some("done"), 1500)) == 0
+    assert turns(round(mut w, .Some("done"), 2900)) == 0
+    assert round(mut w, .Some("done"), 3100)[0] == .TurnComplete { project: "p", tab: "t", idle_ms: 1600, workspace_id: .Some("w") }
+    assert round(mut w, .Some("done"), 9000).len() == 0
+}
+
+test "a question is said once per wait" {
+    let w = Watch.new(1500)
+    let q = round(mut w, .Some("Do you want this?"), 0)
+    assert q[1] is .Question { .. }
+    assert round(mut w, .Some("Do you want this? "), 500).len() == 0
+    round(mut w, .Some("✱ Thinking…"), 1000)
+    assert round(mut w, .Some("Do you want this?"), 1500)[1] is .Question { .. }
+}
+
+test "a tab that goes while working is idle a last time" {
+    let w = Watch.new(1500)
+    round(mut w, .Some("✱ Thinking…"), 0)
+    let last = round(mut w, .None, 500)
+    assert last.contains(.Tab { project: "p", tab: "t", status: .Idle, workspace_id: .Some("w") })
+    assert w.status_of("t") is .None
+}
+
+test "hooks outrank the screen for ten seconds, but not a prompt on it" {
+    let w = Watch.new(1500)
+    w.on_hook("t", "UserPromptSubmit", false, 0)
+    assert round(mut w, .Some("done"), 100)[0] is .Tab { status: .Working, .. }
+    w.on_hook("t", "Stop", true, 200 * MS)
+    w.on_hook("t", "SubagentStop", false, 200 * MS)
+    assert round(mut w, .Some("done"), 300).len() == 0
+    assert round(mut w, .Some("Do you want this?"), 400)[0] is .Tab { status: .WaitingInput, .. }
+    assert round(mut w, .Some("done"), 10001)[0] is .Tab { status: .Idle, .. }
+}

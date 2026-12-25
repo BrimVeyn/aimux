@@ -1,0 +1,338 @@
+/// Shell completion: what `aimux __complete` answers at each word, and putting the scripts that ask
+/// it where each shell looks.
+namespace aimux.cli
+
+/// What to offer, in the three ways a shell can.
+@derive(Eq, Show)
+priv enum Offer {
+    /// Words, with what they are.
+    Words { list: Vec<(str, str)> },
+    /// The shell's own file completion.
+    Files,
+    Nothing,
+}
+
+const GROUP_NOTES: [(str, str); 4] = [
+    ("project", "Projects (projects) in the profile catalog"),
+    ("tab", "Drive individual tabs (create, send, snapshot, await)"),
+    ("worker", "Named agent workers — the preferred orchestration surface"),
+    ("workspace", "Git workspaces attached to the active project"),
+]
+
+const TOP_LEVEL: [(str, str); 8] = [
+    ("capture", "Capture an area of the screen for the assistant last in front"),
+    ("doctor", "Print setup diagnostics"),
+    ("update", "Self-update to the latest release"),
+    ("version", "Print the package version"),
+    ("restart-daemon", "Restart the IPC daemon (PTYs survive)"),
+    ("restart-terminal-manager", "Restart the terminal manager (kills PTYs)"),
+    ("completion", "Print or install a shell completion script"),
+    ("help", "Show CLI help"),
+]
+
+const COMPLETION_WORDS: [(str, str); 4] = [
+    ("bash", "Print the bash completion script"),
+    ("fish", "Print the fish completion script"),
+    ("zsh", "Print the zsh completion script"),
+    ("install", "Install the script for the detected shell"),
+]
+
+priv fn starting(list: Vec<(str, str)>, word: str, prefix: str) -> Offer {
+    let out: Vec<(str, str)> = []
+    for x in list { if x.0.starts_with(word) { out.push(("$prefix${x.0}", x.1.clone())) } }
+    .Words { list: out }
+}
+
+/// What may stand at word `at` of a command line, the program's name being word 0.
+priv fn offer(words: Vec<str>, at: u64) -> Offer needs { System } {
+    let word = words.get_cloned(at) ?? ""
+    if at == 0 { return .Nothing }
+    if at == 1 {
+        if word.starts_with("-") {
+            return starting([("--help", "Show CLI help"), ("--version", "Print the package version")], word, "")
+        }
+        let all: Vec<(str, str)> = []
+        for g in groups() {
+            let note: str = ""
+            for n in GROUP_NOTES { if n.0 == g { note = n.1.clone() } }
+            all.push((g.clone(), note))
+        }
+        for t in TOP_LEVEL { all.push(t.clone()) }
+        return starting(all, word, "")
+    }
+    let group = words.get_cloned(1) ?? ""
+    if group == "completion" {
+        return if at == 2 { starting([c.clone() for c in COMPLETION_WORDS], word, "") } else { .Nothing }
+    }
+    let verbs: Vec<(str, str)> = []
+    for c in COMMANDS { if c.0 == group { verbs.push((c.1.clone(), c.2.clone())) } }
+    if verbs.len() == 0 { return .Nothing }
+    if at == 2 { return starting(verbs, word, "") }
+    let verb = words.get_cloned(2) ?? ""
+    let known = false
+    for v in verbs { if v.0 == verb { known = true } }
+    if !known { return .Nothing }
+
+    let command = "$group $verb"
+    let flags = flags_of(command)
+    let given: Vec<str> = []
+    let used: Vec<str> = []
+    // What completes the value of a flag still waiting for one.
+    let waiting: Option<str> = .None
+    let flags_over = false
+    for i in 3..at {
+        let token = words[i].clone()
+        if waiting is .Some(_) {
+            waiting = .None
+        } else if !flags_over && token == "--" {
+            flags_over = true
+        } else if !flags_over && token.starts_with("--") {
+            let eq = token.find("=") ?? token.len()
+            let name = token[2..eq].clone()
+            if eq == token.len() {
+                for f in flags { if f.1 == name && (f.2 == "string" || f.2 == "number") { waiting = .Some(f.3.clone()) } }
+            }
+            used.push(name)
+        } else { given.push(token) }
+    }
+    if waiting is .Some(source) { return from_source(source, word, "", given) }
+    if !flags_over && word.starts_with("--") {
+        let eq = word.find("=") ?? word.len()
+        if eq < word.len() {
+            let name = word[2..eq].clone()
+            for f in flags {
+                if f.1 != name { continue }
+                if f.2 == "boolean" { return .Nothing }
+                return from_source(f.3, word[eq + 1..word.len()].clone(), "--$name=", [])
+            }
+            return .Nothing
+        }
+        let free: Vec<(str, str)> = [("--${f.1}", f.4.clone()) for f in flags if !used.contains(f.1)]
+        return starting(free, word, "")
+    }
+    let i: u64 = 0
+    for a in args_of(command) {
+        if i == given.len() { return from_source(a.3, word, "", given) }
+        i += 1
+    }
+    .Nothing
+}
+
+priv fn from_source(source: str, word: str, prefix: str, given: Vec<str>) -> Offer needs { System } {
+    if source.len() == 0 || source == "none" { return .Nothing }
+    if source == "file" { return .Files }
+    if source.starts_with("@") {
+        return match starting(live_words(source, given), word, prefix) {
+            .Words { list } => if list.len() == 0 { .Nothing } else { .Words { list: list.clone() } }
+            _ => .Nothing
+        }
+    }
+    starting([(w.clone(), "") for w in source.split("|")], word, prefix)
+}
+
+/// Names that depend on what is on this machine. The daemon is not asked: a completion must not
+/// start one, nor wait for one.
+priv fn live_words(source: str, given: Vec<str>) -> Vec<(str, str)> needs { System } {
+    let out: Vec<(str, str)> = []
+    if source == "@assistant" {
+        for x in aimux.assistants.builtin() { out.push((x.id.clone(), x.description.clone())) }
+    } else if source == "@project" {
+        let all = projects()
+        for p in all {
+            let twins: u64 = 0
+            for q in all { if q.name == p.name { twins += 1 } }
+            out.push(if twins > 1 { (p.id.clone(), p.name.clone()) } else { (p.name.clone(), p.id.clone()) })
+        }
+    }
+    out
+}
+
+/// `aimux __complete --cword N [--no-descriptions] -- WORDS…`: a word a line, then `:list`, `:files`
+/// or `:none`. Never fails: a shell is waiting.
+pub fn complete(argv: Vec<str>) -> u8 needs { System } {
+    let at: u64 = 0
+    let described = true
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < argv.len() {
+        if argv[i] == "--cword" {
+            i += 1
+            at = std.num.parse_u64(argv.get_cloned(i) ?? "") ?? 0
+        } else if argv[i] == "--no-descriptions" {
+            described = false
+        } else if argv[i] == "--" {
+            for k in i + 1..argv.len() { words.push(argv[k].clone()) }
+            break
+        }
+        i += 1
+    }
+    match offer(words, at) {
+        .Files => say(":files")
+        .Nothing => say(":none")
+        .Words { list } => {
+            let out: str = ""
+            for w in list {
+                out.push(w.0)
+                if described && w.1.len() > 0 { out.push("\t${std.text.join([p.clone() for p in w.1.split_whitespace()], " ")}") }
+                out.push("\n")
+            }
+            say(if list.len() == 0 { ":none" } else { "$out:list" })
+        }
+    }
+    OK
+}
+
+const COMPLETION_HELP: str = """
+aimux completion — shell tab completion
+
+Usage:
+  aimux completion <bash|zsh|fish>     Print the completion script
+  aimux completion install             Install it for the detected shell
+
+Flags:
+  --shell <bash|zsh|fish>        Override shell detection (install)
+  --command <invocation>         How the script should call aimux
+                                 (for a build you are trying: /path/to/aimux)
+
+aimux installs completion for your shell automatically on first launch.
+Set AIMUX_NO_COMPLETION_INSTALL=1 to opt out.
+"""
+
+priv fn script(shell: str, command: str) -> str {
+    let text: str = match shell { "bash" => BASH.clone(), "zsh" => ZSH.clone(), _ => FISH.clone() }
+    "${text.replace("@AIMUX@", command)}\n"
+}
+
+priv fn is_shell(name: str) -> bool { name == "bash" || name == "fish" || name == "zsh" }
+
+/// The user's shell, when it is one we have a script for.
+priv fn login_shell() -> Option<str> needs { std.sys.Env } {
+    let name = std.path.file_name(aimux.env.get("SHELL") ?? "") ?? ""
+    if is_shell(name) { .Some(name.clone()) } else { .None }
+}
+
+/// Where a shell looks for our script, and whether it does without being told.
+priv struct Place {
+    path: str,
+    is_known: bool,
+}
+
+priv fn place_of(shell: str) -> Place needs { std.sys.Env, std.sys.Fs } {
+    let home = aimux.env.home()
+    let data = aimux.env.get("XDG_DATA_HOME") ?? "$home/.local/share"
+    if shell == "bash" { return Place { path: "$data/bash-completion/completions/aimux", is_known: true } }
+    if shell == "fish" {
+        let config = aimux.env.get("XDG_CONFIG_HOME") ?? "$home/.config"
+        return Place { path: "$config/fish/completions/aimux.fish", is_known: true }
+    }
+    // A directory of the user's that zsh already reads needs no change to any dotfile.
+    let own = "$data/zsh/site-functions"
+    let known = false
+    for dir in (std.sys.Env.var("FPATH") ?? (std.sys.Env.var("fpath") ?? "")).split(":") {
+        if dir.len() == 0 { continue }
+        if dir == own { known = true }
+        if dir.starts_with(home) && is_writable(dir) { return Place { path: "$dir/_aimux", is_known: true } }
+    }
+    Place { path: "$own/_aimux", is_known: known }
+}
+
+/// By trying: what the mode says is not all there is to it.
+priv fn is_writable(dir: str) -> bool needs { std.sys.Fs } {
+    if !aimux.files.is_dir(dir) { return false }
+    let probe = "$dir/.aimux-probe"
+    try {
+        std.sys.Fs.write_atomic(probe, std.bytes.of_str("").view_of())?
+        std.sys.Fs.remove(probe)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// What the user still has to add to their shell's configuration.
+priv fn hint(shell: str, p: Place) -> str {
+    let dir = std.path.parent(p.path) ?? "."
+    if shell == "zsh" { "add to ~/.zshrc (before compinit): fpath=($dir $$fpath)" } else { "ensure your shell sources $dir" }
+}
+
+priv fn marker_path() -> str needs { std.sys.Env } { "${aimux.env.home()}/.config/aimux/completion-install.json" }
+
+/// Writes a shell's script where it looks, and remembers it for the next version.
+priv fn install(shell: str, command: str) -> Place needs { System } fails { std.sys.IoError } {
+    let p = place_of(shell)
+    aimux.files.write(p.path, script(shell, command))?
+    let m = aimux.json.obj()
+    aimux.json.set_text(mut m, "installedAt", aimux.ids.now_iso())
+    aimux.json.set_text(mut m, "path", p.path)
+    aimux.json.set_text(mut m, "shell", shell)
+    aimux.json.set_text(mut m, "version", aimux.VERSION)
+    aimux.files.write(marker_path(), aimux.json.pretty(m))?
+    p
+}
+
+/// What a start of the UI does: installs the script once a version, for a shell we know. Quiet, and
+/// never a dotfile. `AIMUX_NO_COMPLETION_INSTALL=1` opts out.
+pub fn install_completion_once() needs { System } {
+    let off = aimux.env.get("AIMUX_NO_COMPLETION_INSTALL") ?? "0"
+    let .Some(shell) = login_shell() else { return }
+    if off != "0" { return }
+    if aimux.json.read_file(marker_path()) is .Ok(m) {
+        let same = aimux.json.get_text(m, "shell") == .Some(shell.clone()) && aimux.json.get_text(m, "version") == .Some(aimux.VERSION.clone())
+        if same && aimux.files.exists(aimux.json.get_text(m, "path") ?? "") { return }
+    }
+    // A home that cannot be written to is no reason to say anything here: `doctor` does.
+    let _ = install(shell, "aimux") ?? place_of(shell)
+}
+
+/// For `aimux doctor`.
+pub fn completion_status() -> (bool, str) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(shell) = login_shell() else { return (true, "no completion script for ${std.sys.Env.var("SHELL") ?? "unknown"}") }
+    let p = place_of(shell)
+    if !aimux.files.exists(p.path) { return (false, "$shell: not installed — run `aimux completion install`") }
+    if !p.is_known { return (false, "$shell: ${p.path} (${hint(shell, p)})") }
+    (true, "$shell: ${p.path}")
+}
+
+priv fn flag_value(argv: Vec<str>, name: str) -> Option<str> {
+    for i in 0..argv.len() { if argv[i] == "--$name" { return argv.get_cloned(i + 1) } }
+    for a in argv { if a.starts_with("--$name=") { return .Some(a[name.len() + 3..a.len()].clone()) } }
+    .None
+}
+
+/// `aimux completion …`, without the first word.
+pub fn completion_command(argv: Vec<str>) -> u8 needs { System } {
+    let what = argv.get_cloned(0) ?? ""
+    let command = flag_value(argv, "command") ?? "aimux"
+    if what.len() == 0 || what == "--help" || what == "-h" {
+        say(COMPLETION_HELP)
+        return if what.len() == 0 { USAGE } else { OK }
+    }
+    if is_shell(what) {
+        print(script(what, command))
+        return OK
+    }
+    if what != "install" {
+        complain("unknown completion target: $what")
+        say(COMPLETION_HELP)
+        return USAGE
+    }
+    let asked = flag_value(argv, "shell") ?? (login_shell() ?? "")
+    if asked.len() == 0 {
+        complain("could not detect your shell from $$SHELL — pass --shell <bash|fish|zsh>")
+        return USAGE
+    }
+    if !is_shell(asked) {
+        complain("unsupported shell: $asked (supported: bash, fish, zsh)")
+        return USAGE
+    }
+    try {
+        let p = install(asked, command)?
+        say("installed $asked completion → ${p.path}")
+        if !p.is_known { say(hint(asked, p)) }
+        say("restart your shell (or start a new one) to pick it up")
+        OK
+    } catch {
+        std.sys.IoError { kind, path } => {
+            complain("completion install failed: ${aimux.files.why(kind)}, '$path'")
+            USAGE
+        }
+    }
+}

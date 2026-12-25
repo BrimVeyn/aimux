@@ -1,0 +1,33 @@
+namespace aimux.captures
+
+test "only booted simulators are offered" {
+    let json = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-26-0\":[{\"udid\":\"A-1\",\"name\":\"iPhone 17\",\"state\":\"Booted\"},{\"udid\":\"B-2\",\"name\":\"iPad\",\"state\":\"Shutdown\"}],\"x\":[]}}"
+    assert read_simulators(json) == [Device { maker: .Ios, id: "A-1", name: "iPhone 17" }]
+    assert read_simulators("xcrun: error").len() == 0
+}
+
+test "what adb lists, and who has not allowed it yet" {
+    let text = "* daemon started successfully\nList of devices attached\nemulator-5554          device product:sdk model:sdk_gphone64_arm64 device:emu\nR5CT\tunauthorized usb:1\n192.168.1.4:5555 device model:Pixel_9\n0a offline\n".replace("\t", " ")
+    let (found, shut) = read_androids(text)
+    assert found == [Device { maker: .Android, id: "emulator-5554", name: "sdk gphone64 arm64" }, Device { maker: .Android, id: "192.168.1.4:5555", name: "Pixel 9" }]
+    assert shut == ["R5CT"]
+}
+
+test "a picture may come after a warning" {
+    assert png_start([60, 137, 80, 78, 71, 13, 10, 26, 10]) == .Some(1)
+    assert png_start([60, 137, 80, 78]) is .None
+}
+
+test "sizes of the settings, without what makes no page" {
+    assert read_sizes("390x844, 820X1180 ,10x10,x,1440x900,9999x9") == [Size { width: 390, height: 844 }, Size { width: 820, height: 1180 }, Size { width: 1440, height: 900 }]
+    assert [s.name() for s in read_sizes("390x844,820x1180,1440x900")] == ["mobile", "tablet", "desktop"]
+}
+
+test "an address as people type it" {
+    assert page_address(" localhost:5173/a ") == .Some("http://localhost:5173/a")
+    assert page_address(":5173") == .Some("http://localhost:5173")
+    assert page_address("5173") == .Some("http://localhost:5173")
+    assert page_address("example.com") == .Some("https://example.com")
+    assert page_address("HTTPS://example.com/") == .Some("HTTPS://example.com/")
+    for bad in ["", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "chrome://settings", "a b.com", "http://"] { assert page_address(bad) is .None }
+}

@@ -1,0 +1,61 @@
+/// Who gets a picture, and what is offered.
+namespace aimux.ui
+
+test "steps in a grid stay in it" {
+    // Three across, seven in all.
+    assert step_in_grid(0, 7, 3, "left") == 0 && step_in_grid(2, 7, 3, "right") == 3 && step_in_grid(6, 7, 3, "right") == 6
+    assert step_in_grid(1, 7, 3, "up") == 1 && step_in_grid(4, 7, 3, "up") == 1 && step_in_grid(1, 7, 3, "down") == 4
+    assert step_in_grid(5, 7, 3, "down") == 6 && step_in_grid(6, 7, 3, "down") == 6
+    assert step_in_grid(0, 0, 3, "down") == 0
+}
+
+test "a program on another machine is known by its command" {
+    for there in ["ssh box claude", "/usr/bin/mosh box -- codex", "docker exec -it x claude"] { assert is_elsewhere(there) }
+    for here in ["claude", "claude --model haiku", "bun run ssh", ""] { assert !is_elsewhere(here) }
+}
+
+priv fn a_tab(command: str) -> aimux.state.Tab { aimux.state.Tab { id: "a", assistant: "claude", title: "a", command: command.clone(), status: .Running } }
+
+test "whoever cannot take a picture is named, with why" {
+    let t = a_tab("claude")
+    assert cannot_take(t, "Claude") is .None
+    t.status = .Exited
+    assert cannot_take(t, "Claude") == .Some("Claude has ended")
+    let asks = a_tab("claude")
+    let question: Vec<aimux.ipc.Line> = [row("Do you want to proceed?"), row("> 1. Yes  2. No")]
+    asks.screen = .Some(aimux.ipc.Screen { lines: question.clone() })
+    assert (cannot_take(asks, "Claude") ?? "").contains("asking")
+    // Scrolled up to an old question, it is the live screen that counts.
+    asks.screen = .Some(aimux.ipc.Screen { lines: question, tail: .Some([row("> ")]) })
+    assert cannot_take(asks, "Claude") is .None
+    assert (cannot_take(a_tab("ssh box claude"), "Claude") ?? "").contains("another machine")
+}
+
+test "each program gets the path as it reads it, one at a time" {
+    for (who, path) in [("claude", "/a\\ b.png"), ("opencode", "/a\\ b.png"), ("gemini", "/a b.png "), ("terminal", "/a\\ b.png ")] {
+        let s = Share {}
+        s.queue("t", who, ["/a b.png", "/c.png"], "look", 1000)
+        s.queue("t", who, ["/d.png"], "", 1000)
+        let all = s.handing
+        if who == "terminal" { assert all.len() == 3 && all[0].text == path; continue }
+        assert all.len() == 4 && all[0].text == path && all[0].at == 1000 && all[2].text.trim() == "look"
+        for i in 1..3 { assert all[i].at > all[i - 1].at }
+        // What comes later never overtakes.
+        assert all[3].at >= all[2].at
+    }
+}
+
+test "new captures are offered once they are whole, and old files never" {
+    let s = Share {}
+    let now: i64 = 1000000
+    let new = a_shot("/new.png", 7, now)
+    assert !s.see([a_shot("/old.png", 5, now)], now)
+    assert !s.see([a_shot("/old.png", 5, now), a_shot("/new.png", 0, now), a_shot("/moved.png", 9, 1000)], now)
+    assert s.growing == [("/new.png", 0)]
+    assert !s.see([new.clone()], now) && s.see([new.clone()], now) && !s.see([new.clone()], now)
+    assert s.offer.len() == 1 && s.offer[0] == new
+}
+
+priv fn row(text: str) -> aimux.ipc.Line { aimux.ipc.Line { spans: [aimux.ipc.Span { text: text.clone() }] } }
+
+priv fn a_shot(path: str, size: u64, at: i64) -> aimux.captures.Capture { aimux.captures.Capture { path: path.clone(), size, at } }

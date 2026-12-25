@@ -1,0 +1,139 @@
+/// `aimux-snippets.json`, and the snippets pinned in the config.
+namespace aimux.catalog
+
+/// A command whose output replaces `{{name}}` in a snippet.
+@derive(Eq, Show)
+pub struct SnippetVar {
+    pub name: str,
+    pub sh: str,
+    pub timeout: Option<f64> = .None,
+    pub trim: Option<bool> = .None,
+}
+
+@derive(Eq)
+pub struct SnippetRecord {
+    pub id: str,
+    pub name: str,
+    pub content: str,
+    /// Typed in a pane, it expands to the content.
+    pub trigger: Option<str> = .None,
+    /// Only a snippet from the config may run commands.
+    pub vars: Vec<SnippetVar> = [],
+    pub raw: std.json.Value = .Null,
+}
+
+/// The ids of snippets pinned in the config start with this; they are read-only and not saved.
+pub const CONFIG_PREFIX: str = "config:"
+
+pub fn SnippetRecord.is_pinned(s: SnippetRecord) -> bool { s.id.starts_with(CONFIG_PREFIX) }
+
+pub fn snippets_path() -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/aimux-snippets.json" }
+
+priv fn valid_vars(v: std.json.Value) -> bool {
+    if !v.is_object() { return false }
+    for m in aimux.json.into_members(v.clone()) {
+        let sh = aimux.json.get(m.1, "sh")
+        if !sh.is_str() || (aimux.json.has(m.1, "timeout") && !aimux.json.get(m.1, "timeout").is_number()) { return false }
+        if aimux.json.has(m.1, "trim") && !aimux.json.get(m.1, "trim").is_bool() { return false }
+    }
+    true
+}
+
+/// Reads one record. Commands in it are dropped: only the user's config may name something to run.
+pub fn SnippetRecord.read(v: std.json.Value) -> SnippetRecord fails { Unreadable } {
+    if aimux.json.has(v, "trigger") && !aimux.json.get(v, "trigger").is_str() { fail Unreadable {} }
+    if aimux.json.has(v, "vars") && !valid_vars(aimux.json.get(v, "vars")) { fail Unreadable {} }
+    let raw = v.clone()
+    aimux.json.remove(mut raw, "vars")
+    let .Some(id) = aimux.json.get_text(v, "id") else { fail Unreadable {} }
+    let .Some(name) = aimux.json.get_text(v, "name") else { fail Unreadable {} }
+    let .Some(content) = aimux.json.get_text(v, "content") else { fail Unreadable {} }
+    SnippetRecord { id, name, content, trigger: aimux.json.get_text(v, "trigger"), raw: move raw }
+}
+
+pub fn SnippetRecord.to_value(s: SnippetRecord) -> std.json.Value {
+    let v = if s.raw.is_object() { s.raw.clone() } else { aimux.json.obj() }
+    aimux.json.set_text(mut v, "content", s.content)
+    aimux.json.set_text(mut v, "id", s.id)
+    aimux.json.set_text(mut v, "name", s.name)
+    aimux.json.set_opt_text(mut v, "trigger", s.trigger)
+    v
+}
+
+pub fn default_snippets() -> Vec<SnippetRecord> {
+    [
+        SnippetRecord {
+            id: "default-review", name: "Code review",
+            content: "Review this code for bugs, security issues, and suggest improvements.",
+        },
+        SnippetRecord { id: "default-explain", name: "Explain", content: "Explain how this code works step by step." },
+        SnippetRecord {
+            id: "default-tests", name: "Write tests",
+            content: "Write comprehensive unit tests for this code with edge cases.",
+        },
+        SnippetRecord {
+            id: "default-refactor", name: "Refactor",
+            content: "Refactor this code to improve readability and maintainability without changing behavior.",
+        },
+        SnippetRecord { id: "default-fix", name: "Fix error", content: "Analyze this error and provide a fix with explanation." },
+    ]
+}
+
+pub struct Snippets {
+    pub snippets: Vec<SnippetRecord>,
+    /// The file could not be used. It is then left alone: saving sets it aside first.
+    pub issue: Option<str> = .None,
+}
+
+/// The user's snippets; the first time, a few to start from.
+pub fn load_snippets() -> Snippets needs { std.sys.Env, std.sys.Fs } {
+    let path = snippets_path()
+    if !aimux.files.exists(path) {
+        let first = default_snippets()
+        save_snippets(first) ?? ()
+        return Snippets { snippets: move first }
+    }
+    match aimux.json.read_file(path) {
+        .Err(why) => Snippets { snippets: [], issue: .Some("failed to load snippets: $why") }
+        .Ok(v) => match read_catalog(v) {
+            .Err(why) => Snippets { snippets: [], issue: .Some(why.clone()) }
+            .Ok(found) => Snippets { snippets: found.clone() }
+        }
+    }
+}
+
+priv fn read_catalog(v: std.json.Value) -> Result<Vec<SnippetRecord>, str> {
+    let version = aimux.json.get_num(v, "version") ?? 0.0
+    let list = aimux.json.get(v, "snippets")
+    if (version != 1.0 && version != 2.0) || !list.is_array() { return .Err("invalid snippet catalog header") }
+    let out: Vec<SnippetRecord> = []
+    for item in aimux.json.items(list) {
+        match (try SnippetRecord.read(item)) {
+            .Ok(s) => out.push(s.clone())
+            .Err(_) => return .Err("invalid snippet catalog entries")
+        }
+    }
+    .Ok(move out)
+}
+
+/// Writes the user's own snippets; pinned ones come from the config every time.
+pub fn save_snippets(snippets: Vec<SnippetRecord>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = snippets_path()
+    let file = aimux.json.base_of(path, { v => read_catalog(v).is_ok() })?
+    let list: Vec<std.json.Value> = []
+    for s in snippets { if !s.is_pinned() { list.push(s.to_value()) } }
+    aimux.json.set(mut file, "snippets", aimux.json.list(move list))
+    aimux.json.set(mut file, "version", aimux.json.int(2))
+    aimux.files.write(path, aimux.json.pretty(file))?
+}
+
+/// The pinned snippets first, then the user's that do not carry the same id.
+pub fn merge_snippets(pinned: Vec<SnippetRecord>, own: Vec<SnippetRecord>) -> Vec<SnippetRecord> {
+    let out = pinned.clone()
+    for s in own {
+        let shadowed = false
+        for p in pinned { if p.id == s.id { shadowed = true } }
+        if !shadowed { out.push(s.clone()) }
+    }
+    out
+}

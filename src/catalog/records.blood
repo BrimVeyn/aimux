@@ -1,0 +1,273 @@
+/// What the catalogs hold: projects with their workspaces, and snippets. A record keeps the JSON it
+/// was read from, so members a newer build wrote survive a rewrite by this one.
+namespace aimux.catalog
+
+/// `primary` is the repository checkout, `aimux-temp` a worktree aimux made, `external` one it found.
+@derive(Copy, Eq, Show)
+pub enum Source { Primary, AimuxTemp, External }
+
+pub fn Source.name(s: Source) -> str {
+    match s {
+        .Primary => "primary",
+        .AimuxTemp => "aimux-temp",
+        .External => "external",
+    }
+}
+
+@derive(Eq)
+pub struct WorkspaceRecord {
+    pub id: str,
+    pub name: str,
+    pub path: str,
+    pub repo_root: str,
+    pub branch: Option<str> = .None,
+    pub base_ref: Option<str> = .None,
+    pub commit_sha: Option<str> = .None,
+    pub source: Source = .Primary,
+    pub created_by_aimux: bool = false,
+    pub color: Option<str> = .None,
+    pub created_at: str = "",
+    pub updated_at: str = "",
+    pub setup_ran_at: Option<str> = .None,
+    pub setup_exit_code: Option<f64> = .None,
+    /// As read; `to_value` writes the members above over it.
+    pub raw: std.json.Value = .Null,
+}
+
+@derive(Eq)
+pub struct ProjectRecord {
+    pub id: str,
+    /// Always the repository, never the active workspace's directory.
+    pub project_path: Option<str> = .None,
+    pub name: str,
+    pub created_at: str = "",
+    pub updated_at: str = "",
+    pub last_opened_at: str = "",
+    pub order: Option<f64> = .None,
+    /// The saved tabs and layout (`ProjectSnapshotV1`), checked on load. Read it with
+    /// `ProjectRecord.tabs`, or walk the JSON for the rest.
+    pub snapshot: Option<std.json.Value> = .None,
+    /// `None` is a record from before workspaces, which loading fills in.
+    pub workspaces: Option<Vec<WorkspaceRecord>> = .None,
+    pub active_workspace_id: Option<str> = .None,
+    pub default_base_ref: Option<str> = .None,
+    pub collapsed: Option<bool> = .None,
+    /// What was asked of a workspace that is not made yet, so that a failure does not lose it.
+    pub workspace_prompt_draft: Option<str> = .None,
+    /// As read, without the snapshot and the workspaces.
+    pub raw: std.json.Value = .Null,
+}
+
+/// The record is not one this build can use.
+@derive(Copy, Eq, Show)
+pub struct Unreadable {}
+
+/// Reads members of one object, remembering whether any had the wrong type.
+priv struct Reader {
+    v: std.json.Value,
+    ok: bool,
+}
+
+priv fn Reader.need(mut r: Reader, key: str) -> str {
+    if aimux.json.get_text(r.v, key) is .Some(s) { return s }
+    r.ok = false
+    ""
+}
+
+priv fn Reader.opt(mut r: Reader, key: str) -> Option<str> {
+    if !aimux.json.has(r.v, key) { return .None }
+    let found = aimux.json.get_text(r.v, key)
+    if found is .None { r.ok = false }
+    found
+}
+
+priv fn Reader.opt_num(mut r: Reader, key: str) -> Option<f64> {
+    if !aimux.json.has(r.v, key) { return .None }
+    let found = aimux.json.get_num(r.v, key)
+    if found is .None { r.ok = false }
+    found
+}
+
+priv fn Reader.opt_bool(mut r: Reader, key: str) -> Option<bool> {
+    if !aimux.json.has(r.v, key) { return .None }
+    let found = aimux.json.get_bool(r.v, key)
+    if found is .None { r.ok = false }
+    found
+}
+
+pub fn WorkspaceRecord.read(v: std.json.Value) -> WorkspaceRecord fails { Unreadable } {
+    if !v.is_object() { fail Unreadable {} }
+    let r = Reader { v: v.clone(), ok: true }
+    let source: Source = match r.need("source") {
+        "primary" => .Primary,
+        "aimux-temp" => .AimuxTemp,
+        "external" => .External,
+        _ => fail Unreadable {},
+    }
+    let made = r.opt_bool("createdByAimux")
+    if made is .None { fail Unreadable {} }
+    let w = WorkspaceRecord {
+        id: r.need("id"),
+        name: r.need("name"),
+        path: r.need("path"),
+        repo_root: r.need("repoRoot"),
+        branch: r.opt("branch"),
+        base_ref: r.opt("baseRef"),
+        commit_sha: r.opt("commitSha"),
+        source,
+        created_by_aimux: made ?? false,
+        color: r.opt("color"),
+        created_at: r.need("createdAt"),
+        updated_at: r.need("updatedAt"),
+        setup_ran_at: r.opt("setupRanAt"),
+        setup_exit_code: r.opt_num("setupExitCode"),
+        raw: v.clone(),
+    }
+    if !r.ok { fail Unreadable {} }
+    w
+}
+
+priv fn opt_number(n: Option<f64>) -> Option<std.json.Value> {
+    if n is .Some(x) { .Some(aimux.json.num(x)) } else { .None }
+}
+
+priv fn base_of(raw: std.json.Value) -> std.json.Value {
+    if raw.is_object() { raw.clone() } else { aimux.json.obj() }
+}
+
+pub fn WorkspaceRecord.to_value(w: WorkspaceRecord) -> std.json.Value {
+    let v = base_of(w.raw)
+    aimux.json.set_opt_text(mut v, "baseRef", w.base_ref)
+    aimux.json.set_opt_text(mut v, "branch", w.branch)
+    aimux.json.set_opt_text(mut v, "color", w.color)
+    aimux.json.set_opt_text(mut v, "commitSha", w.commit_sha)
+    aimux.json.set_text(mut v, "createdAt", w.created_at)
+    aimux.json.set(mut v, "createdByAimux", aimux.json.boolean(w.created_by_aimux))
+    aimux.json.set_text(mut v, "id", w.id)
+    aimux.json.set_text(mut v, "name", w.name)
+    aimux.json.set_text(mut v, "path", w.path)
+    aimux.json.set_text(mut v, "repoRoot", w.repo_root)
+    aimux.json.set_opt(mut v, "setupExitCode", opt_number(w.setup_exit_code))
+    aimux.json.set_opt_text(mut v, "setupRanAt", w.setup_ran_at)
+    aimux.json.set_text(mut v, "source", w.source.name())
+    aimux.json.set_text(mut v, "updatedAt", w.updated_at)
+    v
+}
+
+/// Whether a value is a snapshot this build can restore.
+pub fn is_snapshot(v: std.json.Value) -> bool {
+    let text = v.encode()
+    (try aimux.project.parse_snapshot(std.json.Cursor.new(std.bytes.of_str(text).view_of()))).is_ok()
+}
+
+pub fn ProjectRecord.read(v: std.json.Value) -> ProjectRecord fails { Unreadable } {
+    if !v.is_object() { fail Unreadable {} }
+    let raw = v.clone()
+    let snapshot: Option<std.json.Value> = .None
+    if raw.get_view("projectSnapshot") is .Some(s) {
+        if !is_snapshot(s) { fail Unreadable {} }
+        snapshot = .Some(s.to_owned())
+        // Its place in the object is kept, its bulk is not.
+        aimux.json.set(mut raw, "projectSnapshot", .Null)
+    }
+    let workspaces: Option<Vec<WorkspaceRecord>> = .None
+    if raw.get_view("workspaces") is .Some(ws) {
+        if !ws.is_array() { fail Unreadable {} }
+        let out: Vec<WorkspaceRecord> = []
+        for i in 0..ws.len() {
+            if ws.at_view(i) is .Some(w) { out.push(WorkspaceRecord.read(w)?) }
+        }
+        workspaces = .Some(move out)
+        aimux.json.set(mut raw, "workspaces", .Null)
+    }
+    let r = Reader { v: raw.clone(), ok: true }
+    let p = ProjectRecord {
+        id: r.need("id"),
+        name: r.need("name"),
+        project_path: r.opt("projectPath"),
+        created_at: r.need("createdAt"),
+        updated_at: r.need("updatedAt"),
+        last_opened_at: r.need("lastOpenedAt"),
+        order: r.opt_num("order"),
+        snapshot: move snapshot,
+        workspaces: move workspaces,
+        active_workspace_id: r.opt("activeWorkspaceId"),
+        default_base_ref: r.opt("defaultBaseRef"),
+        collapsed: r.opt_bool("collapsed"),
+        workspace_prompt_draft: r.opt("workspacePromptDraft"),
+        raw: move raw,
+    }
+    if !r.ok { fail Unreadable {} }
+    p
+}
+
+pub fn ProjectRecord.to_value(p: ProjectRecord) -> std.json.Value {
+    let v = base_of(p.raw)
+    aimux.json.set_text(mut v, "createdAt", p.created_at)
+    aimux.json.set_text(mut v, "id", p.id)
+    aimux.json.set_text(mut v, "lastOpenedAt", p.last_opened_at)
+    aimux.json.set_text(mut v, "name", p.name)
+    aimux.json.set_opt(mut v, "order", opt_number(p.order))
+    aimux.json.set_opt_text(mut v, "activeWorkspaceId", p.active_workspace_id)
+    aimux.json.set_opt_text(mut v, "projectPath", p.project_path)
+    if p.workspaces is .Some(ws) {
+        let out: Vec<std.json.Value> = []
+        for w in ws { out.push(w.to_value()) }
+        aimux.json.set(mut v, "workspaces", aimux.json.list(move out))
+    } else {
+        aimux.json.remove(mut v, "workspaces")
+    }
+    aimux.json.set_opt_text(mut v, "defaultBaseRef", p.default_base_ref)
+    aimux.json.set_opt(mut v, "collapsed", if p.collapsed is .Some(b) { .Some(aimux.json.boolean(b)) } else { .None })
+    aimux.json.set_opt_text(mut v, "workspacePromptDraft", p.workspace_prompt_draft)
+    aimux.json.set_text(mut v, "updatedAt", p.updated_at)
+    aimux.json.set_opt(mut v, "projectSnapshot", p.snapshot)
+    v
+}
+
+/// The saved tabs and splits, parsed; none without a snapshot.
+pub fn ProjectRecord.saved(p: ProjectRecord) -> Option<aimux.project.Snapshot> {
+    let .Some(v) = p.snapshot else { return .None }
+    let text = v.encode()
+    (try aimux.project.parse_snapshot(std.json.Cursor.new(std.bytes.of_str(text).view_of()))).ok()
+}
+
+/// The workspace standing for the repository checkout; `None` when the record has none.
+pub fn ProjectRecord.primary(p: ProjectRecord) -> Option<WorkspaceRecord> {
+    let .Some(ws) = p.workspaces else { return .None }
+    for w in ws {
+        if w.source is .Primary { return .Some(w.clone()) }
+    }
+    .None
+}
+
+/// The checkout, or failing that the first workspace: something to anchor the project's row on.
+pub fn ProjectRecord.anchor(p: ProjectRecord) -> Option<WorkspaceRecord> {
+    let main = p.primary()
+    if main is .Some(_) { return main }
+    if p.workspaces is .Some(ws) { ws.get_cloned(0) } else { .None }
+}
+
+pub fn ProjectRecord.workspace(p: ProjectRecord, id: str) -> Option<WorkspaceRecord> {
+    let .Some(ws) = p.workspaces else { return .None }
+    for w in ws {
+        if w.id == id { return .Some(w.clone()) }
+    }
+    .None
+}
+
+/// The workspace the project's cursor is on, else its checkout.
+pub fn ProjectRecord.active(p: ProjectRecord) -> Option<WorkspaceRecord> {
+    if p.active_workspace_id is .Some(id) && p.workspace(id) is .Some(w) { return .Some(w) }
+    p.anchor()
+}
+
+/// The directory to work in: the active workspace's, else the repository.
+pub fn ProjectRecord.active_path(p: ProjectRecord) -> Option<str> {
+    if p.active() is .Some(w) { .Some(w.path.clone()) } else { p.project_path.clone() }
+}
+
+/// The repository every new workspace is cut from.
+pub fn ProjectRecord.repo_root(p: ProjectRecord) -> Option<str> {
+    if p.primary() is .Some(w) { .Some(w.repo_root.clone()) } else { p.project_path.clone() }
+}

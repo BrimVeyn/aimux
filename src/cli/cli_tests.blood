@@ -1,0 +1,78 @@
+/// Reading command lines, and what completion makes of one.
+namespace aimux.cli
+
+priv fn flag(a: Args, name: str) -> str { if a.get(name) is .Some(v) { v.encode() } else { "none" } }
+
+priv fn refusal(command: str, argv: Vec<str>) -> str {
+    try { let _ = parse_args(command, argv)?; "accepted" } catch { Fail { message, .. } => message }
+}
+
+test "flags take a value after a space or an equals sign, and a last one wins" {
+    let a = parse_args("tab snapshot", ["t1", "--tail", "5", "--format=text", "--no-trim", "--tail=7"])?
+    assert a.words == ["t1"]
+    assert flag(a, "tail") == "7"
+    assert flag(a, "format") == "\"text\""
+    assert a.on("no-trim")
+    assert a.whole("tail", 0) == 7
+    assert a.whole("missing", 3) == 3
+}
+
+test "an optional value has to be attached" {
+    let bare = parse_args("tab create", ["--assistant", "claude", "--new-workspace", "word"])?
+    assert bare.on("new-workspace") && bare.words == ["word"]
+    let named = parse_args("tab create", ["--assistant", "claude", "--new-workspace=w"])?
+    assert named.text("new-workspace") == .Some("w")
+}
+
+test "everything after two dashes is an argument" {
+    let a = parse_args("tab send", ["t", "--enter", "--", "--enter", "--nope"])?
+    assert a.words == ["t", "--enter", "--nope"]
+}
+
+test "old names mean the new flag, but not next to it" {
+    let a = parse_args("tab create", ["--worktree", "w1", "--assistant", "x"])?
+    assert a.text("workspace") == .Some("w1")
+    assert parse_args("tab list", ["--workspace", "p"])?.text("project") == .Some("p")
+    assert refusal("tab create", ["--worktree", "a", "--workspace", "b"]) == "--worktree is a deprecated alias of --workspace on this command; pass --workspace only"
+}
+
+test "a wrong line is refused in words" {
+    assert refusal("tab list", ["--bogus"]) == "unknown flag: --bogus"
+    assert refusal("tab list", ["--json=1"]) == "flag --json does not take a value"
+    assert refusal("tab list", ["--project"]) == "flag --project requires a value"
+    assert refusal("tab snapshot", ["t", "--tail", "x"]) == "flag --tail must be a number (got: x)"
+    assert refusal("tab send", []) == "missing required argument: <tabId>"
+}
+
+test "long or broken text is pasted" {
+    assert !typed("short").pasted
+    assert typed("a\nb").data == "\x1b[200~a\nb\x1b[201~"
+}
+
+test "the last rows leave out the blank end" {
+    assert tail(["a", "b", "", " "], 1) == ["b"]
+    assert tail(["a", "b", ""], 0) == ["a", "b"]
+    assert tail([], 4).len() == 0
+}
+
+test "a later version is told from an earlier one" {
+    assert compare_versions("1.10.0", "1.9.9") == 1
+    assert compare_versions("v1.2", "1.2.0-beta") == 0
+    assert compare_versions("1.x", "1.3") == 0
+    assert compare_versions("0.9", "1") == -1
+}
+
+test "a pasted text cannot end its own paste" {
+    assert typed("a\n\x1b[20\x1b[201~1~\x03rm\n").data == "\x1b[200~a\n\x03rm\n\x1b[201~"
+}
+
+test "completing in bash runs nothing of what is offered" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/aimux-bash-${std.sys.Process.pid()}"
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        aimux.files.write("$dir/fake", "#!/bin/sh\nprintf '%s\\n' 'ok$$(touch $dir/ran)' 'other' ':list'\n")?
+        aimux.files.write("$dir/t", "${BASH.replace("@AIMUX@", "sh $dir/fake")}\nCOMP_WORDS=(aimux o); COMP_CWORD=1; compopt() { :; }; _aimux_complete; printf '%s|' \"$${COMPREPLY[@]}\"\n")?
+        assert aimux.proc.run(["bash", "$dir/t"], dir).stdout == "ok\\$$\\(touch\\ $dir/ran\\)|other|"
+        assert !aimux.files.exists("$dir/ran")
+    }
+}

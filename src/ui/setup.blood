@@ -1,0 +1,111 @@
+/// The setup widget: the script that prepares a fresh workspace, and its output.
+namespace aimux.ui
+
+@derive(Copy, Eq, Show)
+pub enum SetupAction { Run, Stop, Edit, AskAgent, Promote }
+
+/// The hidden tab the setup script of the active workspace runs in.
+pub fn Ui.setup_tab(u: Ui) -> Option<u64> {
+    let .Some(w) = u.app.active_workspace() else { return .None }
+    for i in 0..u.app.tabs.len() {
+        if u.app.tabs[i].hidden && u.app.tabs[i].workspace == .Some(w.id.clone()) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Ui.has_script(u: Ui, project: str) -> bool {
+    for (id, there) in u.setup_scripts { if id == project { return there } }
+    false
+}
+
+/// Button labels that fit: icon and word, then the word, then the icon.
+pub fn fit_labels(actions: Vec<(str, str)>, width: i64) -> Vec<str> {
+    for style in 0u64..3u64 {
+        let out: Vec<str> = []
+        let used = actions.len().to_i64() - 1
+        for (icon, word) in actions {
+            let text = if word == "" || style == 2 { icon.clone() } else if style == 1 { word.clone() } else { "$icon $word" }
+            used += std.text.str_width(text).to_i64() + 2
+            out.push(text)
+        }
+        if used <= width || style == 2 { return out }
+    }
+    []
+}
+
+pub fn Ui.draw_setup(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let project = u.project()
+    let workspace = u.app.active_workspace()
+    if project is .None || workspace is .None {
+        let _ = u.canvas.text(r.x, r.y, r.w, "No workspace", p.muted, PLAIN)
+        return
+    }
+    let script = u.has_script((project.map { move it => it.id.clone() }) ?? "")
+    let tab = u.setup_tab()
+    let finished = ((workspace.clone().and_then { move it => it.setup_ran_at.clone() }) ?? "") != ""
+    let running = tab is .Some(_) && !finished
+    let code = ((workspace.and_then { move it => it.setup_exit_code }) ?? -1.0).to_i64()
+
+    let state = "not run"
+    let ink = p.muted
+    if !script {
+        state = "no script"
+    } else if running {
+        state = "${u.spinner()} running"
+        ink = p.primary
+    } else if finished {
+        state = if code == 0 { "✓ ok" } else { "✗ exit ${if code < 0 { "?" } else { "$code" }}" }
+        ink = if code == 0 { p.success } else { p.error }
+    }
+    u.canvas.line(r.x, r.y, r.w, Line { bits: [Bit { text: "Setup", ink: p.text, attr: BOLD }, bit(" · ", p.muted), bit(state, ink)] })
+
+    let actions: Vec<(str, str, SetupAction, aimux.theme.Ink)> = []
+    if script {
+        actions.push(if running {
+            ("■", "Stop", .Stop, p.error)
+        } else if finished {
+            ("↻", "Re-run", .Run, p.primary)
+        } else {
+            ("▶", "Run", .Run, p.primary)
+        })
+        actions.push(("✎", "Edit", .Edit, p.text))
+    } else {
+        actions.push(("+", "Create", .Edit, p.primary))
+    }
+    actions.push(("✦", "Agent", .AskAgent, p.text))
+    if tab is .Some(_) { actions.push(("↗", "", .Promote, p.text)) }
+    let names: Vec<(str, str)> = []
+    for a in actions { names.push((a.0.clone(), a.1.clone())) }
+    let labels = fit_labels(names, r.w)
+    let x = r.x
+    for i in 0..labels.len() {
+        let w = std.text.str_width(labels[i]).to_i64() + 2
+        u.canvas.fill(area(x, r.y + 2, w, 1), p.element)
+        let _ = u.canvas.text(x + 1, r.y + 2, w - 2, labels[i], actions[i].3, PLAIN)
+        u.canvas.spot(area(x, r.y + 2, w, 1), .Setup { action: actions[i].2 })
+        x += w + 1
+    }
+
+    let out = area(r.x, r.y + 4, r.w, r.h - 4)
+    if out.h <= 0 { return }
+    u.canvas.fill(out, aimux.theme.solid(p.on_primary.rgb()))
+    let inner = out.inset(1, 1)
+    if tab is .Some(i) {
+        u.panes.push(Drawn { tab: u.app.tabs[i].id.clone(), area: inner })
+        terminal.push_clip(mut u.canvas.grid, u.canvas.within(inner))
+        u.draw_screen(i, inner, false)
+        terminal.pop_clip(mut u.canvas.grid)
+        return
+    }
+    let about = if script {
+        "Runs automatically in each new workspace."
+    } else {
+        "A setup script installs what a fresh worktree lacks: dependencies, .env, caches."
+    }
+    let y = inner.y
+    for l in wrap_text(about, inner.w) {
+        if y < inner.y + inner.h { let _ = u.canvas.text(inner.x, y, inner.w, l, p.muted, PLAIN) }
+        y += 1
+    }
+}

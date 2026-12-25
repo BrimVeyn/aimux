@@ -1,0 +1,442 @@
+/// Every project's tabs and the programs running in them. Holds no sockets: what clients should hear
+/// is left in `events`, and descriptors to stop watching in `closed`.
+namespace aimux.manager
+
+priv const MS: u64 = 1000000
+
+/// Renders wait this long after a resize or a scroll, so a burst of them costs one.
+priv const RENDER_DELAY_NS: u64 = 16000000
+
+/// How long a program may outlive its terminal before it is stopped.
+priv const LINGER_NS: u64 = 1000000000
+
+/// How long a closed tab's program gets to leave after the hang-up.
+priv const HANG_UP_NS: u64 = 250000000
+
+/// How often a program that is on its way out is looked at.
+priv const REAP_NS: u64 = 2000000
+
+pub struct Project {
+    pub id: str,
+    pub tabs: Vec<aimux.project.Tab> = [],
+    pub active: Option<str> = .None,
+    /// Off while no UI is watching: screens stay current, but none is projected.
+    pub broadcast: bool = true,
+}
+
+/// A pane past its end: its terminal closed, or its tab was.
+priv struct Leaving {
+    pane: aimux.pane.Pane,
+    /// Whether clients still have to hear about the exit.
+    announce: bool,
+    deadline: u64,
+}
+
+pub struct Manager {
+    pub projects: Vec<Project>,
+    pub panes: Vec<aimux.pane.Pane>,
+    priv leaving: Vec<Leaving>,
+    /// Frames for every client, as JSON.
+    pub events: Vec<str>,
+    pub closed: Vec<i32>,
+    /// How long output may accumulate before the screen is projected.
+    priv data_delay: u64,
+    priv host: aimux.pictures.Host,
+}
+
+pub fn Manager.new(debounce_ms: u64) -> Manager {
+    Manager {
+        projects: [],
+        panes: Vec.new_linear<aimux.pane.Pane>(),
+        leaving: Vec.new_linear<Leaving>(),
+        events: [],
+        closed: [],
+        data_delay: debounce_ms * MS,
+        host: aimux.pictures.Host {},
+    }
+}
+
+priv fn Manager.project(mut m: Manager, id: str) -> u64 {
+    for i in 0..m.projects.len() {
+        if m.projects[i].id == id { return i }
+    }
+    m.projects.push(Project { id: id.clone() })
+    m.projects.len() - 1
+}
+
+priv fn Manager.tab(m: Manager, project: u64, tab: str) -> Option<u64> {
+    for i in 0..m.projects[project].tabs.len() {
+        if m.projects[project].tabs[i].id == tab { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Manager.pane(m: Manager, project: str, tab: str) -> Option<u64> {
+    for i in 0..m.panes.len_linear() {
+        if m.panes[i].tab == tab && m.panes[i].project == project { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Manager.pane_of_fd(m: Manager, fd: i32) -> Option<u64> {
+    for i in 0..m.panes.len_linear() {
+        if m.panes[i].fd == fd { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether any program is running. A tab that has only been restored has none.
+pub fn Manager.is_busy(m: Manager) -> bool {
+    if m.panes.len_linear() > 0 { return true }
+    for i in 0..m.leaving.len_linear() {
+        if m.leaving[i].announce { return true }
+    }
+    false
+}
+
+priv fn Manager.schedule(mut m: Manager, pane: u64, at: u64) {
+    if m.panes[pane].render_at is .Some(_) { return }
+    let p = m.project(m.panes[pane].project.clone())
+    if m.projects[p].broadcast { m.panes[pane].render_at = .Some(at) }
+}
+
+/// Records a changed screen on its tab and tells the clients.
+priv fn Manager.publish(mut m: Manager, project: str, tab: str, viewport: str, modes: str) {
+    let p = m.project(project)
+    if m.tab(p, tab) is .Some(t) {
+        m.projects[p].tabs[t].viewport = .Some(viewport.clone())
+        m.projects[p].tabs[t].modes = modes.clone()
+        if m.projects[p].tabs[t].status is .Starting { m.projects[p].tabs[t].status = .Running }
+        m.events.push(aimux.protocol.event("tabRender", project, tab, [
+            ("viewport", viewport.clone()),
+            ("terminalModes", modes.clone()),
+        ]))
+    }
+}
+
+priv fn Manager.render(mut m: Manager, pane: u64) {
+    if m.panes[pane].project_screen() {
+        let project = m.panes[pane].project.clone()
+        let tab = m.panes[pane].tab.clone()
+        let viewport = m.panes[pane].viewport.clone()
+        let modes = m.panes[pane].modes.clone()
+        m.publish(project, tab, viewport, modes)
+    }
+}
+
+/// Handles output, or the end of it, on a pane's descriptor.
+pub fn Manager.on_readable(mut m: Manager, pane: u64, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Fs } {
+    let before = m.panes[pane].picture_bytes
+    let read = m.panes[pane].read()
+    if m.panes[pane].picture_bytes > before { m.trim_pictures() }
+    match read {
+        .Nothing => {}
+        .Some => m.schedule(pane, now + m.data_delay)
+        .Ended => m.leave(pane, true, now + LINGER_NS)
+    }
+}
+
+/// Keeps the pictures of all tabs together within bounds, at the cost of whichever tab has most.
+priv fn Manager.trim_pictures(mut m: Manager) {
+    loop {
+        let total: u64 = 0
+        let most: u64 = 0
+        for i in 0..m.panes.len_linear() {
+            total += m.panes[i].picture_bytes
+            if m.panes[i].picture_bytes > m.panes[most].picture_bytes { most = i }
+        }
+        if total <= aimux.pictures.OVERALL || !m.panes[most].drop_picture() { return }
+    }
+}
+
+pub fn Manager.set_pictures(mut m: Manager, host: aimux.pictures.Host) needs { pty.PtySys } {
+    if m.host == host { return }
+    m.host = host
+    for i in 0..m.panes.len_linear() { m.panes[i].set_host(host) }
+}
+
+pub fn Manager.picture(m: Manager, project: str, tab: str, name: u64, offset: u64) -> Option<str> {
+    let i = m.pane(project, tab)?
+    m.panes[i].picture(name, offset)
+}
+
+priv fn Manager.leave(mut m: Manager, pane: u64, announce: bool, deadline: u64) {
+    let p = m.panes.try_remove(pane)
+    match move p {
+        .Some(gone) => {
+            m.closed.push(gone.fd)
+            m.leaving.push_linear(Leaving { pane: move gone, announce, deadline })
+        }
+        .None => {}
+    }
+}
+
+/// Projects the screens that are due and lets go of the programs that are done.
+pub fn Manager.tick(mut m: Manager, now: u64) needs { pty.PtySys, std.os.Libc, aimux.paths.Posix, std.sys.Fs } {
+    for i in 0..m.panes.len_linear() {
+        if m.panes[i].render_at is .Some(at) && at <= now { m.panes[i].find_cwd(); m.render(i) }
+    }
+    let i: u64 = 0
+    while i < m.leaving.len_linear() {
+        let code = m.leaving[i].pane.exit_code()
+        if code is .None && now < m.leaving[i].deadline {
+            i += 1
+            continue
+        }
+        let left = m.leaving.try_remove(i)
+        match move left {
+            .Some(item) => {
+                let Leaving { pane, announce, .. } = move item
+                if announce { m.announce_exit(mut pane, code ?? 1) }
+                pane.close()
+            }
+            .None => {}
+        }
+    }
+}
+
+/// The last screen, then the exit, and the tab is gone.
+priv fn Manager.announce_exit(mut m: Manager, mut pane: aimux.pane.Pane, code: u64) {
+    let project = pane.project.clone()
+    let tab = pane.tab.clone()
+    let p = m.project(project)
+    if m.projects[p].broadcast && pane.project_screen() {
+        m.publish(project, tab, pane.viewport, pane.modes)
+    }
+    if m.tab(p, tab) is .None { return }
+    m.drop_tab(p, tab)
+    m.events.push(aimux.protocol.event("tabExit", project, tab, [("exitCode", "$code")]))
+}
+
+/// When `tick` next has something to do.
+pub fn Manager.next_due(m: Manager, now: u64) -> Option<u64> {
+    let due: Option<u64> = if m.leaving.len_linear() > 0 { .Some(now + REAP_NS) } else { .None }
+    for i in 0..m.panes.len_linear() {
+        if m.panes[i].render_at is .Some(at) {
+            due = .Some(std.num.min(at, due ?? at))
+        }
+    }
+    due
+}
+
+priv fn Manager.drop_tab(mut m: Manager, project: u64, tab: str) {
+    if m.tab(project, tab) is .Some(t) { let _ = m.projects[project].tabs.try_remove(t) }
+    if m.projects[project].active is .Some(active) && active == tab {
+        m.projects[project].active = if m.projects[project].tabs.len() > 0 {
+            .Some(m.projects[project].tabs[0].id.clone())
+        } else {
+            .None
+        }
+    }
+}
+
+/// Stops a tab's program without telling anyone: whoever asked already knows. One that is still
+/// waiting to announce its own exit is silenced too, or it would take down the tab's next program.
+priv fn Manager.stop(mut m: Manager, project: str, tab: str, now: u64) needs { pty.PtySys } {
+    if m.pane(project, tab) is .Some(i) {
+        m.panes[i].hang_up()
+        m.leave(i, false, now + HANG_UP_NS)
+    }
+    for i in 0..m.leaving.len_linear() {
+        if m.leaving[i].pane.tab == tab && m.leaving[i].pane.project == project { m.leaving[i].announce = false }
+    }
+}
+
+pub fn Manager.create(mut m: Manager, project: str, tab: str, options: aimux.protocol.CreateTab, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let p = m.project(project)
+    let words = options.args.clone()
+    words.insert(0, options.command.clone()) ?? ()
+    let command = std.text.join(words, " ")
+    let fresh = aimux.project.Tab {
+        id: tab.clone(),
+        assistant: options.assistant.clone(),
+        title: options.title.clone(),
+        command,
+        auto_rename: options.auto_rename.clone(),
+        workspace_id: options.workspace_id.clone(),
+        worker_name: options.worker_name.clone(),
+    }
+    match m.tab(p, tab) {
+        .None => m.projects[p].tabs.push(move fresh)
+        .Some(t) => {
+            if fresh.workspace_id is .None { fresh.workspace_id = m.projects[p].tabs[t].workspace_id.clone() }
+            if fresh.worker_name is .None { fresh.worker_name = m.projects[p].tabs[t].worker_name.clone() }
+            fresh.buffer = m.projects[p].tabs[t].buffer.clone()
+            fresh.session_id = m.projects[p].tabs[t].session_id.clone()
+            m.projects[p].tabs[t] = move fresh
+        }
+    }
+    m.projects[p].active = .Some(tab.clone())
+    m.stop(project, tab, now)
+
+    let launch = aimux.launch.resolve(options, m.host)
+    let failed: Option<str> = try {
+        let pane = aimux.pane.Pane.spawn(project, tab, launch, m.host, aimux.pictures.temporary_dirs(), aimux.ids.now_ms().to_u64())?
+        m.panes.push_linear(move pane)
+        .None
+    } catch {
+        err => .Some("Failed to start session: $err"),
+    }
+    match failed {
+        .None => m.schedule(m.panes.len_linear() - 1, now + RENDER_DELAY_NS)
+        .Some(message) => {
+            if m.tab(p, tab) is .Some(t) {
+                m.projects[p].tabs[t].status = .Error
+                m.projects[p].tabs[t].error_message = .Some(message.clone())
+                m.projects[p].tabs[t].idle = false
+            }
+            let quoted = std.bytes.Bytes.new()
+            std.json.push_str(mut quoted, message)
+            m.events.push(aimux.protocol.event("tabError", project, tab, [("message", quoted.to_str() ?? "")]))
+        }
+    }
+}
+
+/// Brings a project back for a client that is about to show it, and returns the `attachResult`
+/// payload. Tabs already here win over the saved ones; the saved ones give the order.
+pub fn Manager.attach(mut m: Manager, project: str, snapshot: Option<aimux.project.Snapshot>, version: u64) -> str {
+    let p = m.project(project)
+    let tabs: Vec<aimux.project.Tab> = []
+    match snapshot {
+        .None => tabs = m.projects[p].tabs.clone()
+        .Some(saved) => {
+            if m.projects[p].tabs.len() == 0 {
+                m.projects[p].tabs = aimux.project.restore_tabs(saved)
+                m.projects[p].active = if m.projects[p].tabs.len() > 0 {
+                    .Some(m.projects[p].tabs[0].id.clone())
+                } else {
+                    .None
+                }
+            } else {
+                for old in saved.tabs {
+                    let .Some(t) = m.tab(p, old.id) else { continue }
+                    let named = m.projects[p].tabs[t].auto_rename is .Some(s) && s == "attempted"
+                    if !named {
+                        m.projects[p].tabs[t].title = old.title.clone()
+                        m.projects[p].tabs[t].auto_rename = old.auto_rename.clone()
+                    }
+                    m.projects[p].tabs[t].workspace_id = old.workspace_id.clone()
+                    m.projects[p].tabs[t].worker_name = old.worker_name.clone()
+                }
+            }
+            if saved.active is .Some(active) { m.set_active(project, .Some(active.clone())) }
+
+            let listed: Vec<str> = []
+            for old in saved.tabs {
+                if m.tab(p, old.id) is .Some(t) { tabs.push(m.projects[p].tabs[t].clone()) }
+                listed.push(old.id.clone())
+            }
+            // A tab opened since the project was saved is not in the snapshot, but it exists.
+            for t in m.projects[p].tabs {
+                if !listed.contains(t.id) { tabs.push(t.clone()) }
+            }
+            tabs = aimux.project.order_by_groups(tabs, saved.groups)
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"protocolVersion\":$version,\"activeTabId\":")
+    match m.projects[p].active {
+        .Some(id) => std.json.push_str(mut out, id)
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"tabs\":[")
+    for i in 0..tabs.len() {
+        if i > 0 { out.push_byte(',') }
+        tabs[i].push(mut out)
+    }
+    out.push_str("]}")
+    out.to_str() ?? ""
+}
+
+pub fn Manager.set_active(mut m: Manager, project: str, tab: Option<str>) {
+    let p = m.project(project)
+    match tab {
+        .None => m.projects[p].active = .None
+        .Some(id) => { if m.tab(p, id) is .Some(_) { m.projects[p].active = .Some(id.clone()) } }
+    }
+}
+
+pub fn Manager.write(mut m: Manager, project: str, tab: str, data: str) needs { pty.PtySys, std.os.Libc } {
+    if m.pane(project, tab) is .Some(i) { m.panes[i].write(data) }
+}
+
+pub fn Manager.set_metadata(mut m: Manager, project: str, tab: str, title: Option<str>, auto_rename: Option<str>) {
+    let p = m.project(project)
+    let .Some(t) = m.tab(p, tab) else { return }
+    if title is .Some(text) { m.projects[p].tabs[t].title = text.clone() }
+    if auto_rename is .Some(status) { m.projects[p].tabs[t].auto_rename = .Some(status.clone()) }
+}
+
+pub fn Manager.resize(mut m: Manager, project: str, tab: str, cols: u64, rows: u64, now: u64) needs { pty.PtySys } {
+    if m.pane(project, tab) is .Some(i) {
+        m.panes[i].resize(cols, rows)
+        m.schedule(i, now + RENDER_DELAY_NS)
+    }
+}
+
+pub fn Manager.resize_all(mut m: Manager, project: str, cols: u64, rows: u64, now: u64) needs { pty.PtySys } {
+    for i in 0..m.panes.len_linear() {
+        if m.panes[i].project == project {
+            m.panes[i].resize(cols, rows)
+            m.schedule(i, now + RENDER_DELAY_NS)
+        }
+    }
+}
+
+pub fn Manager.scroll(mut m: Manager, project: str, tab: str, lines: Option<i64>, now: u64) {
+    if m.pane(project, tab) is .Some(i) {
+        match lines {
+            .Some(n) => m.panes[i].scroll(n)
+            .None => m.panes[i].scroll_to_bottom()
+        }
+        m.schedule(i, now + RENDER_DELAY_NS)
+    }
+}
+
+pub fn Manager.close_tab(mut m: Manager, project: str, tab: str, now: u64) needs { pty.PtySys } {
+    m.stop(project, tab, now)
+    let p = m.project(project)
+    m.drop_tab(p, tab)
+}
+
+pub fn Manager.dispose(mut m: Manager, project: str, now: u64) needs { pty.PtySys } {
+    let p = m.project(project)
+    let ids: Vec<str> = []
+    for t in m.projects[p].tabs { ids.push(t.id.clone()) }
+    for id in ids { m.stop(project, id, now) }
+    let _ = m.projects.try_remove(p)
+}
+
+/// Turning broadcasts back on sends every screen at once: the clients have seen none since.
+pub fn Manager.set_broadcast(mut m: Manager, on: bool) {
+    for p in 0..m.projects.len() {
+        if m.projects[p].broadcast == on { continue }
+        m.projects[p].broadcast = on
+        let id = m.projects[p].id.clone()
+        for i in 0..m.panes.len_linear() {
+            if m.panes[i].project != id { continue }
+            m.panes[i].render_at = .None
+            if on { m.render(i) }
+        }
+    }
+}
+
+/// Stops every program, giving them all together one chance to leave on their own.
+pub fn Manager.shut_down(move m: Manager) needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    let Manager { panes, leaving, .. } = move m
+    let deadline = std.sys.Clock.now() + HANG_UP_NS
+    for i in 0..panes.len_linear() { panes[i].hang_up() }
+    loop {
+        let alive = false
+        for i in 0..panes.len_linear() {
+            if panes[i].exit_code() is .None { alive = true }
+        }
+        if !alive || std.sys.Clock.now() >= deadline { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    Vec.drain_with(move panes) { move pane => pane.close() }
+    Vec.drain_with(move leaving) { move item =>
+        let Leaving { pane, .. } = move item
+        pane.close()
+    }
+}

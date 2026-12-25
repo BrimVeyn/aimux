@@ -1,0 +1,63 @@
+/// Reads what a waiting assistant asks. The prompt is the bottom of the screen as it stands; the
+/// choices are a best effort, since every program draws its menus its own way.
+namespace aimux.status
+
+priv const PROMPT_LINES: u64 = 20
+
+@derive(Eq, Show)
+pub struct Question {
+    /// `question`, or `permission` when it asks to be allowed something.
+    pub kind: str,
+    pub prompt: str,
+    pub options: Option<Vec<str>>,
+}
+
+pub fn read_question(look: Look) -> Option<Question> {
+    if look.lines.len() == 0 { return .None }
+    let prompt = look.tail(PROMPT_LINES)
+    let low = std.text.lower(prompt)
+    let permission = says(low, "do you want|permission required|permission to|△ permission|allow this|approve|pprove|grant|press enter to confirm|run this command?|write this file?|apply these edits?|ready to build with this plan?|approve for project|stop this task?")
+    let options = read_options(prompt.lines(), low)
+    .Some(Question { kind: if permission { "permission" } else { "question" }, prompt, options })
+}
+
+priv fn read_options(lines: Vec<str>, low: str) -> Option<Vec<str>> {
+    let numbered: Vec<str> = []
+    let marked: Vec<str> = []
+    for line in lines {
+        if numbered_label(line) is .Some(label) { numbered.push(label.clone()) }
+        if marked_label(line) is .Some(label) && std.text.char_count(label) <= 40 { marked.push(label.clone()) }
+    }
+    if numbered.len() >= 2 { return .Some(numbered) }
+    if says(low, "[y/n]|(y/n)|yes/no|y/n?") { return .Some(["Yes", "No"]) }
+    if marked.len() >= 1 && numbered.len() == 0 { .Some(marked) } else { .None }
+}
+
+/// `❯ 1. Yes` is `Yes`. The marker is optional.
+priv fn numbered_label(line: str) -> Option<str> {
+    let rest = line.trim_start()
+    for mark in ["❯", "›", ">", "*"] {
+        if rest.starts_with(mark) {
+            rest = rest[mark.len()..rest.len()].trim_start()
+            break
+        }
+    }
+    let at: u64 = 0
+    while at < rest.len() && std.text.is_ascii_digit(rest.byte(at)) { at += 1 }
+    if at == 0 || at >= rest.len() || !(rest.byte(at) == '.' || rest.byte(at) == ')') { return .None }
+    label_after(rest[at + 1..rest.len()])
+}
+
+/// `❯ Yes` is `Yes`.
+priv fn marked_label(line: str) -> Option<str> {
+    let rest = line.trim_start()
+    if !rest.starts_with("❯") && !rest.starts_with("›") { return .None }
+    label_after(rest["❯".len()..rest.len()])
+}
+
+/// The label, once at least one space has set it apart.
+priv fn label_after(rest: str) -> Option<str> {
+    let label = rest.trim_start()
+    if label.len() == 0 || label.len() == rest.len() { return .None }
+    .Some(label.trim_end())
+}

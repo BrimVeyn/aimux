@@ -1,0 +1,354 @@
+/// The settings screen: sections where the left bar stands, the rows of one of them beside it. The
+/// rows and what a key does to them are `aimux.settings`; this draws them and does what they say.
+namespace aimux.ui
+
+pub struct Settings {
+    /// The selected row, counted through all sections.
+    pub at: u64 = 0,
+    pub all: Vec<aimux.settings.Section> = [],
+    pub scroll: Scroll = Scroll {},
+}
+
+const PAGE_MOST: i64 = 80
+const LABEL_MOST: i64 = 28
+/// The rows a description may take before it is cut.
+const NOTE_ROWS: u64 = 2
+
+pub fn Ui.open_settings(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
+    u.app.focus = .Settings
+    u.settings.at = 0
+    u.settings.scroll = Scroll {}
+    u.read_settings()
+}
+
+/// Makes the rows anew. Some of them are read from disk, so this is for after a change and not for a frame.
+pub fn Ui.read_settings(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
+    let projects: Vec<aimux.settings.Project> = []
+    for p in u.app.projects {
+        projects.push(aimux.settings.Project { id: p.id.clone(), name: p.name.clone(), base_ref: p.default_base_ref.clone() ?? "" })
+    }
+    let live = aimux.settings.Live {
+        version: u.version.clone(), theme: u.themes.id.clone(), is_dark: !u.themes.light, is_transparent: u.themes.transparent,
+        tab_bar: u.app.tab_bar, left_bar: u.app.bars.left.visible, left_width: u.app.bars.left.width, right_bar: u.app.bars.right.visible,
+        right_width: u.app.bars.right.width, list: u.git.mode.list, join_folders: u.git.mode.join, snippets: u.app.snippets.len(),
+        commands: u.app.custom_commands.clone(), projects: move projects,
+    }
+    u.settings.all = aimux.settings.sections(u.config, live)
+    let n = aimux.settings.count(u.settings.all)
+    if u.settings.at >= n { u.settings.at = if n == 0 { 0 } else { n - 1 } }
+}
+
+priv fn Ui.setting(u: Ui, id: str) -> Option<aimux.settings.Row> {
+    aimux.settings.index_of(u.settings.all, id).and_then { move i => aimux.settings.row_at(u.settings.all, i) }
+}
+
+// Doing ---------------------------------------------------------------------------------------------
+
+/// Does an action of the screen or of its modals. False when it is none of them.
+pub fn Ui.run_settings(mut u: Ui, name: str, n: i64) -> bool needs { Local } {
+    let row = aimux.settings.row_at(u.settings.all, u.settings.at)
+    match name {
+        "enter-settings" => u.open_settings(),
+        "move-settings-selection" => {
+            let last = std.num.max(0, aimux.settings.count(u.settings.all).to_i64() - 1)
+            u.settings.at = std.num.clamp(u.settings.at.to_i64() + n, 0, last).to_u64()
+        }
+        "jump-settings-section" => u.settings.at = aimux.settings.jump(u.settings.all, u.settings.at, n),
+        "activate-settings-row" => if row is .Some(r) { u.do_setting(r, aimux.settings.press(r, 0)) },
+        "adjust-settings-row" => if row is .Some(r) { u.do_setting(r, aimux.settings.press(r, n)) },
+        "reset-settings-row" => if row is .Some(r) { u.do_setting(r, aimux.settings.reset(r)) },
+        "open-settings-search" => u.app.open_modal(aimux.state.list_modal(.SettingSearch)),
+        "confirm-settings-search" => u.confirm_setting_search(),
+        "confirm-setting-text" => {
+            let text = u.app.modal.text()
+            let about = u.app.modal.about.clone() ?? ""
+            u.app.close_modal()
+            if u.setting(about) is .Some(r) { u.type_setting(r, text) }
+        }
+        "close-settings-modal" => u.app.close_modal(),
+        _ => return false,
+    }
+    true
+}
+
+pub fn Ui.press_setting(mut u: Ui, index: u64) needs { Local } {
+    u.settings.at = index
+    let _ = u.run_settings("activate-settings-row", 0)
+}
+
+priv fn Ui.type_setting(mut u: Ui, r: aimux.settings.Row, text: str) needs { Local } {
+    let act = aimux.settings.typed(r, text)
+    let given: Option<f64> = try std.num.parse_f64(text.trim())
+    if r.kind is .Number && given is .Some(n) {
+        let near = std.num.clamp(n, r.min.to_f64(), r.max.to_f64())
+        if near != n { u.toast(.Info, "${r.label.trim()} clamped to ${near.to_i64()}") }
+    }
+    u.do_setting(r, act)
+}
+
+fn Ui.confirm_setting_search(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
+    let hits = aimux.settings.search(u.settings.all, u.app.modal.text())
+    let hit = hits.get_cloned(u.app.modal.selected)
+    u.app.close_modal()
+    let .Some(h) = hit else { return }
+    if aimux.settings.index_of(u.settings.all, h.id) is .Some(at) { u.settings.at = at }
+}
+
+fn Ui.do_setting(mut u: Ui, r: aimux.settings.Row, act: aimux.settings.Act) needs { Local } {
+    match act {
+        .Nothing => return,
+        .Refuse { message } => u.toast(.Error, message),
+        .Ask { id, label, value } => u.app.open_modal(aimux.state.Modal {
+            kind: .SettingText, fields: [aimux.state.field(value)], about: .Some(id.clone()), reason: label.trim().clone(),
+        }),
+        .Run { id } => u.run_setting(id),
+        .Tell { id, value } => u.tell_setting(id, value),
+        .Write { value, .. } => {
+            try { aimux.settings.apply(mut u.config, r, value)? } catch {
+                std.sys.IoError { kind, .. } => u.toast(.Error, "could not save: ${aimux.files.why(kind)}"),
+            }
+            u.consult("settings", "{}")
+            // It went to disk on its own; the preferences held here must not undo it with their next save.
+            let kept = aimux.json.get(aimux.catalog.load_prefs().raw, "settings")
+            aimux.json.set(mut u.prefs.raw, "settings", kept)
+        }
+    }
+    u.read_settings()
+}
+
+priv fn Ui.run_setting(mut u: Ui, id: str) needs { Local } {
+    match id {
+        "appearance.theme" => u.run("theme-picker"),
+        "snippets.manage" => u.run("snippet-picker"),
+        "notifications.test" => match sound_path(u.config.text("notifications.sound")) {
+            .Some(path) => u.start(.Play { path, volume: u.config.number("notifications.volume") }),
+            .None => u.toast(.Info, "The sound is off"),
+        },
+        "webPicker.pair" => u.copy_pairing(),
+        _ => if id.starts_with("setup.script.") {
+            u.edit_setup(id["setup.script.".len()..id.len()])
+        },
+    }
+}
+
+/// The value of something the running interface owns.
+priv fn Ui.tell_setting(mut u: Ui, id: str, value: str) needs { Local } {
+    let on = value == "true"
+    let n = std.num.parse_i64(value) ?? 0
+    match id {
+        "appearance.mode" => if (value == "light") != u.themes.light { u.run("toggle-mode") },
+        "appearance.transparent" => if on != u.themes.transparent { u.run("toggle-transparent") },
+        "layout.projectBar" => if on != u.app.tab_bar { u.run("toggle-project-bar") },
+        "layout.leftBar" => if on != u.app.bars.left.visible { u.toggle_bar(.Left) },
+        "layout.rightBar" => if on != u.app.bars.right.visible { u.toggle_bar(.Right) },
+        "layout.leftBarWidth" => u.widen(.Left, n - u.app.bars.left.width),
+        "layout.rightBarWidth" => u.widen(.Right, n - u.app.bars.right.width),
+        "git.fileListMode" => {
+            let join = u.git.mode.join
+            u.set_git_list(if value == "flat" { .Flat } else { .Tree }, join)
+        }
+        "git.treeCompaction" => {
+            let list = u.git.mode.list
+            u.set_git_list(list, on)
+        }
+        _ => {
+            let dot = std.text.find_from(id, ".", (std.text.find(id, ".") ?? 0) + 1) ?? id.len() - 1
+            let about = id[dot + 1..id.len()].clone()
+            if id.starts_with("setup.script.") {
+                try { aimux.catalog.set_setup_command(about, value)? } catch {
+                    std.sys.IoError { kind, .. } => u.toast(.Error, "could not save: ${aimux.files.why(kind)}"),
+                }
+                aimux.state.put(mut u.setup_scripts, about, aimux.catalog.has_setup(about))
+            } else if id.starts_with("workspace.defaultBaseRef.") {
+                if u.app.project_index(about) is .Some(i) {
+                    u.app.projects[i].default_base_ref = if value == "" { .None } else { .Some(value.clone()) }
+                    u.save()
+                }
+            } else if id.starts_with("customCommands.") {
+                u.prefs.set_custom_command(id["customCommands.".len()..id.len()], value)
+                u.app.custom_commands = u.prefs.custom_commands()
+                u.save()
+            }
+        }
+    }
+}
+
+// Drawing -------------------------------------------------------------------------------------------
+
+fn setting_text(r: aimux.settings.Row) -> str {
+    match r.kind {
+        .Toggle => if r.value == "true" { "● on" } else { "○ off" },
+        .Select => "‹ ${r.value} ›",
+        .Text => if r.value != "" { r.value.clone() } else if r.placeholder != "" { r.placeholder.clone() } else { "not set" },
+        .Number | .Action | .Info => r.value.clone(),
+    }
+}
+
+fn setting_ink(p: aimux.theme.Palette, r: aimux.settings.Row) -> aimux.theme.Ink {
+    match r.kind {
+        .Toggle => if r.value == "true" { p.success } else { p.muted },
+        .Action => p.primary,
+        .Info => p.muted,
+        _ => p.text,
+    }
+}
+
+pub fn Ui.draw_settings(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let nav = std.num.min(r.w, aimux.state.clamp_bar_width(u.app.bars.left.width))
+    u.canvas.fill(area(r.x, r.y, nav, r.h), p.panel)
+    let _ = u.canvas.text(r.x + 1, r.y, nav - GUTTER - 1, "Settings", p.muted, PLAIN)
+    let y = r.y + 1
+    let first: u64 = 0
+    let page: Option<u64> = .None
+    let page_first: u64 = 0
+    for i in 0..u.settings.all.len() {
+        let s = u.settings.all[i].clone()
+        let n = s.rows.len()
+        if n == 0 { continue }
+        let on = u.settings.at >= first && u.settings.at < first + n
+        if on { page = .Some(i); page_first = first }
+        if y < r.y + r.h - 1 {
+            let t = ItemText { title: [bit("${s.glyph} ${s.label}", p.muted)] }
+            if on { t.right.push(bit("›", p.on_primary)) }
+            let row = item(p, first, on, move t)
+            for l in mut row {
+                l.spot = .Some(.SettingSection { index: first })
+                u.canvas.line(r.x, y, nav - GUTTER, l)
+            }
+        }
+        y += 1
+        first += n
+    }
+    let close = "‹ Close"
+    let _ = u.canvas.text(r.x + 1, r.y + r.h - 1, nav - GUTTER - 1, close, p.muted, PLAIN)
+    u.canvas.spot(area(r.x + 1, r.y + r.h - 1, std.text.str_width(close).to_i64(), 1), .CloseSettings)
+
+    let body = area(r.x + nav, r.y, r.w - nav, r.h).inset(1, 1)
+    let x = body.x + 1
+    let w = std.num.min(PAGE_MOST, std.num.max(24, body.w - 2))
+    u.canvas.spot(area(r.x + nav, r.y, r.w - nav, r.h), .SettingPage)
+    terminal.push_clip(mut u.canvas.grid, u.canvas.within(body))
+    u.canvas.fill(area(x, body.y, w, 3), p.element)
+    u.canvas.line(x + 2, body.y + 1, w - 4, Line { bits: [bit("⌕  ", p.primary), bit("Search settings", p.muted)], right: [bit("/", p.primary)] })
+    u.canvas.spot(area(x, body.y, w, 3), .SearchSettings)
+    let foot: i64 = 5
+    let list = area(x, body.y + 4, w, body.h - 4 - foot)
+    if page is .Some(i) {
+        let lines = u.setting_lines(u.settings.all[i].clone(), page_first, w)
+        // Coming to a section's first row shows its heading again.
+        let at = lines.1
+        let top = if u.settings.at == page_first { 0 } else { at }
+        let total = lines.0.len().to_i64()
+        u.settings.scroll.follow("${u.settings.at}/${list.h}", top, at - top + 1, list.h, total)
+        let bar = scroll_bar(list.h, total, u.settings.scroll.top)
+        for k in 0..list.h {
+            let from = u.settings.scroll.top + k
+            if from >= total { break }
+            u.canvas.line(list.x, list.y + k, list.w, lines.0[from.to_u64()])
+            if bar.len() > 0 { u.canvas.track(r.x + r.w - 2, list.y + k, bar[k.to_u64()]) }
+        }
+    } else {
+        let _ = u.canvas.text(x, list.y, w, "Nothing to configure here yet.", p.muted, PLAIN)
+    }
+    if aimux.settings.row_at(u.settings.all, u.settings.at) is .Some(row) { u.draw_setting_note(row, area(x, body.y + body.h - foot, w, foot)) }
+    terminal.pop_clip(mut u.canvas.grid)
+}
+
+/// The heading and rows of a section, and the line the selected one is on.
+priv fn Ui.setting_lines(u: Ui, s: aimux.settings.Section, first: u64, w: i64) -> (Vec<Line>, i64) {
+    let p = u.palette()
+    let out: Vec<Line> = [Line { bits: [bit("${s.glyph} ", p.primary), bit(s.label, p.text)] }]
+    if s.description != "" {
+        for l in paragraph(s.description, p.muted, w) { out.push(l.clone()) }
+        out.push(blank())
+    }
+    let inner = std.num.max(12, w - 6)
+    let label = std.num.max(10, std.num.min(LABEL_MOST, inner - 12))
+    let at: i64 = 0
+    for i in 0..s.rows.len() {
+        let row = s.rows[i].clone()
+        let on = first + i == u.settings.at
+        if on { at = out.len().to_i64() }
+        let mark = if row.from_config { bit("*", p.warning) } else if row.touched { bit("~", p.secondary) } else { bit(" ", p.muted) }
+        let name = cut(row.label, label - 1)
+        let title: Vec<Bit> = [
+            bit(pad_to(name, label), if row.kind is .Info { p.muted } else { p.text }),
+            bit(cut(setting_text(row), inner - label), setting_ink(p, row)),
+        ]
+        let shown = item(p, first + i, on, ItemText { lead: .Some(mark), title: move title })
+        for l in mut shown {
+            l.spot = .Some(.SettingRow { index: first + i })
+            out.push(l.clone())
+        }
+    }
+    (out, at)
+}
+
+/// What the selected row does and what it can be, always as tall.
+priv fn Ui.draw_setting_note(mut u: Ui, row: aimux.settings.Row, r: aimux.state.Rect) {
+    let p = u.palette()
+    u.canvas.fill(r, p.panel)
+    let w = r.w - 4
+    let note = paragraph(row.description, p.text, w)
+    for i in 0..std.num.min(NOTE_ROWS, note.len()) { u.canvas.line(r.x + 2, r.y + 1 + i.to_i64(), w, note[i]) }
+    let last = Line {}
+    match row.kind {
+        .Select => for i in 0..row.options.len() {
+            if i > 0 { last.bits.push(bit(" ", p.muted)) }
+            let o = row.options[i].clone()
+            last.bits.push(if o == row.value { bit("[$o]", p.text) } else { bit(o, p.muted) })
+        },
+        .Number => last.bits.push(bit("${row.min} – ${row.max}", p.muted)),
+        .Toggle => last.bits.push(bit("on · off", p.muted)),
+        .Text | .Action | .Info => last.bits.push(bit(row.value, p.muted)),
+    }
+    let aside: Vec<str> = []
+    if row.from_config { aside.push("set in aimux.toml — comes back on restart") } else if row.restart { aside.push("applies on restart") }
+    if row.touched && row.home is .Stored {
+        let base = aimux.settings.shown(u.config.baseline(row.id))
+        aside.push("default: ${if row.kind is .Toggle { if base == "true" { "on" } else { "off" } } else if base == "" { "empty" } else { base }}")
+    }
+    if aside.len() > 0 {
+        // Choices are read whole; a long value gives way.
+        let most = if row.kind is .Select | .Number | .Toggle { w - width_of(last.bits) - 2 } else { w - 12 }
+        last.right.push(bit("  ${cut(std.text.join(aside, " · "), std.num.max(0, most))}", if row.from_config { p.warning } else { p.muted }))
+    }
+    u.canvas.line(r.x + 2, r.y + 1 + NOTE_ROWS.to_i64(), w, last)
+}
+
+// Modals --------------------------------------------------------------------------------------------
+
+fn Ui.setting_search_lines(mut u: Ui, width: i64) -> Vec<Line> {
+    let p = u.palette()
+    let list = List {}
+    let hits = aimux.settings.search(u.settings.all, u.app.modal.text())
+    u.app.modal.count = hits.len()
+    let group = ""
+    let note = ""
+    for i in 0..hits.len() {
+        let s = u.settings.all[hits[i].section].clone()
+        if s.label != group {
+            if i > 0 { list.lines.push(blank()) }
+            list.lines.push(line(" ${s.label}", p.muted))
+            group = s.label.clone()
+        }
+        let row = s.rows[hits[i].row].clone()
+        let on = i == u.app.modal.selected
+        if on { note = row.description.clone() }
+        let title: Vec<Bit> = [bit(pad_to(cut(row.label, LABEL_MOST), LABEL_MOST), p.text), bit(setting_text(row), setting_ink(p, row))]
+        list.add(on, item(p, i, on, ItemText { title: move title }))
+    }
+    let out = u.picker(width, "Search settings", "No setting matches.", list, "", p.muted)
+    out.push(blank())
+    let fill: Option<aimux.theme.Ink> = .Some(p.element)
+    out.push(Line { fill })
+    let text = paragraph(note, p.text, width - 8)
+    for i in 0..NOTE_ROWS {
+        let l = Line { fill, bits: [bit("  ", p.text)] }
+        if i < text.len() { for b in text[i].bits { l.bits.push(b.clone()) } }
+        out.push(l)
+    }
+    out.push(Line { fill })
+    out
+}

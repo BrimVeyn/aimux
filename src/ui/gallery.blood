@@ -1,0 +1,356 @@
+/// The captures as a grid of pictures, and the frames of a recording, which are one too.
+namespace aimux.ui
+
+pub struct Gallery {
+    /// Those shown, and every one there is.
+    pub all: Vec<aimux.captures.Capture> = [],
+    pub every: Vec<aimux.captures.Capture> = [],
+    pub source: Taker = .All,
+    pub reading: bool = false,
+    /// The paths chosen, in the order they were.
+    pub chosen: Vec<str> = [],
+    /// The first row of cells shown, and the cells across and down as last drawn.
+    pub scroll: Scroll = Scroll {},
+    pub across: i64 = 1,
+    pub down: i64 = 1,
+}
+
+/// Whose captures are shown.
+@derive(Copy, Eq, Show)
+pub enum Taker { All, Mine, Agents }
+
+/// A recording being made into frames, or whose frames are being chosen.
+pub struct Movie {
+    pub number: u64,
+    pub path: str,
+    pub name: str,
+    pub doing: str = "Opening the recording",
+    /// Percent; -1 when nobody can tell.
+    pub done: i64 = -1,
+    pub film: aimux.captures.Film = aimux.captures.Film {},
+    pub frames: Vec<aimux.captures.Frame> = [],
+    pub dropped: Vec<str> = [],
+    pub tab: str = "",
+}
+
+/// What one cell of the grid shows.
+struct Tile {
+    pub picture: str,
+    pub source: Source,
+    pub mark: str = "",
+    pub caption: str,
+    pub right: str = "",
+    /// Left out of what is sent.
+    pub is_out: bool = false,
+}
+
+const TILE_WIDTH: i64 = 26
+const TILE_HEIGHT: i64 = 9
+/// Names of the pictures here begin with it.
+const SHOWN: str = "capture|"
+
+// Opening and closing ------------------------------------------------------------------------------
+
+fn Ui.open_captures(mut u: Ui) {
+    u.share.gallery = Gallery { reading: true }
+    u.app.open_modal(aimux.state.Modal { kind: .Captures })
+    let tab = u.app.active.clone() ?? ""
+    let session: Option<str> = if u.app.tab_index(tab) is .Some(i) { u.app.tabs[i].session.clone() } else { .None }
+    u.start(.ReadCaptures { setting: u.config.text("captures.folder"), tab, session })
+}
+
+fn Ui.hear_gallery(mut u: Ui, own: Vec<aimux.captures.Capture>, seen: Seen) {
+    if !(u.app.modal.kind is .Captures) { return }
+    let all = own.clone()
+    // The system may save them elsewhere than when aimux started: the next look goes there.
+    if u.share.place is .Some(p) && p != seen.place { u.share.place = .Some(seen.place.clone()); u.share.known = .None; u.share.stamp = 0; u.share.growing = [] }
+    match seen.found {
+        .Some(.Ok(found)) => { u.share.trouble = ""; for c in found { if !(all.any { o => o.path == c.path }) { all.push(c.clone()) } } }
+        .Some(.Err(why)) => u.share.trouble = u.trouble_with(seen.place.folder, why),
+        .None => {}
+    }
+    u.share.gallery.reading = false
+    all.sort_by { a, b => b.at.cmp(a.at) }
+    u.share.gallery.every = all
+    u.pick_captures()
+}
+
+priv fn Ui.filter_captures(mut u: Ui) {
+    u.share.gallery.source = match u.share.gallery.source { .All => .Mine, .Mine => .Agents, .Agents => .All }
+    u.pick_captures()
+}
+
+/// Shows the captures of the source chosen, and stays on the same one if it is among them.
+priv fn Ui.pick_captures(mut u: Ui) {
+    let at = u.app.modal.selected
+    let on = if at < u.share.gallery.all.len() { u.share.gallery.all[at].path.clone() } else { "" }
+    let source = u.share.gallery.source
+    u.share.gallery.all = u.share.gallery.every.filter { c => match source { .All => true, .Mine => c.tab == "", .Agents => c.tab != "" } }
+    u.app.modal.count = u.share.gallery.all.len()
+    u.app.modal.selected = u.share.gallery.all.find_index({ c => c.path == on }) ?? 0
+}
+
+fn Ui.close_captures(mut u: Ui) {
+    u.media.drop(SHOWN)
+    u.app.close_modal()
+    if u.share.movie.take() is .Some(m) {
+        u.todo.push(.StopMovie { number: m.number })
+        // What was sent stays: the assistant may read it only when the prompt goes.
+        if m.frames.len() > 0 && !u.share.handing_movie { u.start(.DropFrames { dir: std.path.parent(m.frames[0].path) ?? "" }) }
+        u.share.handing_movie = false
+    }
+}
+
+/// Starts on the frames of a recording, for the assistant in front.
+fn Ui.open_movie(mut u: Ui, c: aimux.captures.Capture) {
+    let tab = u.app.active.clone()
+    if u.no_taker(tab) is .Some(why) { u.toast(.Warning, "Not attached: $why"); return }
+    if u.app.modal.is_open() { u.close_captures() }
+    u.share.movies += 1
+    let number = u.share.movies
+    u.share.gallery = Gallery {}
+    u.share.movie = .Some(Movie { number, path: c.path.clone(), name: aimux.captures.spoken(aimux.state.last_part(c.path)), tab: tab ?? "" })
+    u.app.open_modal(aimux.state.Modal { kind: .Recording, fields: [aimux.state.field("")] })
+    u.start(.ReadMovie { number, path: c.path.clone() })
+}
+
+fn Ui.hear_movie_step(mut u: Ui, number: u64, doing: str, done: i64) {
+    let .Some(m) = u.share.movie.take() else { return }
+    if m.number == number { m.doing = doing.clone(); m.done = done }
+    u.share.movie = .Some(move m)
+}
+
+fn Ui.hear_movie(mut u: Ui, number: u64, read: Result<(aimux.captures.Film, Vec<aimux.captures.Frame>), str>) {
+    let mine = if u.share.movie is .Some(m) { m.number == number } else { false }
+    match read {
+        .Err(why) => if mine {
+            u.close_captures()
+            if why != "" { u.toasts.push(Toast { tone: .Error, text: why.clone(), since: u.now, stay: 10000 }) }
+        }
+        .Ok((film, frames)) => {
+            // It was closed just as they were done.
+            if !mine { u.start(.DropFrames { dir: std.path.parent(frames[0].path) ?? "" }); return }
+            let .Some(m) = u.share.movie.take() else { return }
+            m.film = film
+            m.frames = frames.clone()
+            u.app.modal.count = frames.len()
+            u.share.movie = .Some(move m)
+        }
+    }
+}
+
+// Keys ---------------------------------------------------------------------------------------------
+
+/// Runs an action of the captures. Whether it was one.
+fn Ui.run_share(mut u: Ui, name: str, way: str) -> bool needs { std.sys.Env } {
+    let here = u.app.modal.kind is .Captures | .Recording
+    match name {
+        "take-capture" => u.take_capture(),
+        "attach-capture" => u.take_offer(),
+        "open-captures" => u.open_captures(),
+        "close-captures" => if here { u.close_captures() },
+        "move-capture" => if here { u.move_capture(way) },
+        "toggle-capture" => if here { u.toggle_capture(u.app.modal.selected) },
+        "filter-captures" => if u.app.modal.kind is .Captures { u.filter_captures() },
+        "send-captures" => if here { u.send_captures() },
+        "open-capture-file" => if u.selected_capture() is .Some(path) { u.start(.Run { argv: opener(path), cwd: "", about: "open" }) },
+        "copy-capture-path" => if u.selected_capture() is .Some(path) {
+            u.todo.push(.Host { bytes: terminal.clip_seq(path) })
+            u.start(.Copy { text: path })
+            u.toast(.Success, "Path copied")
+        },
+        "edit-recording-note" => if u.app.modal.kind is .Recording { u.app.modal.stage = "note" },
+        "leave-recording-note" => if here { u.app.modal.stage = "" },
+        _ => return false,
+    }
+    true
+}
+
+priv fn Ui.selected_capture(u: Ui) -> Option<str> {
+    let at = u.app.modal.selected
+    if u.app.modal.kind is .Picture { return if u.viewer.at < u.viewer.all.len() { .Some(u.viewer.all[u.viewer.at].path.clone()) } else { .None } }
+    if u.app.modal.kind is .Recording { return if u.share.movie is .Some(m) { .Some(m.path.clone()) } else { .None } }
+    if u.app.modal.kind is .Captures && at < u.share.gallery.all.len() { .Some(u.share.gallery.all[at].path.clone()) } else { .None }
+}
+
+/// Where a step in the grid leads. Down from the row above a short last one goes to its end.
+pub fn step_in_grid(at: i64, count: i64, across: i64, way: str) -> i64 {
+    if count <= 0 { return 0 }
+    match way {
+        "left" => std.num.max(0, at - 1),
+        "right" => std.num.min(count - 1, at + 1),
+        "up" => if at >= across { at - across } else { at },
+        _ => if at / across == (count - 1) / across { at } else { std.num.min(count - 1, at + across) },
+    }
+}
+
+priv fn Ui.move_capture(mut u: Ui, way: str) {
+    u.app.modal.selected = step_in_grid(u.app.modal.selected.to_i64(), u.app.modal.count.to_i64(), u.share.gallery.across, way).to_u64()
+}
+
+fn Ui.toggle_capture(mut u: Ui, at: u64) {
+    if u.app.modal.kind is .Recording {
+        let .Some(m) = u.share.movie.take() else { return }
+        if at < m.frames.len() { flip(mut m.dropped, m.frames[at].path) }
+        u.share.movie = .Some(move m)
+        return
+    }
+    if at < u.share.gallery.all.len() { flip(mut u.share.gallery.chosen, u.share.gallery.all[at].path) }
+}
+
+priv fn flip(mut list: Vec<str>, path: str) {
+    if list.contains(path) { list.retain { p => p != path } } else { list.push(path.clone()) }
+}
+
+fn Ui.send_captures(mut u: Ui) {
+    if u.app.modal.kind is .Picture { u.send_viewed(); return }
+    if u.app.modal.kind is .Recording { u.send_movie(); return }
+    if u.app.modal.selected >= u.share.gallery.all.len() { return }
+    let chosen: Vec<aimux.captures.Capture> = []
+    for path in u.share.gallery.chosen { for c in u.share.gallery.all { if c.path == path { chosen.push(c.clone()) } } }
+    if chosen.len() == 0 { chosen.push(u.share.gallery.all[u.app.modal.selected].clone()) }
+    // The gallery stays open on a refusal, with what was chosen.
+    if u.no_taker(u.app.active) is .Some(why) { u.toast(.Warning, "Not attached: $why"); return }
+    u.send_captures_of(chosen)
+}
+
+priv fn Ui.send_movie(mut u: Ui) {
+    let .Some(m) = u.share.movie.clone() else { return }
+    if m.frames.len() == 0 { return }
+    let kept = m.frames.filter { f => !m.dropped.contains(f.path) }
+    if kept.len() == 0 { u.toast(.Info, "Every frame was dropped"); return }
+    if u.no_taker(.Some(m.tab.clone())) is .Some(why) { u.toast(.Warning, "Not attached: $why"); return }
+    let text = aimux.captures.about_frames(m.name, m.film.length_ms, [f.at for f in kept], u.app.modal.text())
+    u.share.handing_movie = true
+    u.close_captures()
+    u.hand_over(m.tab, [f.path.clone() for f in kept], text)
+}
+
+// Drawing ------------------------------------------------------------------------------------------
+
+/// The panel both stand in; answers the room inside it.
+fn Ui.grid_panel(mut u: Ui, title: str, right: str) -> aimux.state.Rect {
+    let p = u.palette()
+    let screen = area(0, 0, u.canvas.cols(), u.canvas.rows())
+    // Pictures of what is under the panel would show through it.
+    u.media.wanted = []
+    u.canvas.spot(screen, .Blocked)
+    let w = if screen.w < 70 { screen.w } else { screen.w * 9 / 10 }
+    let h = if screen.h < 24 { screen.h - 2 } else { screen.h * 85 / 100 }
+    let r = area((screen.w - w) / 2, std.num.max(0, (screen.h - 2 - h + 1) / 2), w, h)
+    // The status bar says what the keys do.
+    u.canvas.shade(area(0, 0, screen.w, u.places().status.y), p.text)
+    u.canvas.fill(r, p.panel)
+    u.canvas.frame(r, p.border_active)
+    let inner = r.inset(2, 1)
+    u.canvas.line(inner.x, inner.y, inner.w, Line { bits: [bit(cut(title, inner.w - std.text.str_width(right).to_i64() - 1), p.text)], right: [bit(right, p.muted)] })
+    area(inner.x, inner.y + 2, inner.w, inner.h - 2)
+}
+
+priv fn Ui.draw_grid(mut u: Ui, r: aimux.state.Rect, tiles: Vec<Tile>) {
+    let p = u.palette()
+    // Without pictures the captions are what there is, so each gets a line.
+    let (tile_w, tile_h): (i64, i64) = if u.media.draws { (TILE_WIDTH, std.num.min(TILE_HEIGHT, std.num.max(4, r.h))) } else { (r.w, 1) }
+    let across = std.num.max(1, r.w / tile_w)
+    let down = std.num.max(1, r.h / tile_h)
+    u.share.gallery.across = across
+    u.share.gallery.down = down
+    let count = tiles.len().to_i64()
+    let at = u.app.modal.selected.to_i64()
+    let rows = (count + across - 1) / across
+    u.share.gallery.scroll.follow("$at/$across/$down", at / across, 1, down, rows)
+    let top = u.share.gallery.scroll.top
+    let wide = r.w / across
+    for i in top * across..std.num.min(count, (top + down) * across) {
+        let n = i.to_u64()
+        let on = i == at
+        let cell = area(r.x + i % across * wide, r.y + (i / across - top) * tile_h, wide - 1, if tile_h > 1 { tile_h - 1 } else { 1 })
+        if on { u.canvas.fill(cell, p.primary) }
+        let ink = if on { p.on_primary } else if tiles[n].is_out { p.muted } else { p.text }
+        let y = cell.y + cell.h - 1
+        let mark = if tiles[n].mark == "" { "" } else { "${tiles[n].mark} " }
+        let room = cell.w - 3 - std.text.str_width(tiles[n].right).to_i64()
+        u.canvas.line(cell.x + 1, y, cell.w - 2, Line { bits: [bit(cut("$mark${tiles[n].caption}", room), ink)], right: [bit(tiles[n].right, if on { p.on_primary } else { p.muted })] })
+        u.canvas.spot(cell, .Option { index: n })
+        if tile_h > 1 {
+            u.want_picture(tiles[n].picture, tiles[n].source)
+            u.place_picture(tiles[n].picture, area(cell.x + 1, cell.y, cell.w - 2, cell.h - 1), true)
+        }
+    }
+    let bar = scroll_bar(r.h, rows * tile_h, top * tile_h)
+    for y in 0..bar.len().to_i64() { u.canvas.track(r.x + r.w - 1, r.y + y, bar[y.to_u64()]) }
+}
+
+/// The last line of the panel: what is told, and the button.
+fn Ui.grid_footer(mut u: Ui, r: aimux.state.Rect, told: str, ink: aimux.theme.Ink, button: str) {
+    let p = u.palette()
+    let y = r.y + r.h - 1
+    let w = if button == "" { 0 } else { std.text.str_width(button).to_i64() + 4 }
+    let _ = u.canvas.text(r.x, y, r.w - w - 1, cut(told, r.w - w - 1), ink, PLAIN)
+    if button == "" { return }
+    let at = area(r.x + r.w - w, y, w, 1)
+    u.canvas.fill(at, p.element)
+    let _ = u.canvas.text(at.x + 2, y, w - 2, button, p.text, PLAIN)
+    u.canvas.spot(at, .SendCaptures)
+}
+
+fn Ui.draw_captures(mut u: Ui) {
+    let p = u.palette()
+    let g = u.share.gallery
+    let n = g.all.len()
+    let chosen = g.chosen.len()
+    let at = u.app.modal.selected
+    let whose = match g.source { .All => "all", .Mine => "mine", .Agents => "from assistants" }
+    let count = if n == 0 { whose } else if chosen > 0 { "$whose · $chosen chosen · ${at + 1}/$n" } else { "$whose · ${at + 1}/$n" }
+    let tiles: Vec<Tile> = []
+    for c in g.all {
+        let film = c.kind is .Recording
+        tiles.push(Tile {
+            picture: "$SHOWN${c.path}|${c.at}", source: .Small { path: c.path.clone(), film }, mark: if g.chosen.contains(c.path) { "✓" } else { "" },
+            caption: if u.media.draws { age(c.at / 1000, u.now) } else { aimux.captures.spoken(aimux.state.last_part(c.path)) }, right: if film { "▶ recording" } else if c.tab != "" { "assistant" } else { "" },
+        })
+    }
+    let about = if at < n { "${if g.all[at].tab == "" { aimux.captures.spoken(u.short_path(g.all[at].path)) } else { u.source_of(g.all[at]) }} · ${show_bytes(g.all[at].size)}" } else { "" }
+    let reading = g.reading
+    let trouble = u.share.trouble.clone()
+    let r = u.grid_panel("Captures", count)
+    if n == 0 {
+        let lines = wrap_text(if reading { "reading…" } else if trouble != "" { trouble } else { "no captures" }, r.w)
+        for i in 0..lines.len() { let _ = u.canvas.text(r.x, r.y + i.to_i64(), r.w, lines[i], if trouble != "" && !reading { p.warning } else { p.muted }, PLAIN) }
+        return
+    }
+    let extra: i64 = if trouble == "" { 0 } else { 1 }
+    u.draw_grid(area(r.x, r.y, r.w, r.h - 2 - extra), tiles)
+    if trouble != "" { let _ = u.canvas.text(r.x, r.y + r.h - 2, r.w, cut(trouble, r.w), p.warning, PLAIN) }
+    u.grid_footer(r, about, p.muted, "Attach")
+}
+
+fn Ui.draw_recording(mut u: Ui) {
+    let p = u.palette()
+    let .Some(m) = u.share.movie.clone() else { return }
+    let n = m.frames.len()
+    if n == 0 {
+        let r = u.grid_panel(m.name, "")
+        let wait = "${u.spinner()} ${m.doing}${if m.done >= 0 { " · ${m.done}%" } else { "…" }}"
+        let _ = u.canvas.text(r.x, r.y, r.w, wait, p.warning, PLAIN)
+        return
+    }
+    let tiles: Vec<Tile> = []
+    for f in m.frames {
+        let is_out = m.dropped.contains(f.path)
+        tiles.push(Tile { picture: "$SHOWN${f.path}", source: .Small { path: f.path.clone(), film: false }, mark: if is_out { "✗" } else { "✓" }, caption: aimux.captures.clock(f.at), is_out })
+    }
+    let r = u.grid_panel(m.name, "${n - m.dropped.len()} of $n frames · ${aimux.captures.clock(m.film.length_ms)}")
+    let typing = u.app.modal.stage == "note"
+    u.draw_grid(area(r.x, r.y, r.w, r.h - 4), tiles)
+    // The text goes with the frames, so it stands between them and the button.
+    let y = r.y + r.h - 3
+    u.canvas.fill(area(r.x, y, r.w, 1), p.element)
+    let hint = "Add a text"
+    let l = if typing { entry(p, u.app.modal.fields[0], hint) } else { line(if u.app.modal.text() == "" { hint } else { u.app.modal.text() }, p.muted) }
+    u.canvas.line(r.x + 1, y, r.w - 2, l)
+    u.canvas.spot(area(r.x, y, r.w, 1), .RecordingNote)
+    u.grid_footer(r, "", p.muted, "Attach")
+}
+
+fn Ui.wheel_captures(mut u: Ui, by: i64) { u.share.gallery.scroll.top += if by > 0 { 1 } else { 0 - 1 } }

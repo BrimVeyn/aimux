@@ -1,0 +1,315 @@
+/// Colour themes: the shipped ones, the user's own, and the tokens the drawing code reads.
+namespace aimux.theme
+
+/// A colour with its opacity, as RRGGBBAA. Alpha 0 paints nothing.
+@derive(Copy, Eq, Show)
+pub struct Ink { pub rgba: u32 }
+
+pub const CLEAR: Ink = Ink { rgba: 0 }
+
+pub fn Ink.rgb(c: Ink) -> u32 { c.rgba >> 8 }
+pub fn Ink.alpha(c: Ink) -> u32 { c.rgba & 255 }
+pub fn Ink.is_clear(c: Ink) -> bool { c.rgba & 255 == 0 }
+pub fn solid(rgb: u32) -> Ink { Ink { rgba: ((rgb & 0xffffff) << 8) | 255 } }
+
+/// `c` over `under`, per channel, rounded.
+pub fn Ink.over(c: Ink, under: u32) -> u32 {
+    let a = c.alpha()
+    if a == 255 { return c.rgb() }
+    if a == 0 { return under }
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let top = (c.rgb() >> shift) & 255
+        let below = (under >> shift) & 255
+        out = out | (((top * a + below * (255 - a) + 127) / 255) << shift)
+    }
+    out
+}
+
+pub fn Ink.hex(c: Ink) -> str { hex(c.rgb()) }
+
+/// `#rrggbb`.
+pub fn hex(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for i in 0..6 {
+        let at = ((rgb >> (20 - i * 4).to_u32()) & 15).to_u64()
+        out.push(digits[at..at + 1])
+    }
+    out
+}
+
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`.
+pub fn parse_hex(text: str) -> Option<Ink> {
+    if !text.starts_with("#") { return .None }
+    let n = text.len() - 1
+    let double = n == 3 || n == 4
+    if !double && n != 6 && n != 8 { return .None }
+    let v: u32 = 0
+    for i in 0..n {
+        let .Some(d) = digit(text.byte(i + 1)) else { return .None }
+        v = (v << 4) | d
+        if double { v = (v << 4) | d }
+    }
+    if n == 3 || n == 6 { .Some(solid(v)) } else { .Some(Ink { rgba: v }) }
+}
+
+priv fn digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u32() + 10) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A').to_u32() + 10) }
+    .None
+}
+
+/// Every token a theme sets, in the order `SHIPPED` stores them.
+pub const TOKENS: [str; 52] = [
+    "primary", "secondary", "accent", "error", "warning", "success", "info", "text", "textMuted",
+    "selectedListItemText", "background", "backgroundPanel", "backgroundElement", "backgroundMenu",
+    "border", "borderActive", "borderSubtle", "diffAdded", "diffRemoved", "diffContext",
+    "diffHunkHeader", "diffHighlightAdded", "diffHighlightRemoved", "diffAddedBg", "diffRemovedBg",
+    "diffContextBg", "diffLineNumber", "diffAddedLineNumberBg", "diffRemovedLineNumberBg",
+    "markdownText", "markdownHeading", "markdownLink", "markdownLinkText", "markdownCode",
+    "markdownBlockQuote", "markdownEmph", "markdownStrong", "markdownHorizontalRule",
+    "markdownListItem", "markdownListEnumeration", "markdownImage", "markdownImageText",
+    "markdownCodeBlock", "syntaxComment", "syntaxKeyword", "syntaxFunction", "syntaxVariable",
+    "syntaxString", "syntaxNumber", "syntaxType", "syntaxOperator", "syntaxPunctuation",
+]
+
+/// The colours of the chrome. `Themes.token` reads the others.
+@derive(Copy, Eq, Show)
+pub struct Palette {
+    pub primary: Ink,
+    pub secondary: Ink,
+    pub accent: Ink,
+    pub error: Ink,
+    pub warning: Ink,
+    pub success: Ink,
+    pub info: Ink,
+    pub text: Ink,
+    pub muted: Ink,
+    /// The page: root and terminal panes. Empty in transparent mode.
+    pub background: Ink,
+    pub panel: Ink,
+    pub element: Ink,
+    pub menu: Ink,
+    pub border: Ink,
+    pub border_active: Ink,
+    /// The page colour whatever the mode: what is legible on a `primary` fill.
+    pub on_primary: Ink,
+}
+
+pub fn Themes.token(t: Themes, token: str) -> Ink {
+    for i in 0..TOKENS.len {
+        if TOKENS[i] == token { return t.all[i] }
+    }
+    t.palette.text
+}
+
+priv fn palette_of(all: Vec<Ink>) -> Palette {
+    Palette {
+        primary: all[0], secondary: all[1], accent: all[2], error: all[3], warning: all[4],
+        success: all[5], info: all[6], text: all[7], muted: all[8], background: all[10],
+        panel: all[11], element: all[12], menu: all[13], border: all[14], border_active: all[15],
+        on_primary: all[10],
+    }
+}
+
+/// A theme file from `<profile>/themes/`, already resolved for both modes.
+priv struct Loaded {
+    id: str,
+    dark: Vec<Ink>,
+    light: Vec<Ink>,
+}
+
+/// The themes on offer and the one applied.
+pub struct Themes {
+    pub id: str,
+    pub light: bool = false,
+    pub transparent: bool = false,
+    pub palette: Palette,
+    /// Bumped at each change, so drawing knows to start over.
+    pub revision: u64 = 0,
+    all: Vec<Ink> = [],
+    loaded: Vec<Loaded> = [],
+}
+
+pub fn Themes.new() -> Themes {
+    let all = shipped("aimux", false)
+    Themes { id: "aimux", palette: palette_of(all), all: move all }
+}
+
+priv fn shipped(id: str, light: bool) -> Vec<Ink> {
+    for row in SHIPPED {
+        if row.id != id { continue }
+        let text = if light { row.light } else { row.dark }
+        let out: Vec<Ink> = Vec.with_capacity(TOKENS.len)
+        for i in 0..TOKENS.len {
+            out.push(parse_hex("#${text[i * 8..i * 8 + 8]}") ?? solid(0))
+        }
+        return out
+    }
+    shipped("aimux", light)
+}
+
+pub fn Themes.is_known(t: Themes, id: str) -> bool {
+    for row in SHIPPED { if row.id == id { return true } }
+    for l in t.loaded { if l.id == id { return true } }
+    false
+}
+
+/// Every id the picker offers, sorted.
+pub fn Themes.ids(t: Themes) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in SHIPPED { out.push(row.id.clone()) }
+    for l in t.loaded { out.push(l.id.clone()) }
+    out.sort()
+    out
+}
+
+/// Applies a theme; one that no longer exists becomes `aimux`.
+pub fn Themes.apply(mut t: Themes, id: str) {
+    let next = if t.is_known(id) { id.clone() } else { "aimux" }
+    if next == t.id { return }
+    t.id = next
+    t.refresh()
+}
+
+pub fn Themes.set_light(mut t: Themes, on: bool) {
+    if t.light == on { return }
+    t.light = on
+    t.refresh()
+}
+
+pub fn Themes.set_transparent(mut t: Themes, on: bool) {
+    if t.transparent == on { return }
+    t.transparent = on
+    t.refresh()
+}
+
+/// Transparent mode empties the page only. Bars, tab bar, status bar and modals stay painted:
+/// their surface is the only thing that gives them an edge.
+priv fn Themes.refresh(mut t: Themes) {
+    let all: Vec<Ink> = []
+    for l in t.loaded { if l.id == t.id { all = if t.light { l.light.clone() } else { l.dark.clone() } } }
+    if all.len() == 0 { all = shipped(t.id, t.light) }
+    t.palette = palette_of(all)
+    t.all = move all
+    if t.transparent { t.palette.background = CLEAR }
+    t.revision += 1
+}
+
+pub fn display_name(id: str) -> str {
+    let out = ""
+    for word in id.replace("_", "-").split("-") {
+        if out.len() > 0 { out.push(" ") }
+        out.push(std.text.ascii_upper_str(word[0..std.num.min(word.len(), 1)].clone()))
+        if word.len() > 1 { out.push(word[1..word.len()]) }
+    }
+    out
+}
+
+/// The ids whose id or display name contains `filter`, whatever the case.
+pub fn Themes.matching(t: Themes, filter: str) -> Vec<str> {
+    let ids = t.ids()
+    if filter.len() == 0 { return ids }
+    let needle = std.text.ascii_lower_str(filter)
+    let out: Vec<str> = []
+    for id in ids {
+        if std.text.ascii_lower_str(id).contains(needle) || std.text.ascii_lower_str(display_name(id)).contains(needle) {
+            out.push(id.clone())
+        }
+    }
+    out
+}
+
+/// Loads `dir/*.json`, one theme a file, named by the file. Returns a line for each file that is
+/// not a theme.
+pub fn Themes.load_dir(mut t: Themes, dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let issues: Vec<str> = []
+    let names: Vec<str> = []
+    try {
+        for e in std.sys.Fs.list(dir)? { if e.name.ends_with(".json") { names.push(e.name.clone()) } }
+    } catch {
+        std.sys.IoError { .. } => return issues,
+    }
+    names.sort()
+    for name in names {
+        let id = name[0..name.len() - 5].clone()
+        if t.is_known(id) {
+            issues.push("theme $name: \"$id\" is already a theme id; rename the file")
+            continue
+        }
+        try {
+            let json = std.json.Value.parse(std.sys.Fs.read_text("$dir/$name")?)?
+            t.add(id, json)?
+        } catch {
+            NotATheme { why } => issues.push("theme $name: $why"),
+            std.sys.IoError { .. } => issues.push("theme $name: cannot be read"),
+            std.json.Bad { .. } | std.Malformed { .. } => issues.push("theme $name: not valid JSON"),
+        }
+    }
+    issues
+}
+
+pub struct NotATheme { pub why: str }
+
+pub fn Themes.add(mut t: Themes, id: str, json: std.json.Value) fails { NotATheme } {
+    if !(member(json, "theme") is .Some(.Object { .. })) { fail NotATheme { why: "missing a \"theme\" object of colour tokens" } }
+    t.loaded.push(Loaded { id: id.clone(), dark: resolve(json, false)?, light: resolve(json, true)? })
+}
+
+/// Resolves a theme file: references through `defs`, `{dark, light}` pairs, ANSI numbers. A token
+/// it leaves out takes the text colour.
+priv fn resolve(json: std.json.Value, light: bool) -> Vec<Ink> fails { NotATheme } {
+    let theme = member(json, "theme") ?? .Null
+    let defs = member(json, "defs") ?? .Null
+    let found: Vec<Option<Ink>> = []
+    for token in TOKENS {
+        if member(theme, token) is .Some(v) { found.push(.Some(resolve_color(v, theme, defs, light, 0)?)) } else { found.push(.None) }
+    }
+    let text = found[7] ?? (found[10] ?? solid(0))
+    if found[9] is .None { found[9] = found[10] }
+    if found[13] is .None { found[13] = found[12] }
+    let out: Vec<Ink> = []
+    for f in found { out.push(f ?? text) }
+    out
+}
+
+priv fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if v.get_view(key) is .Some(x) { .Some(x.to_owned()) } else { .None }
+}
+
+priv fn resolve_color(v: std.json.Value, theme: std.json.Value, defs: std.json.Value, light: bool, depth: u64) -> Ink fails { NotATheme } {
+    if depth > 32 { fail NotATheme { why: "circular color reference" } }
+    if v.is_number() { return ansi(std.num.clamp(v.as_i64() ?? 0, 0, 255).to_u64()) }
+    if v.as_str() is .Some(s) {
+        if s == "transparent" || s == "none" { return CLEAR }
+        if s.starts_with("#") { return parse_hex(s) ?? solid(0) }
+        if member(defs, s) is .Some(next) { return resolve_color(next, theme, defs, light, depth + 1)? }
+        if member(theme, s) is .Some(next) { return resolve_color(next, theme, defs, light, depth + 1)? }
+        fail NotATheme { why: "color reference \"$s\" not found in defs or theme" }
+    }
+    if member(v, if light { "light" } else { "dark" }) is .Some(next) { return resolve_color(next, theme, defs, light, depth + 1)? }
+    fail NotATheme { why: "a color is neither text, a number nor a dark/light pair" }
+}
+
+priv const BASIC: [u32; 16] = [
+    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0,
+    0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+]
+
+priv fn ansi(code: u64) -> Ink {
+    if code < 16 { solid(BASIC[code]) } else { solid(cube(code)) }
+}
+
+/// Colours 16 to 255, which every terminal agrees on: a 6×6×6 cube, then greys.
+pub fn cube(index: u64) -> u32 {
+    if index >= 232 {
+        let grey = (8 + (index - 232) * 10).to_u32()
+        return (grey << 16) | (grey << 8) | grey
+    }
+    let n = (index - 16).to_u32()
+    (level(n / 36) << 16) | (level((n % 36) / 6) << 8) | level(n % 6)
+}
+
+priv fn level(step: u32) -> u32 { if step == 0 { 0 } else { step * 40 + 55 } }

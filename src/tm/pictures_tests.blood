@@ -1,0 +1,228 @@
+namespace aimux.pictures
+
+const DRAWS: Host = Host { draws: true, cell_w: 10, cell_h: 20 }
+
+/// A tab without a program: what is drawn in it, and what it answers.
+struct Bench { term: vt.Terminal, tracker: aimux.tracker.Tracker, names: Names, around: aimux.pane.Around, said: std.bytes.Bytes }
+
+fn bench(host: Host) -> Bench {
+    let t = aimux.pane.new_terminal(40, 10)
+    t.pixel_size = .Some(vt.PixelSize.new(400, 200))
+    Bench { term: move t, tracker: aimux.tracker.Tracker.new(), names: Names.new(1), around: aimux.pane.Around { host }, said: std.bytes.Bytes.new() }
+}
+
+fn Bench.feed(mut b: Bench, text: str) needs { std.sys.Fs } { aimux.pane.feed(mut b.term, mut b.tracker, text[0..text.len()], b.around, mut b.said) }
+fn Bench.heard(mut b: Bench) -> str { let s = b.said.to_str() ?? "?"; b.said.clear(); s }
+fn Bench.list(mut b: Bench) -> Vec<Shown> { shown(b.term, mut b.names) }
+
+fn many(byte: u8, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(byte) }
+    out
+}
+
+fn red(more: str) -> str { "\x1b_Gf=24,s=1,v=1,$more;/wAA\x1b\\" }
+
+test "a program hears yes only when the terminal around aimux draws" {
+    provide { std.sys.Fs.Empty } {
+        let ask = "${red("a=q,i=31")}\x1b[c\x1b[16t\x1b[14t"
+        let b = bench(DRAWS)
+        b.feed(ask)
+        assert b.heard() == "\x1b_Gi=31;OK\x1b\\\x1b[?1;2;4c\x1b[6;20;10t\x1b[4;200;400t"
+        let b = bench(Host {})
+        b.feed(ask)
+        assert b.heard() == "\x1b[?1;2c"
+    }
+}
+
+test "a placed picture follows its line, and a new one gets a new name" {
+    provide { std.sys.Fs.Empty } {
+        let b = bench(DRAWS)
+        b.feed("\x1b[3;5H${red("a=T,i=7,c=4,r=2,z=-1,q=2")}")
+        let first = b.list()
+        assert first.len() == 1 && (first[0].row, first[0].col, first[0].rows, first[0].cols) == (2, 4, 2, 4)
+        assert first[0].part == .Pixels { x: 0, y: 0, w: 1, h: 1, z: -1 }
+        b.feed("\x1b[10;1H\n\n\n")
+        assert b.list()[0].row == -1 && b.list()[0].name == first[0].name
+        b.term.scroll(.Delta(2))
+        assert b.list()[0].row == 1
+        b.term.scroll(.Bottom)
+        b.feed(red("a=T,i=7,c=4,r=2,q=2"))
+        assert b.list()[0].name != first[0].name
+        assert part(b.term, b.names, first[0].name, 0) is .None
+        b.feed("\x1b_Ga=d,d=I,i=7\x1b\\")
+        assert b.list().len() == 0 && b.heard() == ""
+    }
+}
+
+test "a picture shows after the screen and its history were cleared" {
+    provide { std.sys.Fs.Empty } {
+        for wipe in ["\x1b[H\x1b[J", "\x1b[H\x1b[2J", "\x1b[3J\x1b[H\x1b[2J", "\x1b[H\x1b[2J\x1b[3J"] {
+            let b = bench(DRAWS)
+            b.feed(red("a=T,i=7,c=4,r=2,q=2"))
+            for i in 0..30u64 { b.feed("$i\r\n") }
+            b.feed(wipe)
+            b.feed("ab\r\n${red("a=T,i=7,c=4,r=2,q=2")}")
+            let all = b.list()
+            assert all.len() == 1 && all[0].row == 1
+        }
+        // More lines than are kept.
+        let b = bench(DRAWS)
+        for i in 0..30000u64 { b.feed("$i\r\n") }
+        b.feed("${red("a=T,i=7,c=4,r=2,q=2")}\r\n\n\n")
+        let row = b.list()[0].row
+        b.feed("\n\n")
+        assert row > 0 && b.list()[0].row == row - 2
+    }
+}
+
+test "the two screens keep their pictures apart" {
+    provide { std.sys.Fs.Empty } {
+        let b = bench(DRAWS)
+        b.feed("${red("a=T,i=7,c=4,r=2,q=2")}\x1b[?1049h")
+        assert b.list().len() == 0
+        b.feed("\x1b[?1049l")
+        assert b.list().len() == 1
+    }
+}
+
+test "placeholders make one picture, and are blank to who reads the screen" {
+    provide { std.sys.Fs.Empty } {
+        let b = bench(DRAWS)
+        b.feed(red("a=T,U=1,i=66051,c=3,r=2,p=1,q=2"))
+        b.feed("a\x1b[38;2;1;2;3m\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{30d}\u{10eeee}\u{305}\u{30e}\x1b[0mb\r\n")
+        b.feed("a\x1b[38;2;1;2;3m\u{10eeee}\u{30d}\u{305}\u{10eeee}\u{30d}\u{30d}\u{10eeee}\u{30d}\u{30e}\x1b[0mb")
+        let all = b.list()
+        assert all.len() == 1 && (all[0].row, all[0].col, all[0].rows, all[0].cols) == (0, 1, 2, 3)
+        assert all[0].part == .Cells { row: 0, col: 0, rows: 2, cols: 3 }
+        let out = std.bytes.Bytes.new()
+        aimux.snapshot.push_snapshot(mut out, mut b.term, b.tracker.cursor, b"[]")
+        let json = out.to_str() ?? ""
+        assert json.contains("{\"text\":\"a   b") && !json.contains("\u{10eeee}") && json.ends_with(",\"pictures\":[]}")
+        // Half of it scrolled away.
+        b.feed("\x1b[10;1H\n")
+        let all = b.list()
+        assert all.len() == 1 && all[0].row == 0 && all[0].part == .Cells { row: 1, col: 0, rows: 2, cols: 3 }
+    }
+}
+
+test "a picture comes in parts" {
+    provide { std.sys.Fs.Empty } {
+        let b = bench(DRAWS)
+        let data = many(7, 270000)
+        b.feed("\x1b_Ga=T,i=1,f=24,s=300,v=300,q=2;${std.enc.base64_str(data.view_of(), .Standard)}\x1b\\")
+        let name = b.list()[0].name
+        let first = part(b.term, b.names, name, 0) ?? ""
+        assert first.starts_with("{\"width\":300,\"height\":300,\"offset\":0,\"format\":\"rgb\",\"size\":270000,\"data\":\"Bwc")
+        let second = part(b.term, b.names, name, PART) ?? ""
+        assert second.len() < first.len() && second.contains("\"offset\":$PART")
+        assert part(b.term, b.names, name, 270001) is .None
+        assert part(b.term, b.names, name + 1, 0) is .None
+    }
+}
+
+test "what a program sends is bounded" {
+    provide { std.sys.Fs.Empty } {
+        let b = bench(DRAWS)
+        let piece = many('A', 1048576)
+        let text = std.bytes.to_str(piece.view_of()) ?? ""
+        b.feed("\x1b_Ga=t,i=1,f=24,s=8000,v=8000,m=1;$text\x1b\\")
+        for _ in 0..40u64 { b.feed("\x1b_Gm=1;$text\x1b\\") }
+        assert b.heard().contains("EFBIG")
+        b.feed("\x1b_Gm=0;\x1b\\")
+        assert !b.term.kitty_has_pending() && b.term.kitty_image_count() == 0
+        // Full pictures: the oldest make room.
+        for i in 1..5u64 {
+            let data = many(1, 12000000)
+            b.feed("\x1b_Ga=T,i=$i,f=24,s=2000,v=2000,q=2,m=1;\x1b\\")
+            let all = std.enc.base64_str(data.view_of(), .Standard)
+            b.feed("\x1b_Gm=0;$all\x1b\\")
+            assert b.term.kitty_used_bytes() <= PER_TAB
+        }
+        assert b.term.kitty_image_count() == 2
+        assert drop_oldest(mut b.term) && b.term.kitty_image_count() == 1
+        assert drop_oldest(mut b.term) && !drop_oldest(mut b.term)
+    }
+}
+
+test "malformed and oversized pictures are refused or left out" {
+    provide { std.sys.Fs.Empty } {
+        let b = bench(DRAWS)
+        b.feed("\x1b_Ga=T,i=1,f=24,s=2,v=2;AAAA\x1b\\")
+        b.feed("\x1b_Ga=T,i=2,f=100;AAAA\x1b\\")
+        b.feed("\x1b_Ga=T,i=3,f=24,s=1,v=1;!!!!\x1b\\")
+        b.feed("\x1b_Ga=T,i=4,f=24,s=4294967295,v=4294967295;AAAA\x1b\\")
+        b.feed("\x1b_Ga=T,i=5,f=24,o=z,s=1,v=1;AAAA\x1b\\\x1b_G;\x1b\\\x1b_G\x1b\\\x1b_Ga=p,i=99\x1b\\")
+        assert b.list().len() == 0 && b.term.kitty_image_count() == 0
+        assert !b.heard().contains("OK")
+        // A PNG may say it is as large as it likes; 60000 by 60000 here.
+        let head: Vec<u8> = [0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0xea, 0x60, 0, 0, 0xea, 0x60, 8, 6, 0, 0, 0, 0, 0, 0, 0]
+        b.feed("\x1b_Ga=T,i=6,f=100;${std.enc.base64_str(head.view_of(), .Standard)}\x1b\\")
+        assert b.list().len() == 0
+        assert too_large(10001, 1) && too_large(5001, 5000) && !too_large(5000, 5000) && too_large(0, 4)
+        for i in 1..2000u64 { b.feed(red("a=T,i=7,p=$i,c=1,r=1,C=1,q=2")) }
+        for i in 1..2000u64 { b.feed("\x1b_Ga=p,i=7,p=$i,c=1,r=1,C=1,q=2\x1b\\") }
+        assert b.list().len() == MOST_SHOWN
+    }
+}
+
+test "a query that would unpack to gigabytes is not looked at" {
+    provide { std.sys.Fs.Empty } {
+        let b = bench(DRAWS)
+        b.feed("a\x1b_Ga=q,i=1,f=32,o=z,s=81")
+        b.feed("92,v=8192,m=1;eNrt")
+        b.feed("wTEBAAAAwqD1T20ND6AAAAAAAAAAAAAA\x1b")
+        b.feed("\\b\x1b[6n")
+        assert b.term.row_text(0).trim_end() == "ab" && b.heard() == "\x1b[1;3R"
+        b.feed(red("a=q,i=1"))
+        assert b.heard() == "\x1b_Gi=1;OK\x1b\\"
+    }
+}
+
+fn request(medium: vt.KittyMedium, path: str) -> vt.KittyTransferRequest {
+    vt.KittyTransferRequest { medium, path: path.clone(), offset: 0, size: 0, max_bytes: 1000, is_query: false }
+}
+
+fn reads(r: vt.KittyTransferRequest, dirs: Vec<str>) -> bool needs { std.sys.Fs } { load(r, dirs) is .Ok(_) }
+
+test "a file is read where a picture is expected, and deleted only when it is there for that" {
+    provide { std.sys.Host } {
+        // Where `/tmp` really is: a link on the way is refused.
+        let dir = "${std.sys.Fs.resolve("/tmp")?}/${aimux.ids.prefixed("aimux-pictures")}"
+        std.sys.Fs.create_dir(dir)?
+        std.sys.Fs.create_dir("$dir/tmp")?
+        let dirs: Vec<str> = ["$dir/tmp/"]
+        let png = b"\x89PNG\r\n\x1a\nrest"
+        std.sys.Fs.write_atomic("$dir/secret", b"password")?
+        std.sys.Fs.write_atomic("$dir/a.png", png)?
+        std.sys.Fs.write_atomic("$dir/tmp/raw", b"123456")?
+        std.sys.Fs.write_atomic("$dir/tmp/tty-graphics-protocol-1", b"123456")?
+        std.sys.Fs.write_atomic("$dir/tty-graphics-protocol-2", png)?
+        let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: ["ln", "-s", "$dir/secret", "$dir/tmp/link"], timeout_ms: 5000 })
+        let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: ["ln", "-s", dir.clone(), "$dir/tmp/up"], timeout_ms: 5000 })
+        let _ = aimux.proc.run_spec(aimux.proc.Spec { argv: ["mkfifo", "$dir/tmp/fifo"], timeout_ms: 5000 })
+
+        assert reads(request(.File, "$dir/a.png"), dirs) && reads(request(.File, "$dir/tmp/raw"), dirs)
+        // Refused, and nothing in the refusal says why.
+        for path in ["$dir/secret", "$dir/none", "$dir/tmp/none", "$dir/tmp/link", "$dir/tmp/up/secret", "$dir/tmp/../secret", "$dir/tmp/fifo", "$dir/tmp", "/dev/zero", "a.png", ""] {
+            assert load(request(.File, path), dirs) is .Err(.AccessDenied)
+        }
+        assert load(request(.SharedMem, "/x"), dirs) is .Err(.Unsupported)
+        let big = request(.File, "$dir/tmp/raw")
+        big.max_bytes = 5
+        assert !reads(big, dirs)
+        let some = request(.File, "$dir/tmp/raw")
+        some.offset = 2
+        some.size = 3
+        assert load(some, dirs) is .Ok(v) && v.view_of() == b"345"
+        some.offset = 7
+        assert !reads(some, dirs)
+
+        // Not in a temporary directory, or not named for it: neither read nor deleted.
+        assert !reads(request(.TempFile, "$dir/tty-graphics-protocol-2"), dirs) && !reads(request(.TempFile, "$dir/tmp/raw"), dirs)
+        assert aimux.files.exists("$dir/tty-graphics-protocol-2") && aimux.files.exists("$dir/tmp/raw")
+        assert reads(request(.TempFile, "$dir/tmp/tty-graphics-protocol-1"), dirs)
+        assert !aimux.files.exists("$dir/tmp/tty-graphics-protocol-1")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

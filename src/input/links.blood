@@ -1,0 +1,491 @@
+/// Finding the links in what a program shows: web addresses, and texts that may name a file. Nothing
+/// here looks at the disk: a file is a link only once somebody has found one of its `places`.
+namespace aimux.input
+
+/// A path as written, and the line it asks for.
+@derive(Eq, Show)
+pub struct Place {
+    pub path: str,
+    pub line: Option<u64> = .None,
+}
+
+/// What a link leads to.
+@derive(Eq, Show)
+pub enum Aim {
+    /// An address for the browser or the mail program.
+    Web { url: str },
+    /// A file: what the text may mean, the likeliest first. `host` is the machine an address named.
+    File { host: str, places: Vec<Place> },
+    /// An address that is not opened, and why.
+    Refused { url: str, why: str },
+}
+
+/// A stretch of a strip that is a link, or may be one.
+@derive(Eq, Show)
+pub struct Mark {
+    pub from: u64,
+    pub to: u64,
+    pub aim: Aim,
+    /// The program or the text says it is a link. Otherwise the file has to be there.
+    pub sure: bool = false,
+}
+
+/// The rows of one line of text, put end to end.
+pub struct Strip {
+    pub glyphs: Vec<str> = [],
+    /// Where each one is.
+    pub at: Vec<Cell> = [],
+    priv links: Vec<str> = [],
+    /// Where a program that folds its own lines may have folded this one.
+    priv folds: Vec<u64> = [],
+}
+
+/// How far from the edge a program may fold a line, and how many rows one address may take.
+const MARGIN: u64 = 6
+const MAX_ROWS: u64 = 12
+const MAX_PATH: u64 = 1024
+const MAX_QUOTED: u64 = 300
+
+priv fn scalar(g: str) -> u32 { if g.len() == 0 { 32 } else { std.text.scalar_at(g, 0) } }
+
+/// Ends any address or bare path: blanks, quotes, and the signs interfaces are drawn with.
+priv fn is_stop(g: str) -> bool {
+    let c = scalar(g)
+    if c <= 32 || c == 0xa0 || c == 0x3000 || c == 0xab || c == 0xbb { return true }
+    if c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' || c == '|' { return true }
+    c >= 0x2010 && c <= 0x203a || c >= 0x2190 && c <= 0x2bff
+}
+
+priv fn is_word(g: str) -> bool {
+    let c = scalar(g)
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c >= 0xc0 && !is_stop(g)
+}
+
+priv fn is_prose(g: str) -> bool { g == "." || g == "," || g == ";" || g == ":" || g == "!" || g == "?" || g == "*" }
+
+/// The text of a row, its blank end left out: each glyph with its column and its link.
+priv fn row_of(line: aimux.ipc.Line) -> Vec<(str, i64, str)> {
+    let out: Vec<(str, i64, str)> = []
+    let end: u64 = 0
+    let col: i64 = 0
+    for s in line.spans {
+        let url = s.link.clone() ?? ""
+        for g in cells(aimux.ipc.Line { spans: [aimux.ipc.Span { text: s.text.clone() }] }) {
+            if g != "" { out.push((g.clone(), col, url.clone())) }
+            if g.trim().len() > 0 { end = out.len() }
+            col += 1
+        }
+    }
+    out.truncate(end)
+    out
+}
+
+/// The line of text that `row` is part of. Rows the terminal folded are one line; a row that a program
+/// filled to the edge, with a text going on below it, may be.
+pub fn strip_at(lines: Vec<aimux.ipc.Line>, row: u64, width: u64) -> Strip {
+    let out = Strip {}
+    if row >= lines.len() { return out }
+    let first = row
+    while first > 0 && row - first < MAX_ROWS && (lines[first].wrapped || may_fold(lines, first - 1, width)) { first -= 1 }
+    let last = row
+    while last + 1 < lines.len() && last - row < MAX_ROWS && (lines[last + 1].wrapped || may_fold(lines, last, width)) { last += 1 }
+    for r in first..last + 1 {
+        let started = !(r > first && !lines[r].wrapped)
+        for (g, col, link) in row_of(lines[r]) {
+            if !started {
+                if g.trim().len() == 0 { continue }
+                started = true
+                out.folds.push(out.glyphs.len())
+            }
+            out.glyphs.push(g.clone())
+            out.at.push(Cell { row: r.to_i64(), col })
+            out.links.push(link.clone())
+        }
+    }
+    out
+}
+
+/// Whether the text of `row` may go on in the next one though the terminal did not fold it.
+priv fn may_fold(lines: Vec<aimux.ipc.Line>, row: u64, width: u64) -> bool {
+    if row + 1 >= lines.len() { return false }
+    let here = row_of(lines[row])
+    if here.len() == 0 { return false }
+    let (tail, col, _) = here[here.len() - 1].clone()
+    if col.to_u64() + MARGIN < width || is_stop(tail) { return false }
+    // Only what looks like an address or a path is worth following.
+    let i = here.len()
+    let slash = false
+    while i > 0 && !is_stop(here[i - 1].0) { i -= 1; if here[i].0 == "/" { slash = true } }
+    if !slash { return false }
+    for (g, _, _) in row_of(lines[row + 1]) { if g.trim().len() > 0 { return !is_stop(g) } }
+    false
+}
+
+/// The glyph drawn over a cell.
+pub fn Strip.index(s: Strip, at: Cell) -> Option<u64> {
+    let i = s.at.len()
+    while i > 0 {
+        i -= 1
+        if s.at[i].row != at.row || s.at[i].col > at.col { continue }
+        let w = std.text.grapheme_width(s.glyphs[i]).to_i64()
+        return if at.col < s.at[i].col + std.num.max(1, w) { .Some(i) } else { .None }
+    }
+    .None
+}
+
+/// The cells of a stretch, row by row.
+pub fn Strip.spans(s: Strip, from: u64, to: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for i in from..std.num.min(to, s.at.len()) {
+        let end = Cell { row: s.at[i].row, col: s.at[i].col + std.num.max(1, std.text.grapheme_width(s.glyphs[i]).to_i64()) }
+        let n = out.len()
+        if n > 0 && out[n - 1].end.row == end.row { out[n - 1].end = end } else { out.push(Span { start: s.at[i], end }) }
+    }
+    out
+}
+
+priv fn Strip.text(s: Strip, from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in from..to { out.push_str(s.glyphs[i]) }
+    out.to_str() ?? ""
+}
+
+priv fn Strip.starts(s: Strip, at: u64, word: str) -> bool {
+    if at + word.len() > s.glyphs.len() { return false }
+    for i in 0..word.len() { if std.text.ascii_lower_str(s.glyphs[at + i]) != word[i..i + 1] { return false } }
+    true
+}
+
+/// Cuts off what closes a sentence or a bracket opened before the stretch.
+priv fn Strip.trim(s: Strip, from: u64, to: u64) -> u64 {
+    let open: Vec<str> = []
+    let end = to
+    for i in from..to {
+        match s.glyphs[i] {
+            "(" => open.push(")"),
+            "[" => open.push("]"),
+            "{" => open.push("}"),
+            ")" | "]" | "}" => {
+                if open.len() == 0 || open[open.len() - 1] != s.glyphs[i] { end = i; break }
+                open.truncate(open.len() - 1)
+            }
+            _ => {}
+        }
+    }
+    while end > from && is_prose(s.glyphs[end - 1]) { end -= 1 }
+    end
+}
+
+/// Every link and every text that may be one. Where two overlap, the first counts.
+pub fn Strip.marks(s: Strip) -> Vec<Mark> {
+    let sure: Vec<Mark> = []
+    let maybe: Vec<Mark> = []
+    let n = s.glyphs.len()
+    let i: u64 = 0
+    while i < n {
+        let url = s.links[i].clone()
+        let from = i
+        while i < n && s.links[i] == url { i += 1 }
+        if url != "" { sure.push(Mark { from, to: i, aim: aim_of(url), sure: true }) }
+    }
+    s.markdown(mut sure, mut maybe)
+    s.addresses(mut sure)
+    s.quoted(mut maybe)
+    s.words(mut maybe)
+    for m in maybe { sure.push(m.clone()) }
+    sure
+}
+
+/// `[text](target)`.
+priv fn Strip.markdown(s: Strip, mut sure: Vec<Mark>, mut maybe: Vec<Mark>) {
+    let n = s.glyphs.len()
+    for i in 1..std.num.max(1, n) {
+        if s.glyphs[i] != "(" || s.glyphs[i - 1] != "]" { continue }
+        let from = i - 1
+        while from > 0 && s.glyphs[from] != "[" { from -= 1 }
+        if s.glyphs[from] != "[" { continue }
+        let depth: i64 = 1
+        let to = i + 1
+        while to < n && to - i < MAX_QUOTED {
+            if s.glyphs[to] == "(" { depth += 1 }
+            if s.glyphs[to] == ")" { depth -= 1; if depth == 0 { break } }
+            to += 1
+        }
+        if to >= n || depth != 0 { continue }
+        let target = s.text(i + 1, to).trim().clone()
+        if target.starts_with("<") && target.ends_with(">") { target = target[1..target.len() - 1].clone() }
+        if scheme_of(target) != "" { sure.push(Mark { from, to: to + 1, aim: aim_of(target), sure: true }); continue }
+        let places = places_of(target)
+        if (try decoded(target)).ok() is .Some(plain) && plain != target { for p in places_of(plain) { places.push(p.clone()) } }
+        if places.len() > 0 { maybe.push(Mark { from, to: to + 1, aim: .File { host: "", places } }) }
+    }
+}
+
+/// Addresses written out in the text.
+priv fn Strip.addresses(s: Strip, mut out: Vec<Mark>) {
+    let n = s.glyphs.len()
+    let i: u64 = 0
+    while i < n {
+        let at = i
+        i += 1
+        if at > 0 && is_word(s.glyphs[at - 1]) { continue }
+        let mail = s.starts(at, "mailto:")
+        if !s.starts(at, "http://") && !s.starts(at, "https://") && !s.starts(at, "file://") && !mail { continue }
+        let end = at
+        while end < n && !is_stop(s.glyphs[end]) && s.glyphs[end] != "\\" {
+            if end > at && s.folds.contains(end) && !s.goes_on(end) { break }
+            end += 1
+        }
+        end = s.trim(at, end)
+        let aim = aim_of(s.text(at, end))
+        // Half an address, such as a lone `https://`, is not one.
+        if aim is .Refused { .. } { continue }
+        out.push(Mark { from: at, to: end, aim, sure: true })
+        i = std.num.max(i, end)
+    }
+}
+
+/// Whether what follows a fold looks like more of an address and not like the next word.
+priv fn Strip.goes_on(s: Strip, fold: u64) -> bool {
+    let end = fold
+    let odd = false
+    while end < s.glyphs.len() && !is_stop(s.glyphs[end]) {
+        let g = s.glyphs[end].clone()
+        if g == ":" && s.starts(end, "://") { return false }
+        if (g >= "0" && g <= "9") || "/?=&%_#~+".contains(g) { odd = true }
+        end += 1
+    }
+    if s.glyphs[fold] == "-" || s.glyphs[fold] == "*" { return false }
+    let row = s.at[fold].row
+    let alone = end == s.glyphs.len() || s.at[end].row != row
+    odd || alone && std.text.ascii_lower_str(s.glyphs[fold]) == s.glyphs[fold]
+}
+
+/// Paths between quotes, which may hold spaces.
+priv fn Strip.quoted(s: Strip, mut out: Vec<Mark>) {
+    for (open, close) in [("`", "`"), ("\"", "\""), ("'", "'"), ("“", "”"), ("«", "»"), ("‘", "’")] {
+        let from: Option<u64> = .None
+        for i in 0..s.glyphs.len() {
+            let g = s.glyphs[i].clone()
+            if g == close && from is .Some(f) && i - f <= MAX_QUOTED && i > f + 1 {
+                let text = s.text(f + 1, i)
+                let places = places_of(text.trim())
+                // Python names the line after the quotes.
+                if places.len() > 0 && places[0].line is .None && s.starts(i + 1, ", line ") {
+                    let line = number(s.text(i + 8, std.num.min(i + 18, s.glyphs.len())))
+                    for p in mut places { p.line = line }
+                }
+                if places.len() > 0 { out.push(Mark { from: f + 1, to: i, aim: .File { host: "", places } }) }
+            }
+            if g == open { from = .Some(i) }
+        }
+    }
+}
+
+/// Paths without quotes: whole words first, then the parts a bracket, a comma or a fold makes.
+priv fn Strip.words(s: Strip, mut out: Vec<Mark>) {
+    let n = s.glyphs.len()
+    let i: u64 = 0
+    while i < n {
+        if is_stop(s.glyphs[i]) { i += 1; continue }
+        let from = i
+        while i < n && !is_stop(s.glyphs[i]) { i += if s.glyphs[i] == "\\" && i + 1 < n { 2 } else { 1 } }
+        let to = std.num.min(i, n)
+        s.word(from, to, mut out)
+        let cuts: Vec<u64> = [from]
+        for f in s.folds { if f > from && f < to { cuts.push(f) } }
+        cuts.push(to)
+        if cuts.len() > 2 { for k in 1..cuts.len() { s.word(cuts[k - 1], cuts[k], mut out) } }
+        let start = from
+        for k in from..to + 1 {
+            if k < to && !"()[]{},;=".contains(s.glyphs[k]) { continue }
+            if k > start && (start > from || k < to) { s.word(start, k, mut out) }
+            start = k + 1
+        }
+    }
+}
+
+priv fn Strip.word(s: Strip, from: u64, to: u64, mut out: Vec<Mark>) {
+    let end = s.trim(from, to)
+    if end <= from { return }
+    let text = s.text(from, end)
+    if text.contains("\\") { text = unescaped(text) }
+    let places = places_of(text)
+    if places.len() > 0 { out.push(Mark { from, to: end, aim: .File { host: "", places } }) }
+}
+
+priv fn unescaped(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\\' && i + 1 < text.len() { i += 1 }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+/// The number a text starts with.
+priv fn number(text: str) -> Option<u64> {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() && i < 9 && text.byte(i) >= '0' && text.byte(i) <= '9' { n = n * 10 + (text.byte(i) - '0').to_u64(); i += 1 }
+    if i == 0 { .None } else { .Some(n) }
+}
+
+/// Where the digits, and what may come between two numbers, start at the end of a text.
+priv fn digits_from(text: str, end: u64, between: str) -> u64 {
+    let i = end
+    while i > 0 {
+        let b = text.byte(i - 1)
+        let kept = b >= '0' && b <= '9'
+        for k in 0..between.len() { if between.byte(k) == b { kept = true } }
+        if !kept { break }
+        i -= 1
+    }
+    i
+}
+
+/// Splits the line off: `a.c:12:5`, `a.c:12-20`, `a.ts(12,5)`, `a.md#L12-L20`.
+priv fn split_line(text: str) -> Option<Place> {
+    if (try std.text.rfind(text, "#L")).ok() is .Some(at) {
+        let line = number(text[at + 2..text.len()])
+        if at > 0 && line is .Some(_) && digits_from(text, text.len(), "-LC") <= at + 2 { return .Some(Place { path: text[0..at].clone(), line }) }
+    }
+    if text.ends_with(")") {
+        let from = digits_from(text, text.len() - 1, ",")
+        if from > 1 && text.byte(from - 1) == '(' && number(text[from..text.len()]) is .Some(n) { return .Some(Place { path: text[0..from - 1].clone(), line: .Some(n) }) }
+        return .None
+    }
+    let from = digits_from(text, text.len(), ":-")
+    while from < text.len() && text.byte(from) != ':' { from += 1 }
+    if from == 0 || from >= text.len() { return .None }
+    let line = number(text[from + 1..text.len()])
+    if line is .None { return .None }
+    .Some(Place { path: text[0..from].clone(), line })
+}
+
+/// Files that have no extension and are named on their own.
+const BARE: [str; 9] = ["Makefile", "Dockerfile", "Justfile", "Gemfile", "Rakefile", "Procfile", "LICENSE", "README", "CHANGELOG"]
+
+/// Whether a text is worth looking for on the disk.
+priv fn is_path(text: str) -> bool {
+    if text.len() < 2 || text.len() > MAX_PATH || text.contains("://") || text.starts_with("//") { return false }
+    let odd = false
+    let name = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 32 || b == 127 { return false }
+        if b != '.' && b != '/' && b != '~' && b != ' ' { name = true }
+        if b != '.' && !(b >= '0' && b <= '9') { odd = true }
+    }
+    if text.contains("/") { return name || text.starts_with("~/") }
+    if !name || !odd || text.starts_with("-") { return false }
+    if (BARE.any { b => b == text }) { return true }
+    for i in 0..text.len() - 1 { if text.byte(i) == '.' && text.byte(i + 1) != '.' && text.byte(i + 1) != ' ' { return true } }
+    false
+}
+
+/// What a text may name, the likeliest first.
+pub fn places_of(text: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let all: Vec<Place> = []
+    if split_line(text) is .Some(p) { all.push(p.clone()) }
+    all.push(Place { path: text.clone() })
+    for p in all {
+        if !is_path(p.path) { continue }
+        out.push(p.clone())
+        // How a diff names its two sides.
+        if p.path.starts_with("a/") || p.path.starts_with("b/") { out.push(Place { path: p.path[2..p.path.len()].clone(), line: p.line }) }
+    }
+    out
+}
+
+/// The scheme of an address, in lower case.
+priv fn scheme_of(url: str) -> str {
+    for i in 0..url.len() {
+        let b = std.text.ascii_lower(url.byte(i))
+        if b == ':' { return if i > 1 { std.text.ascii_lower_str(url[0..i].clone()).clone() } else { "" } }
+        if !(b >= 'a' && b <= 'z' || i > 0 && (b >= '0' && b <= '9' || b == '+' || b == '-' || b == '.')) { break }
+    }
+    ""
+}
+
+priv fn refused(url: str, why: str) -> Aim { .Refused { url: url.clone(), why: why.clone() } }
+
+/// Where an address leads. Only the web, mail and files on this machine are opened.
+pub fn aim_of(url: str) -> Aim {
+    for i in 0..url.len() { if url.byte(i) <= 32 && url.byte(i) != ' ' || url.byte(i) == 127 { return refused(url, "the address holds control characters") } }
+    let scheme = scheme_of(url)
+    match scheme {
+        "http" | "https" => {
+            let rest = url[scheme.len()..url.len()].clone()
+            if !rest.starts_with("://") || rest.len() < 4 || rest.contains(" ") { return refused(url, "not a whole address") }
+            let b = rest.byte(3)
+            if b == '/' || b == '?' || b == '#' || b == ':' { return refused(url, "not a whole address") }
+            .Web { url: url.clone() }
+        }
+        "mailto" => if url.len() > 7 && !url.contains(" ") { .Web { url: url.clone() } } else { refused(url, "not a whole address") },
+        "file" => file_aim(url),
+        "" => {
+            let places = places_of(url)
+            if places.len() > 0 { .File { host: "", places } } else { refused(url, "not an address") }
+        }
+        _ => refused(url, "aimux does not open $scheme: links"),
+    }
+}
+
+priv fn file_aim(url: str) -> Aim {
+    let rest = url[5..url.len()].clone()
+    let host = ""
+    if rest.starts_with("//") {
+        let end = (try std.text.find_from(rest, "/", 2)).ok() ?? rest.len()
+        host = rest[2..end].clone()
+        rest = rest[end..rest.len()].clone()
+    }
+    if std.text.ascii_lower_str(host) == "localhost" { host = "" }
+    let bad = refused(url, "not the address of a file")
+    if !rest.starts_with("/") || rest.starts_with("//") { return bad }
+    let places: Vec<Place> = []
+    let line: Option<u64> = .None
+    let bare = rest.clone()
+    if (try std.text.find(rest, "#")).ok() is .Some(at) {
+        bare = rest[0..at].clone()
+        if rest[at..rest.len()].starts_with("#L") { line = number(rest[at + 2..rest.len()]) }
+    }
+    if (try std.text.find(bare, "?")).ok() is .Some(at) { bare = bare[0..at].clone() }
+    for (text, asked) in [(bare, line), (rest, .None)] {
+        let Some(path) = (try decoded(text)).ok() else { return bad }
+        if path.starts_with("//") || path.len() > MAX_PATH { return bad }
+        for i in 0..path.len() { if path.byte(i) < 32 || path.byte(i) == 127 { return bad } }
+        if (places.any { p => p.path == path }) { continue }
+        places.push(Place { path: path.clone(), line: asked })
+        if asked is .None && split_line(path) is .Some(p) { places.push(p.clone()) }
+    }
+    .File { host, places }
+}
+
+/// Undoes `%20` and its like. What is not UTF-8 then, or half a code, is no path.
+priv fn decoded(text: str) -> str fails { std.Malformed } {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '%' {
+            if i + 3 > text.len() { fail std.Malformed { at: i } }
+            let (high, low) = (hex(text.byte(i + 1)), hex(text.byte(i + 2)))
+            if high > 15 || low > 15 { fail std.Malformed { at: i } }
+            b = (high * 16 + low).to_u8()
+            i += 2
+        }
+        out.push(b)
+        i += 1
+    }
+    std.text.from_utf8(out)?
+}
+
+priv fn hex(b: u8) -> u64 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u64() }
+    let c = std.text.ascii_lower(b)
+    if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else { 99 }
+}

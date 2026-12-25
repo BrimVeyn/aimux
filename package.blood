@@ -1,0 +1,19 @@
+/// aimux, native: the Blood rewrite of the terminal multiplexer. See README.md for what has moved.
+Package {
+    name: "aimux"
+    toolchain: "0.0.22"
+    entry: "aimux.main"
+    deps: [
+        Dep { name: "vt", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["@indirect", "aimux_shortcut_pressed", "chmod", "dlopen", "dlsym", "dup2", "getuid", "getxattr", "memcpy", "proc_listpids", "proc_pidfdinfo", "proc_pidinfo", "sysctl", "tcgetpgrp"] }
+}

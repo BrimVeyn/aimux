@@ -1,0 +1,147 @@
+/// The history of a repository: its latest commits, and which files one of them touched.
+namespace aimux.git
+
+@derive(std.Json, Eq, Show)
+pub struct LogEntry {
+    pub sha: str,
+    pub short: str,
+    pub author: str,
+    /// The day it was written, `2026-09-07`, where its author was.
+    pub day: str,
+    /// The same moment in seconds since 1970.
+    pub at: i64,
+    pub subject: str,
+    /// It came with `HEAD~back`: that commit itself, or one it merged.
+    pub back: i64 = 0,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct History {
+    /// `HEAD` when no branch is checked out.
+    pub branch: str = "",
+    pub entries: Vec<LogEntry> = [],
+}
+
+/// What a commit says after its subject, then a line for each file it touched and one for all.
+@derive(std.Json, Eq, Show)
+pub struct Touched {
+    pub lines: Vec<str> = [],
+    /// Lines past the most that were asked for are missing.
+    pub is_cut: bool = false,
+}
+
+/// Bytes a subject cannot hold: a pipe or a tab it can.
+const FIELD: str = "\x1f"
+const RECORD: str = "\x1e"
+const FORMAT: str = "--pretty=format:%H%x1f%h%x1f%an%x1f%as%x1f%at%x1f%s%x1e"
+
+pub fn parse_log(text: str) -> Vec<LogEntry> {
+    let out: Vec<LogEntry> = []
+    for record in text.split(RECORD) {
+        let fields = record.trim_start().split(FIELD)
+        if fields.len() < 6 { continue }
+        out.push(LogEntry {
+            sha: fields[0].clone(), short: fields[1].clone(), author: fields[2].clone(), day: fields[3].clone(),
+            at: std.num.parse_i64(fields[4]) ?? 0, subject: fields[5].clone(),
+        })
+    }
+    out
+}
+
+/// Git's own words for what went wrong, without the `fatal:` before them.
+priv fn complaint(c: aimux.proc.Captured) -> Failed {
+    let line = c.reason().split("\n").get_cloned(0) ?? ""
+    Failed { message: if line.starts_with("fatal: ") { line["fatal: ".len()..line.len()].clone() } else { line } }
+}
+
+/// The last `count` commits before HEAD. A repository without any is one with an empty history.
+pub fn history(repo: str, count: i64, merges: bool) -> History needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let args: Vec<str> = ["log", "-n$count", "--no-show-signature", "--no-color", FORMAT]
+    if !merges { args.push("--no-merges") }
+    let out = run(repo, args)
+    if !out.ok() {
+        let there = ask(repo, ["rev-parse", "--git-dir"]) is .Some(_)
+        if there && ask(repo, ["rev-parse", "-q", "--verify", "HEAD"]) is .None {
+            if ask(repo, ["symbolic-ref", "-q", "--short", "HEAD"]) is .Some(branch) { return History { branch } }
+        }
+        fail complaint(out)
+    }
+    let entries = parse_log(out.stdout)
+    if entries.len() > 0 {
+        let oldest = entries[entries.len() - 1].sha.clone()
+        let known = run(repo, ["rev-list", "--parents", "HEAD", "--not", "$oldest^@"])
+        let steps = steps_back(known.stdout)
+        for e in mut entries { e.back = steps.get_cloned(e.sha) ?? 0 }
+    }
+    History { branch: ask(repo, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "", entries }
+}
+
+/// For each commit, the N of the oldest `HEAD~N` that has it. `text` is what `git rev-list --parents` prints:
+/// HEAD first, and after each commit its parents.
+pub fn steps_back(text: str) -> Map<str, i64> {
+    let parents: Map<str, Vec<str>> = Map.new()
+    let main: Vec<str> = []
+    for l in text.split("\n") {
+        let words: Vec<str> = [w.clone() for w in l.split_whitespace()]
+        if words.len() == 0 { continue }
+        if main.len() == 0 { main.push(words[0].clone()) }
+        let of: Vec<str> = []
+        for i in 1..words.len() { of.push(words[i].clone()) }
+        parents.insert(words[0].clone(), move of)
+    }
+    if main.len() == 0 { return Map.new() }
+    while parents.get_cloned(main[main.len() - 1]) is .Some(of) && of.len() > 0 && parents.contains(of[0]) { main.push(of[0].clone()) }
+    let out: Map<str, i64> = Map.new()
+    let n = main.len()
+    while n > 0 {
+        n -= 1
+        let todo: Vec<str> = [main[n].clone()]
+        while true {
+            let sha = todo.pop() ?? { break }
+            if out.contains(sha) { continue }
+            let .Some(of) = parents.get_cloned(sha) else { continue }
+            out.insert(sha.clone(), n.to_i64())
+            for x in of { todo.push(x.clone()) }
+        }
+    }
+    out
+}
+
+/// The files of one commit, in lines of at most `width` columns.
+pub fn touched(repo: str, sha: str, width: i64, most: i64) -> Touched needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let out = run(repo, [
+        "-c", "core.quotePath=false", "show", "--no-color", "--no-show-signature", "--no-ext-diff", "--stat=$width", "--format=%b", sha.clone(), "--",
+    ])
+    if !out.ok() { fail complaint(out) }
+    cut_lines(out.stdout, most)
+}
+
+/// The lines of `text` without the blank ones around it, at most `most` of them.
+pub fn cut_lines(text: str, most: i64) -> Touched {
+    let all = text.trim_end().split("\n")
+    let first: u64 = 0
+    while first < all.len() && all[first].trim() == "" { first += 1 }
+    let t = Touched {}
+    for i in first..all.len() {
+        if t.lines.len().to_i64() >= most { t.is_cut = true; break }
+        t.lines.push(all[i].clone())
+    }
+    t
+}
+
+/// A line about a file, as ` src/app.tsx | 12 ++++--------`: what is before the bar, the pluses and the
+/// minuses. `None` for any other line, one about a binary file too.
+pub fn stat_bar(line: str) -> Option<(str, str, str)> {
+    let end = line.trim_end().len()
+    let minus = end
+    while minus > 0 && line.byte(minus - 1) == '-' { minus -= 1 }
+    let plus = minus
+    while plus > 0 && line.byte(plus - 1) == '+' { plus -= 1 }
+    if plus == end { return .None }
+    let count = line[0..plus].trim_end()
+    if count.len() == plus { return .None }
+    let digits = count.len()
+    while digits > 0 && line.byte(digits - 1) >= '0' && line.byte(digits - 1) <= '9' { digits -= 1 }
+    if digits == count.len() || !line[0..digits].trim_end().ends_with("|") { return .None }
+    .Some((line[0..plus].clone(), line[plus..minus].clone(), line[minus..end].clone()))
+}

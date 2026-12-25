@@ -1,0 +1,119 @@
+/// Keys as the help and the hints write them.
+namespace aimux.input
+
+priv fn shown_name(name: str) -> str {
+    match name {
+        "backspace" => "Backspace",
+        "delete" => "Del",
+        "down" => "↓",
+        "end" => "End",
+        "escape" => "Esc",
+        "home" => "Home",
+        "left" => "←",
+        "return" => "Enter",
+        "right" => "→",
+        "space" => "Space",
+        "tab" => "Tab",
+        "up" => "↑",
+        _ => name.clone(),
+    }
+}
+
+/// `C-n` is `Ctrl+N`, `J` is `Shift+J`, the leader is `<leader>`.
+pub fn show_chord(chord: str, leader: str) -> str {
+    if chord == leader { return "<leader>" }
+    let out = ""
+    let rest = chord.clone()
+    let mods = false
+    while rest.len() > 2 && rest.byte(1) == '-' {
+        let word = match rest.byte(0) { 'C' => "Ctrl", 'M' => "Alt", 'S' => "Shift", _ => "" }
+        if word.len() == 0 { break }
+        out = "$out$word+"
+        rest = rest[2..rest.len()].clone()
+        mods = true
+    }
+    if !mods {
+        let upper = rest.len() == 1 && rest.byte(0) >= 'A' && rest.byte(0) <= 'Z'
+        return if upper { "Shift+$rest" } else { shown_name(rest) }
+    }
+    let name = shown_name(rest)
+    if name == rest { name = "${std.text.ascii_upper_str(rest[0..1].clone())}${rest[1..rest.len()].clone()}" }
+    "$out$name"
+}
+
+pub fn show_keys(chords: Vec<str>, leader: str) -> str {
+    let out: Vec<str> = []
+    for c in chords { out.push(show_chord(c, leader)) }
+    std.text.join(out, " ")
+}
+
+@derive(Eq, Show)
+pub struct Described {
+    pub mode: str,
+    pub keys: str,
+    pub description: str,
+    pub action: str = "",
+}
+
+/// The heading the help gives each mode.
+const LABELS: [(str, str); 25] = [
+    ("navigation", "Navigation"),
+    ("terminal-input", "Terminal input"),
+    ("git-mode", "Git mode"),
+    ("git-log", "Git log"),
+    ("settings", "Settings"),
+    ("stats", "Stats"),
+    ("modal.captures", "Captures"),
+    ("modal.recording", "Recording"),
+    ("modal.picture", "Picture"),
+    ("modal.git-commit", "Git commit"),
+    ("modal.git-file-filter", "Git file filter"),
+    ("modal.new-tab.command-edit", "New tab"),
+    ("modal.project-picker.filtering", "Project picker"),
+    ("modal.project-name", "Project name"),
+    ("modal.create-project", "Create project"),
+    ("modal.create-workspace", "Create workspace"),
+    ("modal.rename-tab", "Rename tab"),
+    ("modal.rename-workspace", "Rename workspace"),
+    ("modal.snippet-picker.filtering", "Snippet picker"),
+    ("modal.snippet-editor", "Snippet editor"),
+    ("modal.theme-picker.filtering", "Theme picker"),
+    ("modal.split-picker", "Split picker"),
+    ("modal.help.filtering", "Help"),
+    ("modal.update-available", "Update available"),
+    ("restart-prompt", "Restart prompt"),
+]
+
+/// The name of a mode, or its id when it has none.
+pub fn mode_label(mode: str) -> str {
+    for (id, label) in LABELS { if id == mode { return label.clone() } }
+    mode.clone()
+}
+
+/// A mode's keys, one line per description. With `merge`, other keys for the same description or action join the line.
+pub fn describe(k: aimux.keymaps.Keymaps, mode: str, merge: bool) -> Vec<Described> {
+    let out: Vec<Described> = []
+    let .Some(m) = k.mode(mode) else { return out }
+    let leader = k.leader_chord()
+    for b in m.bindings {
+        if b.description.len() == 0 && !merge { continue }
+        let keys = show_keys(k.chords(b), leader)
+        let at = out.find_index { d => if b.description.len() > 0 { d.description == b.description } else { d.action == b.action } }
+        if at is .Some(i) {
+            if merge && !out[i].keys.split(" / ").contains(keys) { out[i].keys = "${out[i].keys} / $keys" }
+            continue
+        }
+        if b.description.len() > 0 { out.push(Described { mode: mode.clone(), keys, description: b.description.clone(), action: b.action.clone() }) }
+    }
+    out
+}
+
+/// Every key the help lists, by mode, or those of one mode.
+pub fn help(k: aimux.keymaps.Keymaps, scope: Option<str>) -> Vec<Described> {
+    let out: Vec<Described> = []
+    for (mode, label) in LABELS {
+        if scope is .Some(only) && only != mode { continue }
+        for d in describe(k, mode, false) { out.push(Described { mode: label.clone(), keys: d.keys.clone(), description: d.description.clone() }) }
+    }
+    out
+}

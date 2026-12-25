@@ -1,0 +1,76 @@
+/// Commands that need no daemon: `aimux profile`, `aimux skill`.
+namespace aimux.cli
+
+const SKILLS: [(str, str); 1] = [
+    ("aimux-orchestrator", "Decompose a plan, run isolated workers, review and integrate their diffs"),
+]
+
+/// Where a shipped skill is: in `share/aimux` next to an installed binary's directory, or in
+/// `skills` beside a binary that was only unpacked.
+pub fn skill_path(id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let here = aimux.proc.own_path()
+    here = std.sys.Fs.resolve(here) ?? here
+    let dir = std.path.parent(here) ?? "."
+    let top = std.path.parent(dir) ?? "."
+    for root in ["$top/share/aimux/skills", "$dir/skills", "$top/skills"] {
+        if aimux.files.is_dir("$root/$id") { return "$root/$id/" }
+    }
+    "$top/share/aimux/skills/$id/"
+}
+
+pub fn skill_command(verb: str, a: Args) -> u8 needs { System } fails { Fail } {
+    if verb == "list" {
+        let rows: Vec<str> = []
+        for s in SKILLS {
+            let path = skill_path(s.0)
+            let o = aimux.ipc.Obj.new()
+            o.text("id", s.0)
+            o.text("summary", s.1)
+            o.text("path", path)
+            o.flag("present", aimux.files.exists(path))
+            rows.push(o.finish())
+        }
+        say("{\"skills\":${aimux.ipc.json_list(rows)}}")
+        return OK
+    }
+    let known: Vec<str> = []
+    for s in SKILLS {
+        known.push(s.0.clone())
+        if s.0 != a.word(0) { continue }
+        let o = aimux.ipc.Obj.new()
+        o.text("id", s.0)
+        o.text("path", skill_path(s.0))
+        o.text("summary", s.1)
+        say(o.finish())
+        return OK
+    }
+    fail wrong("unknown skill \"${a.word(0)}\" — known: ${std.text.join(known, ", ")}")
+}
+
+/// The profiles that were ever set up here, by their configuration directory.
+pub fn known_profiles() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let top = "${aimux.env.home()}/.config/aimux"
+    let out: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(top) ?? [] if aimux.files.is_dir("$top/${e.name}")]
+    out.sort_by { x, y => std.text.cmp(x, y) }
+    out
+}
+
+pub fn profile_list(a: Args) -> u8 needs { System } {
+    let p = ambient_profile()
+    let o = aimux.ipc.Obj.new()
+    o.text("active", p.name)
+    o.text("activeFrom", p.from)
+    if !a.on("running") {
+        let rows: Vec<str> = []
+        for name in known_profiles() {
+            let row = aimux.ipc.Obj.new()
+            row.text("profile", name)
+            row.flag("running", p.running.contains(name))
+            rows.push(row.finish())
+        }
+        o.raw("profiles", aimux.ipc.json_list(rows))
+    }
+    o.texts("running", p.running)
+    say(o.finish())
+    OK
+}

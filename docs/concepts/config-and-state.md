@@ -1,6 +1,6 @@
 ---
 title: Config and State
-description: Canonical split between aimux.config.ts, aimux.json, aimux-projects.json, and aimux-snippets.json.
+description: Which file holds what - aimux.toml, aimux.json, aimux-projects.json and aimux-snippets.json.
 ---
 
 # Config and State
@@ -20,50 +20,42 @@ All paths below are relative to the active profile directory:
 
 See `profiles.md` for how `<profile>` is chosen.
 
-## The Four Important Files
+## The Files
 
-| File                                   | Written by | Purpose                                         |
-| -------------------------------------- | ---------- | ----------------------------------------------- |
-| `aimux.config.ts` or `aimux.config.js` | You        | Typed user configuration loaded at startup      |
-| `aimux.json`                           | The app    | Runtime preferences and app-managed state       |
-| `aimux-projects.json`                  | The app    | Project catalog and persisted project snapshots |
-| `aimux-snippets.json`                  | The app    | Snippet catalog                                 |
+| File                  | Written by | Purpose                                         |
+| --------------------- | ---------- | ----------------------------------------------- |
+| `aimux.toml`          | You        | Configuration, read at every start              |
+| `aimux.json`          | The app    | Preferences and state of the interface          |
+| `aimux-projects.json` | The app    | Projects, their workspaces and their saved tabs |
+| `aimux-snippets.json` | The app    | Snippets written in the app                     |
 
-## `aimux.config.ts` and `aimux.config.js`
+aimux never writes `aimux.toml`. The others you can read, but change them only
+while aimux is not running.
 
-This is the authoring surface provided by `@brimveyn/aimux-config`.
+## `aimux.toml`
 
-The runtime loader checks these filenames in order:
+Keys, startup choices and pinned snippets. It is optional: without
+it aimux uses its defaults. Every key is in the
+[config reference](../reference/config-reference.md), and `aimux doctor` checks the
+file.
 
-1. `aimux.config.ts`
-2. `aimux.config.js`
-
-If neither file exists, `aimux` falls back to the package defaults.
-
-This file is meant for:
-
-- keymap customization
-- startup overrides such as `projectBar.initialVisible` or `gitPane.initialFileListMode`
-- other exported config fields from `@brimveyn/aimux-config`
-
-Important: not every typed field exported by `@brimveyn/aimux-config` is fully
-consumed by the app runtime yet. See `../reference/config-reference.md` for the
-support status of each field.
+Versions 1.x read `aimux.config.ts` instead. It is not read any more; see
+[Migrating to 2.0](../guide/migrating-to-2.md).
 
 ## `aimux.json`
 
-`aimux.json` is app-managed state, not your typed config.
+`aimux.json` is state the app keeps, not your configuration.
 
 Today it is used for values such as:
 
-- `customCommands`
+- `customCommands` — what starts each assistant, when you changed it
 - `themeId`
 - `bars` (`{ left, right }`, each `{ visible, width, widgets }`) — the left/right
   widget bars
 - `gitPane` (`{ diffModeRatio, fileListMode, treeCompaction }`) — git content prefs
 - `projectBarVisible`
 - `projectSnapshot` for legacy migration
-- `skippedUpdateVersion`
+- `skippedUpdateVersion`, the update you said no to
 - `settings` — what the in-app settings screen has written, keyed by row id. Only
   the rows the user actually touched appear; a key this build does not recognise
   is preserved on write, so a downgrade does not erase what a newer one wrote.
@@ -79,15 +71,13 @@ This file is created and updated by the app.
 You should think of it as persisted UI/runtime state, not as the primary place
 to author behavior.
 
-If a typed config field is wired into startup, it acts as a startup override:
-the value is re-applied on every launch, and runtime UI interactions do not
-write back into `aimux.config.ts`.
+A key you set in `aimux.toml` comes back at every start. Changing the same thing in
+the app works until then, and is never written back to `aimux.toml`.
 
-That is also the rule the settings screen follows: it writes to `aimux.json`, its
-change applies immediately, and a field your `aimux.config.ts` declares comes back
-from that file on the next launch. The row says so while you are on it. The one
-exception is `themeId`, which is a choice made interactively many times a session
-and so outranks `theme.initialId`.
+The settings screen follows that rule: it writes to `aimux.json`, its change
+applies immediately, and a key that `aimux.toml` sets comes back from there at the
+next start. The row says so while you are on it. The one exception is `themeId`:
+the theme you last picked wins over `theme.initial_id`.
 
 ## `aimux-projects.json`
 
@@ -104,9 +94,6 @@ Each project record can contain:
 
 The project snapshot stores tab and layout state for that project.
 
-That is why project persistence belongs to `aimux-projects.json`, not to your
-typed config file.
-
 ## `aimux-snippets.json`
 
 This file stores the user-edited snippet catalog used by the snippet picker.
@@ -119,56 +106,34 @@ If it does not exist, `aimux` seeds it with built-in default snippets such as:
 - refactor
 - fix error
 
-Snippets declared in `aimux.config.ts` are not stored here. They are merged
+Snippets declared in `aimux.toml` are not stored here. They are merged
 into the runtime catalog at every launch with id prefix `config:` and are
 read-only in the picker. See `../guide/snippets.md`.
 
 Shell-execution `vars` are stripped from any entry in this file at load time —
-only the typed config may declare them. This is a defensive boundary so a
+only `aimux.toml` may declare them. This is a defensive boundary so a
 tool that writes into `aimux-snippets.json` cannot inject shell commands.
 
 ## Runtime Precedence and Interaction
 
-### Project Bar (`projectBar`)
+For the tab bar and the git pane, aimux takes the first of:
 
-`projectBar` is one of the few top-level typed config fields that is wired into
-runtime initialization today.
+1. what `aimux.toml` says (`project_bar.initial_visible`, `git_pane.initial_*`)
+2. what `aimux.json` remembers
+3. its own defaults
 
-At startup, the app resolves project bar state like this:
-
-1. `resolvedConfig.projectBar.initial*`
-2. `aimux.json`
-3. runtime defaults
-
-That means your typed config can pin startup behavior while the runtime still
-persists the current UI state separately.
-
-### Git Pane
-
-`gitPane` follows the same precedence pattern as `projectBar`:
-
-1. `resolvedConfig.gitPane.initial*` (typed config)
-2. `aimux.json.gitPane` (persisted state)
-3. built-in defaults (`{ diffModeRatio: 0.35, fileListMode: 'tree', treeCompaction: true, ... }`)
-
-Fields you do not set in typed config fall through to the persisted or default
-values. Fields you do set are reapplied on every launch, so runtime toggles for
-those fields will not stick while the config entry remains present.
-
-Where the git pane _sits_ is no longer part of this: placement lives in `bars`
-and is always app-managed.
+Where the git pane sits is not in `aimux.toml`: it belongs to the bars, which the
+app arranges and keeps.
 
 ### Theme
 
-The typed config exposes `theme.initialMode` and `theme.paletteOverrides`.
-
-The picker persists the confirmed `themeId` to `aimux.json`. On next launch the
-persisted id wins if it still resolves to a known theme, otherwise the typed
-`theme.initialMode` field is used to choose the built-in light or dark family.
+`Ctrl+T` writes the theme you confirm to `aimux.json`, and that one wins at the next
+start. The same goes for light or dark, and for transparency. `theme.initial_id` and
+`theme.initial_mode` are for a profile where nothing was picked yet.
 
 ### Projects
 
-Projects are not authored in `aimux.config.ts`.
+Projects are not written in `aimux.toml`.
 
 They are created, renamed, deleted, reordered, and persisted by the runtime in
 `aimux-projects.json`.
@@ -177,15 +142,11 @@ They are created, renamed, deleted, reordered, and persisted by the runtime in
 
 Snippets have two sources, merged at startup:
 
-1. `aimux.config.ts` — the typed `snippets[]` array. Each entry becomes a
-   read-only picker row with id `config:${name}`. Required source for any
-   snippet that uses shell-backed `vars`.
-2. `aimux-snippets.json` — the user-edited catalog. Created from the picker
-   (`Ctrl+S`) and persisted as you add / edit / delete entries.
+1. `[[snippets]]` in `aimux.toml`: read-only in the picker, and the only ones that
+   may run shell commands
+2. `aimux-snippets.json`: those you write in the picker (`Ctrl+S`)
 
-Config-pinned entries win on id collision and cannot be modified from the
-picker. See `../guide/snippets.md` for the full lifecycle, including inline
-trigger expansion and shell variables.
+See [Snippets](../guide/snippets.md).
 
 ## Legacy Migration
 
@@ -198,8 +159,7 @@ its keys (`worktrees` -> `workspaces`, `activeWorktreeId` ->
 `worktreeId` -> `workspaceId`) and writes `aimux-projects.json` (version 2).
 
 Record ids are left alone, so a migrated project keeps its `session-*` id. The
-old file is **not** deleted, so downgrading still works; it will be dropped in
-a later release.
+old file is **not** deleted.
 
 ### `aimux.json` `projectSnapshot`
 
@@ -208,13 +168,8 @@ If neither catalog exists but `aimux.json` still contains a legacy
 `Last project`, writes it to the project catalog, and clears the legacy field
 from `aimux.json`.
 
-This is one of the reasons the config and state files are documented separately.
+## A File That Does Not Parse
 
-## Recommendation
-
-Use each file for what it is meant to control:
-
-- use `aimux.config.ts` for explicit startup intent and structural config
-- let `aimux.json` store app-managed preferences
-- let `aimux-projects.json` own project persistence
-- let `aimux-snippets.json` own snippet persistence
+A state file aimux cannot read is set aside next to the original, never
+overwritten. For `aimux.json`, `aimux doctor` says so. Keys it does not know are kept when it
+writes the file again, so another version's data survives.

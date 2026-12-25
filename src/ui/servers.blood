@@ -1,0 +1,64 @@
+/// The servers running in the tabs, under the workspace each belongs to.
+namespace aimux.ui
+
+/// More than these are counted, not listed.
+const MOST_SERVERS: u64 = 4
+
+/// Takes in what the daemon reports.
+pub fn Ui.hear_report(mut u: Ui, name: str, payload: str) {
+    match name {
+        "servers" => u.servers = aimux.servers.read_servers(payload),
+        "ready" => u.ready = aimux.ready.read_cards(payload),
+        "element" => u.hear_element(payload),
+        _ => {}
+    }
+}
+
+/// The web servers of a workspace. What only another program talks to is not worth a line.
+pub fn Ui.servers_of(u: Ui, workspace: str) -> Vec<aimux.servers.Server> {
+    u.servers.filter { s => s.speaks.is_web() && s.workspace == .Some(workspace.clone()) }
+}
+
+/// The rows they take in the list of workspaces.
+pub fn Ui.server_rows(u: Ui, workspace: str) -> i64 { std.num.min(u.servers_of(workspace).len(), MOST_SERVERS).to_i64() }
+
+/// One line for each, the port first as it tells them apart.
+pub fn Ui.draw_servers(mut u: Ui, workspace: str, r: aimux.state.Rect) {
+    let p = u.palette()
+    let all = u.servers_of(workspace)
+    for i in 0..std.num.min(all.len(), MOST_SERVERS) {
+        let y = r.y + i.to_i64()
+        if i + 1 == MOST_SERVERS && all.len() > MOST_SERVERS {
+            let _ = u.canvas.text(r.x, y, r.w, "+${all.len() - i} more", p.muted, PLAIN)
+            u.canvas.spot(area(r.x, y, r.w, 1), .Servers { workspace: workspace.clone() })
+            return
+        }
+        let port = u.canvas.text(r.x, y, r.w, ":${all[i].port}", p.accent, PLAIN)
+        let _ = u.canvas.text(r.x + port + 1, y, r.w - port - 1, cut(all[i].title, r.w - port - 1), p.muted, PLAIN)
+        u.canvas.spot(area(r.x, y, r.w, 1), .Server { address: all[i].address.clone() })
+    }
+}
+
+pub fn Ui.server_menu(u: Ui, address: str) -> Vec<(str, Act)> {
+    let aim = aimux.input.aim_of(address)
+    let out: Vec<(str, Act)> = [("Open $address", .FollowLink { aim: aim.clone() }), ("Copy address", .CopyLink { aim })]
+    for s in u.servers { if s.address == address && s.workspace is .Some(w) { out.push(("Go to ${s.title}", .GoToTab { project: s.project.clone(), workspace: w.clone(), tab: s.tab.clone() })) } }
+    out
+}
+
+/// Every server of a workspace, to open one.
+pub fn Ui.servers_menu(u: Ui, workspace: str) -> Vec<(str, Act)> {
+    let out: Vec<(str, Act)> = []
+    for s in u.servers_of(workspace) { out.push(("${s.address}  ${s.title}", .FollowLink { aim: aimux.input.aim_of(s.address) })) }
+    out
+}
+
+/// Opens the server of the workspace on screen, or offers them when it has several.
+pub fn Ui.open_server(mut u: Ui) needs { std.sys.Env } {
+    let here = (u.app.active_workspace().map { move w => w.id.clone() }) ?? ""
+    let all = u.servers_of(here)
+    if all.len() == 0 { u.toast(.Info, "No server runs in this workspace"); return }
+    if all.len() == 1 { u.follow(aimux.input.aim_of(all[0].address), false); return }
+    let at = u.places().panes
+    u.open_menu(at.x + 1, at.y, u.servers_menu(here))
+}

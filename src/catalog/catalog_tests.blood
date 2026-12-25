@@ -1,0 +1,116 @@
+namespace aimux.catalog
+
+priv fn scratch() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let dir = "${std.sys.Fs.resolve(std.sys.Env.var("TMPDIR") ?? "/tmp") ?? "/tmp"}/${aimux.ids.prefixed("aimux-cat")}"
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    dir
+}
+
+const SNAP: str = "{\"version\":1,\"savedAt\":\"x\",\"activeTabId\":\"b\",\"sidebar\":{\"visible\":true,\"width\":28},\"future\":[1],\"tabs\":[TABS],\"layoutTrees\":{\"g\":{\"type\":\"split\",\"direction\":\"vertical\",\"ratio\":0.5,\"first\":{\"type\":\"leaf\",\"tabId\":\"a\"},\"second\":{\"type\":\"split\",\"direction\":\"vertical\",\"ratio\":0.5,\"first\":{\"type\":\"leaf\",\"tabId\":\"b\"},\"second\":{\"type\":\"leaf\",\"tabId\":\"c\"}}}},\"tabGroupMap\":{\"a\":\"g\",\"b\":\"g\",\"c\":\"g\"}}"
+
+priv fn tab(id: str, workspace: str) -> str {
+    "{\"id\":\"$id\",\"assistant\":\"claude\",\"title\":\"t\",\"command\":\"claude\",\"status\":\"running\",\"buffer\":\"\",\"workspaceId\":\"$workspace\",\"terminalModes\":${aimux.project.DEFAULT_MODES}}"
+}
+
+priv fn snapshot() -> str { SNAP.replace("TABS", "${tab("a", "w1")},${tab("b", "w2")},${tab("c", "w1")}") }
+
+test "a removed workspace leaves no tab, split or active tab behind" {
+    let v = std.json.Value.parse(snapshot())?
+    assert is_snapshot(v)
+    let left = prune_workspace(v, "w2")
+    assert layout_tabs(aimux.json.get(aimux.json.get(left, "layoutTrees"), "g")) == ["a", "c"]
+    assert aimux.json.get_text(left, "activeTabId") == .Some("a")
+    assert !aimux.json.has(aimux.json.get(left, "tabGroupMap"), "b")
+    assert aimux.json.has(left, "future")
+    let alone = prune_workspace(v, "w1")
+    assert !aimux.json.has(alone, "layoutTrees")
+    assert !aimux.json.has(alone, "tabGroupMap")
+    assert prune_workspace(v, "other") == v
+}
+
+test "unknown members survive, a bad record costs itself, and the original is kept" {
+    provide { std.sys.Host } {
+        let home = scratch()
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { aimux.env.With([("HOME", home.clone()), ("AIMUX_PROFILE", "t")]) } {
+            let file = "{\"version\":2,\"projects\":[{\"id\":\"p\",\"name\":\"n\",\"createdAt\":\"1\",\"updatedAt\":\"1\",\"lastOpenedAt\":\"1\",\"future\":{\"a\":1.50},\"projectSnapshot\":${snapshot()}},{\"id\":3}]}"
+            aimux.files.write(projects_path(), file)?
+            let loaded = load_projects()
+            assert loaded.projects.len() == 1
+            assert loaded.issue is .Some(_)
+            assert aimux.files.read("${projects_path()}.unreadable") == .Some(file)
+            assert (loaded.projects[0].saved() ?? aimux.project.Snapshot {}).tabs.len() == 3
+            let back = aimux.files.read(projects_path()) ?? ""
+            assert back.contains("\"a\": 1.50")
+            assert back.contains("\"future\"")
+            assert back.contains("\"order\": 0")
+        }
+    }
+}
+
+test "a prompt waiting for its workspace is kept, and forgotten once dropped" (seed: u64) {
+    let v = std.json.Value.parse("{\"id\":\"p\",\"name\":\"P\",\"createdAt\":\"t\",\"updatedAt\":\"t\",\"lastOpenedAt\":\"t\",\"order\":0,\"workspacePromptDraft\":\"répare\"}")?
+    let p = aimux.catalog.ProjectRecord.read(v) ?? { assert false; return }
+    assert p.workspace_prompt_draft == .Some("répare")
+    assert aimux.json.get_text(p.to_value(), "workspacePromptDraft") == .Some("répare")
+    p.workspace_prompt_draft = .None
+    assert aimux.json.get(p.to_value(), "workspacePromptDraft") is .Null
+}
+
+test "version 1 is migrated to projects and workspaces, and left on disk" {
+    provide { std.sys.Host } {
+        let home = scratch()
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        std.sys.Fs.make_dir_all("$home/repo")?
+        provide { aimux.env.With([("HOME", home.clone()), ("AIMUX_PROFILE", "t")]) } {
+            let old = "${aimux.paths.config_dir()}/aimux-sessions.json"
+            let snap = snapshot().replace("workspaceId", "worktreeId")
+            let file = "{\"version\":1,\"sessions\":[{\"id\":\"p\",\"name\":\"n\",\"projectPath\":\"/gone/wt\",\"createdAt\":\"1\",\"updatedAt\":\"1\",\"lastOpenedAt\":\"1\",\"activeWorktreeId\":\"w\",\"worktrees\":[{\"id\":\"w\",\"name\":\"repo\",\"path\":\"$home/repo\",\"repoRoot\":\"$home/repo\",\"source\":\"primary\",\"createdByAimux\":false,\"createdAt\":\"1\",\"updatedAt\":\"1\"}],\"workspaceSnapshot\":$snap}]}"
+            aimux.files.write(old, file)?
+            let p = load_projects().projects[0].clone()
+            assert p.project_path == .Some("$home/repo")
+            assert p.active_workspace_id == .Some("w")
+            assert (if p.primary() is .Some(w) { w.name } else { "" }) == "root"
+            assert (p.saved() ?? aimux.project.Snapshot {}).tabs[1].workspace_id == .Some("w2")
+            assert aimux.files.exists(old)
+            assert aimux.files.exists(projects_path())
+        }
+    }
+}
+
+test "snippets: commands are stripped from the user's file, pinned ones are not saved" {
+    provide { std.sys.Host } {
+        let home = scratch()
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { aimux.env.With([("HOME", home.clone()), ("AIMUX_PROFILE", "t")]) } {
+            assert load_snippets().snippets.len() == 5
+            aimux.files.write(snippets_path(), "{\"version\":1,\"snippets\":[{\"id\":\"a\",\"name\":\"A\",\"content\":\"c\",\"later\":1,\"vars\":{\"x\":{\"sh\":\"rm\"}}}]}")?
+            let own = load_snippets().snippets
+            assert own.len() == 1 && own[0].vars.len() == 0
+            let pinned = SnippetRecord { id: "config:P", name: "P", content: "p" }
+            save_snippets(merge_snippets([pinned], own))?
+            let text = aimux.files.read(snippets_path()) ?? ""
+            assert text.contains("\"later\": 1") && !text.contains("config:") && !text.contains("vars")
+        }
+    }
+}
+
+test "preferences: one bad member costs itself, unknown ones stay" {
+    let raw = std.json.Value.parse("{\"version\":2,\"later\":{},\"themeMode\":\"blue\",\"gitPane\":{\"mode\":\"pane\",\"position\":\"right\",\"paneRatio\":0.4},\"sidebar\":{\"visible\":false,\"width\":31},\"settings\":{\"a\":true,\"b\":[1]}}")?
+    let p = Prefs { raw: raw.clone(), issues: prefs_issues(raw) }
+    assert p.issues == ["ignored invalid themeMode", "ignored 1 invalid setting(s)"]
+    let bars = p.bars()
+    assert bars.right.visible && bars.right.width == 32.0 && bars.right.widgets[0].id == "git"
+    assert !bars.left.visible && bars.left.width == 31.0 && bars.left.widgets.len() == 1
+    p.set_setting("a", .None)
+    p.set_bars(bars)
+    assert p.bars() == bars
+    assert !aimux.json.has(aimux.json.get(p.raw, "settings"), "a")
+    assert aimux.json.has(p.raw, "later")
+}
+
+test "the setup script keeps what surrounds its command" {
+    assert replaced(.None, "bun i") == "#!/usr/bin/env bash\nset -euo pipefail\n\nbun i\n"
+    assert replaced(.Some("#!/bin/sh\nset -e\n# why\nold\nmore\n"), "new") == "#!/bin/sh\nset -e\n# why\nnew\nmore\n"
+    assert replaced(.Some("#!/bin/sh\n\n\n"), "new") == "#!/bin/sh\n\nnew\n"
+}

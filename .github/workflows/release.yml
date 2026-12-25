@@ -1,107 +1,58 @@
 name: Release
 
+# A tag `v2.0.0` publishes 2.0.0, which must be what `src/main.blood` says. Run by hand, it builds
+# and checks everything and publishes nothing.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
 
-jobs:
-  check:
-    runs-on: ubuntu-latest
+permissions:
+  contents: read
 
+jobs:
+  version:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: The tag is the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: sh release/version.sh "$GITHUB_REF_NAME"
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+  build:
+    needs: version
+    uses: ./.github/workflows/ci.yml
 
-      - run: bun install --frozen-lockfile
-
-      - name: Lint
-        run: bun run lint
-
-      - name: Format check
-        run: bun run format:check
-
-      - name: Type check
-        run: bun run check
-
-  release:
-    needs: check
-    runs-on: ubuntu-latest
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
-      id-token: write
-
     steps:
       - uses: actions/checkout@v4
 
-      # workflow_dispatch runs from a branch, where there is no tag to attach a
-      # GitHub release to. Dispatch is the manual recovery path for a tag push
-      # that Actions never picked up: republish npm, skip the release page.
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: actions/download-artifact@v4
         with:
-          generate_release_notes: true
+          path: dist
+          merge-multiple: true
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+      - name: Checksums
+        run: |
+          sh release/checksums.sh dist
+          cp release/install.sh dist/
 
-      - run: bun install --frozen-lockfile
-
-      - name: Publish @brimveyn/aimux-config
-        working-directory: packages/aimux-config
+      # A draft until every file is up: `aimux update` and install.sh take the latest release, and
+      # must not find one that is half there.
+      - name: Publish
         env:
-          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          if [ -z "$(npm view @brimveyn/aimux-config@$VERSION version 2>/dev/null)" ]; then
-            bun publish --access public
-          else
-            echo "@brimveyn/aimux-config@$VERSION already published, skipping"
-          fi
-
-      # Published before the app, like aimux-config: the app's `workspace:*`
-      # resolves to whatever npm has, so a version that is not up there yet
-      # ships an app pinned to a package nobody can install.
-      - name: Publish @brimveyn/aimux-plugin
-        working-directory: packages/aimux-plugin
-        env:
-          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          if [ -z "$(npm view @brimveyn/aimux-plugin@$VERSION version 2>/dev/null)" ]; then
-            bun publish --access public
-          else
-            echo "@brimveyn/aimux-plugin@$VERSION already published, skipping"
-          fi
-
-      - name: Verify workspace deps resolve correctly
-        run: |
-          mkdir -p /tmp/aimux-verify
-          bun pm pack --destination /tmp/aimux-verify
-          cd /tmp/aimux-verify
-          tar xzf *.tgz
-          for PKG in aimux-config aimux-plugin; do
-            EXPECTED=$(node -p "require('$GITHUB_WORKSPACE/packages/$PKG/package.json').version")
-            ACTUAL=$(node -p "require('./package/package.json').dependencies['@brimveyn/$PKG']")
-            echo "expected $PKG dep = $EXPECTED"
-            echo "actual   $PKG dep = $ACTUAL"
-            if [ "$ACTUAL" != "$EXPECTED" ]; then
-              echo "ERROR: bun resolved workspace:* to $ACTUAL, but packages/$PKG is at $EXPECTED. Refusing to publish a stale dependency. Regenerate bun.lock or pin the dep explicitly." >&2
-              exit 1
-            fi
-          done
-
-      - name: Publish @brimveyn/aimux
-        env:
-          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          if [ -z "$(npm view @brimveyn/aimux@$VERSION version 2>/dev/null)" ]; then
-            bun publish --access public
-          else
-            echo "@brimveyn/aimux@$VERSION already published, skipping"
-          fi
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          # Written by hand for the versions that have something to explain.
+          notes=release/notes-${GITHUB_REF_NAME#v}.md
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag "$@" --title "$GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" --clobber dist/aimux-*.tar.gz dist/SHA256SUMS dist/install.sh
+          gh release edit "$GITHUB_REF_NAME" --draft=false "$kind"

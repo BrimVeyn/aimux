@@ -1,0 +1,65 @@
+/// The repositories in a project's directory.
+namespace aimux.git
+
+@derive(std.Json, Eq, Show)
+pub struct Repo {
+    pub path: str,
+    /// Its path from the project; the project's own name for the project itself.
+    pub name: str,
+    pub is_root: bool = false,
+}
+
+priv fn is_skipped(name: str) -> bool {
+    name.starts_with(".") || name == "node_modules" || name == "target" || name == "dist" || name == "build"
+}
+
+priv fn has_git(path: str) -> bool needs { std.sys.Fs } { aimux.files.exists("$path/.git") }
+
+/// The project's own repository, then those up to `max_depth` directories down, by name. A repository
+/// is not searched for more.
+pub fn discover(project: str, max_depth: i64) -> Vec<Repo> needs { std.sys.Fs } {
+    let found: Vec<Repo> = []
+    descend(project, "", max_depth, mut found)
+    found.sort_by { a, b => locale_cmp(a.name, b.name) }
+    let out: Vec<Repo> = []
+    if has_git(project) { out.push(Repo { path: project.clone(), name: std.path.file_name(project) ?? project.clone(), is_root: true }) }
+    for r in found { out.push(r.clone()) }
+    out
+}
+
+priv fn descend(root: str, rel: str, left: i64, mut out: Vec<Repo>) needs { std.sys.Fs } {
+    if left < 1 { return }
+    for e in std.sys.Fs.list(if rel.len() == 0 { root.clone() } else { "$root/$rel" }) ?? [] {
+        if !(e.kind is .Dir) || is_skipped(e.name) { continue }
+        let name: str = if rel.len() == 0 { e.name.clone() } else { "$rel/${e.name}" }
+        if has_git("$root/$name") {
+            out.push(Repo { path: "$root/$name", name })
+        } else {
+            descend(root, name, left - 1, mut out)
+        }
+    }
+}
+
+/// ASCII marks in the order dictionaries of names put them: before digits, which come before letters.
+const MARKS: str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+
+priv fn sort_weight(b: u8) -> u64 {
+    if b >= 'a' && b <= 'z' { return 200 + (b - 'a').to_u64() }
+    if b >= '0' && b <= '9' { return 100 + (b - '0').to_u64() }
+    if b >= 128 { return 300 + (b).to_u64() }
+    if b == ' ' { return 1 }
+    let at = std.bytes.find_byte(MARKS, 0, MARKS.len(), b)
+    if at < MARKS.len() { 2 + at } else { 0 }
+}
+
+/// The order people expect of names: marks, digits, letters before their case, `_ - . / 1 a B c`.
+pub fn locale_cmp(a: str, b: str) -> Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let x = sort_weight(std.text.ascii_lower(a.byte(i)))
+        let y = sort_weight(std.text.ascii_lower(b.byte(i)))
+        if x != y { return if x < y { .Less } else { .Greater } }
+    }
+    if a.len() != b.len() { return if a.len() < b.len() { .Less } else { .Greater } }
+    std.text.cmp(b, a)
+}

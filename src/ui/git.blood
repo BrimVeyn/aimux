@@ -1,0 +1,602 @@
+/// Git beside the screen: what is asked and when, what the answers change, and what the keys do. How
+/// it looks is in git_pane, git_view, diff_rows and commit.
+namespace aimux.ui
+
+/// What a question to git was about, so that its answer finds its place.
+@derive(Eq, Show)
+pub enum About {
+    Status { turn: u64 },
+    Diff { key: str, turn: u64 },
+    Repos,
+    Base,
+    Pull,
+    Accounts,
+    Switch,
+    Merge,
+    Checkout,
+    /// A change to the index or the files. The path is there when it is one file's.
+    Change { path: str },
+    Commit { title: str },
+    AutoCommit { title: str },
+    Push,
+    /// The log, and the files of one of its commits.
+    Log { turn: u64 },
+    Files { turn: u64, sha: str, width: i64 },
+}
+
+/// A diff laid out for the screen, kept from one frame to the next.
+pub struct Laid {
+    pub key: str,
+    pub shape: aimux.diff.Shape,
+    /// The room it was made for.
+    pub size: (i64, i64),
+    pub folds: aimux.diff.Folds,
+    /// It is taller than the room, so a scroll bar takes a column.
+    pub bar: bool,
+    pub gutter: i64,
+    pub layout: aimux.diff.Layout,
+}
+
+pub struct Git {
+    /// The workspace all of this is about.
+    pub path: str = "",
+    pub mode: aimux.diff.GitMode = aimux.diff.GitMode {},
+    pub repos: Vec<aimux.git.Repo> = [],
+    /// The commit to compare with when reviewing against the base branch.
+    pub base: str = "",
+    /// Goes up when what is asked for changes: answers from before then say nothing.
+    pub turn: u64 = 0,
+    pub asking: bool = false,
+    pub ask_at: i64 = 0,
+    pub wait: i64 = 0,
+    /// The list was read at least once, so a passing failure does not wipe it.
+    pub known: bool = false,
+    /// Changes under way. Reading the list meanwhile would bring back what they are undoing.
+    pub changing: u64 = 0,
+
+    pub pull: Option<aimux.git.PullRequestResult> = .None,
+    /// What each workspace's pull request last was, shown at once on coming back.
+    pub pulls: Map<str, aimux.git.PullRequestResult> = Map.new(),
+    pub pull_old: bool = false,
+    pub pull_busy: bool = false,
+    pub pull_at: i64 = 0,
+    pub pull_wait: i64 = 0,
+    pub confirming: bool = false,
+    pub merging: bool = false,
+    pub accounts: Vec<aimux.git.Account> = [],
+    pub accounts_asked: bool = false,
+    pub switching: bool = false,
+    pub whole_body: bool = false,
+    pub side_top: i64 = 0,
+
+    pub list: Scroll = Scroll {},
+    /// The first screen row of the diff shown, and how far it can go.
+    pub top: i64 = 0,
+    pub last: i64 = 0,
+    /// The document `top` is about; another one starts at its first change.
+    pub shown: str = "",
+    pub landed: Option<(u64, i64)> = .None,
+    pub laid: Option<Laid> = .None,
+    pub page: Page = Page {},
+}
+
+const POLL: i64 = 1000
+const POLL_MOST: i64 = 30000
+/// Switching workspaces quickly asks about the last one only.
+const PATH_MS: i64 = 150
+const PULL: i64 = 60000
+const PULL_RUNNING: i64 = 15000
+const PULL_MOST: i64 = 120000
+const AT_ONCE: u64 = 3
+
+pub fn Ui.git_shown(u: Ui) -> bool {
+    if u.app.focus is .Git { return true }
+    if u.app.focus.is_view() { return false }
+    for b in [u.app.bars.left.clone(), u.app.bars.right.clone()] {
+        if b.visible && (b.shown().any { w => w.id == "git" }) { return true }
+    }
+    false
+}
+
+/// When git needs looking at next.
+pub fn Ui.git_due(u: Ui) -> i64 {
+    if !u.git_shown() || u.git.path == "" { return FAR }
+    let due = FAR
+    if !u.git.asking && u.git.changing == 0 { due = std.num.min(due, u.git.ask_at) }
+    if !u.git.pull_busy { due = std.num.min(due, u.git.pull_at) }
+    due
+}
+
+priv fn Ui.ask(mut u: Ui, about: About, request: aimux.git.Request) {
+    u.start(.Git { path: u.git.path.clone(), about: about.clone(), request: request.clone() })
+}
+
+/// Keeps what is known of git current while it is on screen.
+pub fn Ui.look_at_git(mut u: Ui) {
+    // However git mode was left, by a click on a tab for one, it is over.
+    if u.git.mode.is_open && !(u.app.focus is .Git) { u.leave_git() }
+    if !u.git_shown() { return }
+    let path = (u.project().and_then { move it => it.active_path() }) ?? ""
+    if path != u.git.path { u.turn_to(path) }
+    if path == "" { return }
+    if !u.git.asking && u.git.changing == 0 && u.now >= u.git.ask_at {
+        u.git.asking = true
+        let compare = if u.git.mode.against_base { u.git.base.clone() } else { "" }
+        u.ask(.Status { turn: u.git.turn }, .Status {
+            project: path.clone(), repos: u.git.repos.clone(), head_offset: u.git.mode.head_offset, compare_ref: compare,
+        })
+    }
+    if !u.git.pull_busy && u.now >= u.git.pull_at {
+        u.git.pull_busy = true
+        u.ask(.Pull, .PullRequest { cwd: path.clone() })
+    }
+    if u.app.focus is .Git { u.want_diffs() }
+}
+
+priv fn Ui.turn_to(mut u: Ui, path: str) {
+    let first = u.git.path == ""
+    u.git.path = path.clone()
+    u.git.mode.reset()
+    u.git.repos = []
+    u.git.base = ""
+    u.git.turn += 1
+    u.git.asking = false
+    u.git.known = false
+    u.git.wait = POLL
+    u.git.ask_at = if first { u.now } else { u.now + PATH_MS }
+    u.git.pull = u.git.pulls.lookup_str(path)
+    u.git.pull_old = false
+    u.git.pull_busy = false
+    u.git.pull_wait = PULL
+    u.git.pull_at = u.git.ask_at
+    u.git.confirming = false
+    u.git.merging = false
+    u.git.whole_body = false
+    u.git.side_top = 0
+    u.git.laid = .None
+    if path != "" && u.config.flag("multiRepo.enabled") {
+        u.ask(.Repos, .Discover { project: path.clone(), max_depth: u.config.number("multiRepo.maxDepth").to_i64() })
+    }
+}
+
+/// Reads the list again now, and nothing asked before counts.
+pub fn Ui.reread_git(mut u: Ui) {
+    u.git.turn += 1
+    u.git.asking = false
+    u.git.ask_at = u.now
+    u.git.laid = .None
+}
+
+/// The diff of the selected file, then those around it, a few at a time.
+priv fn Ui.want_diffs(mut u: Ui) {
+    let at: Vec<u64> = []
+    let here: Option<u64> = .None
+    for r in u.git.mode.rows {
+        let .Some(f) = r.file else { continue }
+        if r.key == u.git.mode.selected { here = .Some(at.len()) }
+        at.push(f)
+    }
+    let .Some(i) = here else { return }
+    let reach = u.config.number("git.prefetchRadius").to_u64()
+    let order: Vec<u64> = [at[i]]
+    for d in 1..reach + 1 {
+        if i + d < at.len() { order.push(at[i + d]) }
+        if d <= i { order.push(at[i - d]) }
+    }
+    let compare = if u.git.mode.against_base { u.git.base.clone() } else { "" }
+    for k in order {
+        if u.git.mode.loading.len() >= AT_ONCE { return }
+        let file = u.git.mode.files[k].clone()
+        let key = aimux.diff.key_of(file)
+        if u.git.mode.docs.contains_str(key) || u.git.mode.loading.contains_str(key) { continue }
+        let _ = u.git.mode.loading.insert(key.clone())
+        let cwd = if file.repo == "" { u.git.path.clone() } else { file.repo.clone() }
+        u.ask(.Diff { key, turn: u.git.turn }, .Diff { cwd, file, head_offset: u.git.mode.head_offset, compare_ref: compare.clone() })
+    }
+}
+
+/// What git said.
+pub fn Ui.hear_git(mut u: Ui, path: str, about: About, said: aimux.git.Answer) needs { Local } {
+    if about is .Change { .. } | .Commit { .. } | .AutoCommit { .. } | .Push | .Checkout { .. } && u.git.changing > 0 { u.git.changing -= 1 }
+    let here = path == u.git.path
+    match about {
+        .Status { turn } => {
+            if !here || turn != u.git.turn { return }
+            u.git.asking = false
+            u.hear_status(said)
+        }
+        .Diff { key, turn } => {
+            if !here || turn != u.git.turn { return }
+            if said is .Diff { diff } {
+                let stale = if u.git.laid is .Some(l) { l.key == key } else { false }
+                if stale { u.git.laid = .None }
+                u.forget_pictures(key)
+                u.git.mode.set_diff(key, diff.clone())
+            } else { let _ = u.git.mode.loading.shift_remove(key) }
+        }
+        .Repos => if here && said is .Repos { repos } && u.git.repos != repos {
+            u.git.repos = repos.clone()
+            u.reread_git()
+        },
+        .Base => if here && said is .Name { name } {
+            u.git.base = name.clone() ?? ""
+            u.reread_git()
+        },
+        .Pull => u.hear_pull(path, said),
+        .Accounts => if said is .Accounts { accounts } { u.git.accounts = accounts.clone() },
+        .Switch => {
+            u.git.switching = false
+            u.git.accounts_asked = false
+            if said is .Failed { message } { u.toast(.Error, message) } else { u.reread_pull() }
+        }
+        .Merge => {
+            u.git.merging = false
+            if said is .Failed { message } { u.toast(.Error, message) } else { u.toast(.Success, "Pull request merged") }
+            u.reread_pull()
+        }
+        .Checkout => {
+            if said is .Failed { message } { u.toast(.Error, message) }
+            u.reread_pull()
+            u.reread_git()
+        },
+        .Change { path: file } => {
+            if !here { return }
+            u.git.mode.message = ""
+            if said is .Failed { message } { u.git.mode.message = message.clone() } else {
+                if file != "" { u.git.mode.forget_path(file) } else { for f in u.git.mode.files.clone() { u.git.mode.forget_path(f.path) } }
+            }
+            u.reread_git()
+        }
+        .Commit { title } => {
+            u.git.mode.message = ""
+            if said is .Failed { message } { u.toast(.Error, message) } else {
+                u.suggestion = .None
+                u.toast(.Success, "Committed: $title")
+            }
+            u.reread_git()
+        }
+        .AutoCommit { title } => {
+            u.git.mode.message = ""
+            if said is .Failed { message } { u.toast(.Error, message) } else {
+                u.suggestion = .None
+                u.git.mode.message = "committed: $title"
+            }
+            u.reread_git()
+        }
+        .Log { turn } => u.hear_log(turn, said),
+        .Files { turn, sha, width } => u.hear_files(turn, sha, width, said),
+        .Push => {
+            u.git.mode.message = ""
+            if said is .Failed { message } { u.toast(.Error, message) } else { u.toast(.Success, "Pushed") }
+            u.reread_git()
+        }
+    }
+}
+
+priv fn Ui.hear_status(mut u: Ui, said: aimux.git.Answer) {
+    let why = "unknown"
+    if said is .Status { result } {
+        match result {
+            .Got { status } => {
+                let before = u.git.mode.files.clone()
+                u.git.mode.refresh(status)
+                if u.git.mode.files != before { u.git.laid = .None; u.tree_moved() }
+                u.git.known = true
+                u.git.wait = POLL
+                u.git.ask_at = u.now + POLL
+                return
+            }
+            .OutOfRange { max_offset } => {
+                let _ = u.git.mode.set_offset(max_offset)
+                u.git.mode.message = "no older commit — clamped to HEAD~$max_offset"
+                u.reread_git()
+                return
+            }
+            .NotARepo => why = "not-a-repo",
+        }
+    }
+    u.git.wait = std.num.min(u.git.wait * 2, POLL_MOST)
+    u.git.ask_at = u.now + u.git.wait
+    if !u.git.known { u.git.mode.fail(why) }
+}
+
+pub fn Ui.reread_pull(mut u: Ui) {
+    u.git.pull_at = u.now
+    u.git.pull_busy = false
+}
+
+priv fn Ui.hear_pull(mut u: Ui, path: str, said: aimux.git.Answer) {
+    let .PullRequest { result } = said else { return }
+    if result is .Found { .. } | .NoRequest | .NoGh { u.git.pulls.insert(path.clone(), result.clone()) }
+    if path != u.git.path { return }
+    u.git.pull_busy = false
+    if result is .Failed { .. } {
+        u.git.pull_wait = std.num.min(u.git.pull_wait * 2, PULL_MOST)
+        u.git.pull_at = u.now + u.git.pull_wait
+        if u.git.pull is .Some(.Found { .. }) { u.git.pull_old = true; return }
+        if !u.git.accounts_asked { u.git.accounts_asked = true; u.ask(.Accounts, .Accounts) }
+    } else {
+        let running = false
+        if result is .Found { checks, .. } { running = checks.any { c => c.state == "pending" } }
+        u.git.pull_wait = PULL
+        u.git.pull_at = u.now + if running { PULL_RUNNING } else { PULL }
+    }
+    u.git.pull_old = false
+    u.git.pull = .Some(result.clone())
+}
+
+// Keys ------------------------------------------------------------------------------------------
+
+pub fn Ui.enter_git(mut u: Ui) {
+    u.app.focus = .Git
+    u.git.mode.enter()
+    u.git.shown = ""
+}
+
+pub fn Ui.leave_git(mut u: Ui) {
+    let elsewhere = u.git.mode.head_offset > 0 || u.git.mode.against_base
+    u.git.mode.leave()
+    u.git.shown = ""
+    u.git.laid = .None
+    u.media.pages = .None
+    u.media.drop("")
+    if elsewhere { u.reread_git() }
+}
+
+const LOCKED: str = "disabled while viewing HEAD~N (press 0 or ] to return)"
+
+/// Says so when an older commit is on screen, where nothing can be changed.
+priv fn Ui.is_past(mut u: Ui) -> bool {
+    if u.git.mode.head_offset == 0 { return false }
+    u.git.mode.message = LOCKED
+    true
+}
+
+fn Ui.change(mut u: Ui, about: About, request: aimux.git.Request) {
+    u.git.changing += 1
+    u.git.turn += 1
+    u.git.asking = false
+    u.git.mode.loading = Set.new()
+    u.ask(about, request)
+}
+
+priv fn cwd_of(f: aimux.git.FileChange, path: str) -> str { if f.repo == "" { path.clone() } else { f.repo.clone() } }
+
+priv fn after_unstage(f: aimux.git.FileChange) -> str { if f.status == "A" { "untracked" } else { "unstaged" } }
+
+/// Runs an action of git mode. Whether it was one.
+pub fn Ui.run_git(mut u: Ui, name: str, first: str) -> bool needs { Local } {
+    let n = std.num.parse_i64(first) ?? 0
+    let share = std.num.parse_f64(first) ?? 0.0
+    match name {
+        "enter-git-mode" => u.enter_git(),
+        "exit-git-mode" => { u.app.focus = .Navigation; u.leave_git() }
+        "escape-git-mode" => if u.git.mode.filter != "" { u.git.mode.clear_filter() } else { u.app.focus = .Navigation; u.leave_git() },
+        "toggle-git-pane-tab" => u.git.mode.pane = if u.git.mode.pane is .Diff { .GitHub } else { .Diff },
+        "select-git-file" => { let _ = u.git.mode.move_by(n, false) }
+        "select-git-file-only" => { let _ = u.git.mode.move_by(n, true) }
+        "toggle-selected-git-folder" => if u.git.mode.selected_row() is .Some(r) { let _ = u.git.mode.toggle_folder(if r.is_folder() { r.key } else { r.parent }) },
+        "collapse-git-selection" => { let _ = u.git.mode.collapse() }
+        "expand-git-selection" => { let _ = u.git.mode.expand() }
+        "toggle-git-file-list-mode" => u.toggle_list(),
+        "toggle-tree-compaction" => { let list = u.git.mode.list; let join = !u.git.mode.join; u.git.mode.set_list(list, join); u.keep_git() }
+        "resize-git-diff-pane" => { u.git.mode.resize(share); u.keep_git() }
+        "toggle-git-diff-view" => u.git.mode.toggle_shape(),
+        "toggle-git-markdown-view" => u.git.mode.rendered = !u.git.mode.rendered,
+        "toggle-git-review-base" => u.toggle_base(),
+        "shift-git-head-offset" => {
+            u.git.mode.message = ""
+            if u.git.mode.set_offset(u.git.mode.head_offset + n) { u.reread_git() }
+        }
+        "toggle-git-reviewed" => { let _ = u.git.mode.toggle_reviewed() }
+        "toggle-git-hide-reviewed" => u.git.mode.toggle_hide_reviewed(),
+        "git-toggle-fold-all" => u.toggle_folds(),
+        "scroll-git-diff" => u.scroll_diff(n),
+        "jump-git-hunk" => u.jump_change(n),
+        "copy-git-hunk" => {
+            let .Some(text) = u.current_change() else { u.toast(.Info, "No change here to copy"); return true }
+            u.todo.push(.Host { bytes: terminal.clip_seq(text) })
+            u.start(.Copy { text })
+            u.toast(.Success, "Change copied")
+        }
+        "send-git-hunk-to-agent" => u.send_change(),
+        "open-git-file-filter" => {
+            let m = aimux.state.Modal { kind: .GitFilter, fields: [aimux.state.field(u.git.mode.filter)] }
+            u.app.open_modal(move m)
+            u.git.mode.type_filter(u.git.mode.filter)
+        }
+        "commit-git-file-filter" => { u.git.mode.apply_filter(); u.app.close_modal() }
+        "cancel-git-file-filter" => { u.git.mode.cancel_filter(); u.app.close_modal() }
+        "open-selected-git-file-in-editor" => if u.git.mode.selected_file() is .Some(f) {
+            let cwd = cwd_of(f, u.git.path)
+            if u.edit("$cwd/${f.path}", cwd) is .Some(why) { u.toast(.Error, why) }
+        },
+        "git-stage-selected" => {
+            if u.is_past() { return true }
+            u.git.mode.pending_delete = ""
+            let .Some(f) = u.git.mode.selected_file() else { return true }
+            if f.section == "staged" { return true }
+            let _ = u.git.mode.move_file(f.path, f.section, "staged")
+            u.change(.Change { path: f.path.clone() }, .Stage { cwd: cwd_of(f, u.git.path), paths: [f.path.clone()] })
+        }
+        "git-destructive-selected" => u.unstage_or_discard(),
+        "git-stage-all" => {
+            if u.is_past() { return true }
+            u.git.mode.pending_delete = ""
+            if u.git.mode.files.len() == 0 { return true }
+            for f in u.git.mode.files.clone() { if f.section != "staged" { let _ = u.git.mode.move_file(f.path, f.section, "staged") } }
+            u.change(.Change { path: "" }, .StageAll { cwd: u.git.path.clone() })
+        }
+        "git-unstage-all" => {
+            if u.is_past() { return true }
+            u.git.mode.pending_delete = ""
+            let paths: Vec<str> = []
+            for f in u.git.mode.files.clone() {
+                if f.section != "staged" { continue }
+                paths.push(f.path.clone())
+                let _ = u.git.mode.move_file(f.path, "staged", after_unstage(f))
+            }
+            if paths.len() > 0 { u.change(.Change { path: "" }, .Unstage { cwd: u.git.path.clone(), paths }) }
+        }
+        "git-push" => {
+            if u.is_past() || u.git.path == "" { return true }
+            u.git.mode.pending_delete = ""
+            u.git.mode.message = "pushing…"
+            u.change(.Push, .Push { cwd: u.git.path.clone() })
+        }
+        "git-commit-open" => {
+            if u.is_past() { return true }
+            u.git.mode.pending_delete = ""
+            u.open_commit()
+        }
+        _ => return u.run_commit(name),
+    }
+    true
+}
+
+fn Ui.toggle_list(mut u: Ui) {
+    let list: aimux.diff.ListMode = if u.git.mode.list is .Tree { .Flat } else { .Tree }
+    u.set_git_list(list, u.git.mode.join)
+}
+
+pub fn Ui.set_git_list(mut u: Ui, list: aimux.diff.ListMode, join: bool) {
+    u.git.mode.set_list(list, join)
+    u.keep_git()
+}
+
+priv fn Ui.keep_git(mut u: Ui) {
+    let m = u.git.mode
+    u.prefs.set_git_pane(if m.list is .Tree { "tree" } else { "flat" }, m.ratio, m.join)
+    u.save()
+}
+
+priv fn Ui.toggle_base(mut u: Ui) {
+    let ref = u.base_ref()
+    u.git.mode.toggle_base()
+    u.git.base = ""
+    u.reread_git()
+    if u.git.mode.against_base && ref != "" {
+        u.ask(.Base, .MergeBase { cwd: u.git.path.clone(), base: ref })
+    }
+}
+
+/// What the workspace on screen branched off.
+pub fn Ui.base_ref(u: Ui) -> str {
+    let .Some(w) = u.app.active_workspace() else { return "" }
+    w.base_ref.clone() ?? ""
+}
+
+priv fn Ui.unstage_or_discard(mut u: Ui) {
+    if u.is_past() { return }
+    let .Some(f) = u.git.mode.selected_file() else { u.git.mode.pending_delete = ""; return }
+    let cwd = cwd_of(f, u.git.path)
+    if f.section == "staged" {
+        u.git.mode.pending_delete = ""
+        let _ = u.git.mode.move_file(f.path, "staged", after_unstage(f))
+        u.change(.Change { path: f.path.clone() }, .Unstage { cwd, paths: [f.path.clone()] })
+        return
+    }
+    if u.git.mode.pending_delete != f.path { u.git.mode.pending_delete = f.path.clone(); return }
+    let _ = u.git.mode.move_file(f.path, f.section, "")
+    u.change(.Change { path: f.path.clone() }, .Discard { cwd, paths: [f.path.clone()] })
+}
+
+priv fn Ui.toggle_folds(mut u: Ui) {
+    let .Some(f) = u.git.mode.selected_file() else { return }
+    let key = aimux.diff.key_of(f)
+    if u.git.mode.rendered && aimux.diff.is_markdown(f.path) { u.git.mode.toggle_unfolded(key); u.git.page.key = ""; return }
+    let folds = u.git.mode.folds_of(key)
+    if u.git.mode.docs.get_view_str(key) is .Some(d) { if d.patch is .Some(p) { folds.toggle_all(p) } }
+    u.git.mode.set_folds(key, move folds)
+}
+
+pub fn Ui.scroll_diff(mut u: Ui, by: i64) {
+    if u.turn_page(by) { return }
+    u.git.top = std.num.clamp(u.git.top + by, 0, std.num.max(0, u.git.last))
+}
+
+priv fn Ui.jump_change(mut u: Ui, delta: i64) {
+    let .Some(l) = u.git.laid else { return }
+    let .Some((index, at)) = l.layout.step(std.num.max(0, u.git.top).to_u64(), delta) else { return }
+    u.git.top = std.num.min(at.to_i64(), std.num.max(0, u.git.last))
+    u.git.landed = .Some((index, u.git.top))
+}
+
+/// The change the view is on, the way one would quote it.
+priv fn Ui.current_change(u: Ui) -> Option<str> {
+    let .Some(l) = u.git.laid else { return .None }
+    let .Some(f) = u.git.mode.selected_file() else { return .None }
+    if l.key != aimux.diff.key_of(f) || (u.git.mode.rendered && aimux.diff.is_markdown(f.path)) { return .None }
+    let .Some(d) = u.git.mode.docs.get_view_str(l.key) else { return .None }
+    let .Some(p) = d.patch else { return .None }
+    let at = l.layout.current(std.num.max(0, u.git.top).to_u64())
+    if u.git.landed is .Some((index, top)) && top == u.git.top { at = index }
+    let blocks = p.blocks()
+    if at >= blocks.len() { return .None }
+    .Some(p.quote(blocks[at], f.path))
+}
+
+/// Puts the change in the prompt of an agent: the one on screen, or one of this workspace.
+priv fn Ui.send_change(mut u: Ui) {
+    let .Some(text) = u.current_change() else { u.toast(.Info, "No change here to copy"); return }
+    let to: Option<u64> = .None
+    if u.app.active_at() is .Some(i) && is_live_agent(u.app.tabs[i]) { to = .Some(i) }
+    if to is .None {
+        let here = u.app.active_workspace().map { move w => w.id.clone() }
+        for i in 0..u.app.tabs.len() {
+            if to is .None && is_live_agent(u.app.tabs[i]) && u.app.tabs[i].workspace == here { to = .Some(i) }
+        }
+    }
+    let .Some(i) = to else { u.toast(.Error, "No running agent in this workspace"); return }
+    let (id, title) = (u.app.tabs[i].id.clone(), u.app.tabs[i].title.clone())
+    u.paste_into(id, "$text\n")
+    u.toast(.Success, "Change added to $title's prompt")
+}
+
+priv fn is_live_agent(t: aimux.state.Tab) -> bool { t.assistant != "terminal" && t.status is .Running }
+
+// The pull request ------------------------------------------------------------------------------
+
+/// What to do once a pull request is merged: `worktree` goes, or the base `branch` is checked out.
+pub fn Ui.cleanup(u: Ui) -> str {
+    let .Some(.Found { pr, .. }) = u.git.pull else { return "" }
+    aimux.git.cleanup_kind(pr, u.removable() is .Some(_))
+}
+
+/// The workspace on screen, when it is one that can go.
+priv fn Ui.removable(u: Ui) -> Option<(str, str)> {
+    let .Some(p) = u.app.current.clone() else { return .None }
+    let .Some(w) = u.app.active_workspace() else { return .None }
+    if w.source is .Primary { .None } else { .Some((p, w.id.clone())) }
+}
+
+/// Whether the workspace on screen is being removed.
+pub fn Ui.is_going(u: Ui) -> bool { if u.removable() is .Some((_, id)) { u.deleting.contains(id) } else { false } }
+
+pub fn Ui.confirm_pull(mut u: Ui) needs { Local } {
+    u.git.confirming = false
+    let .Some(.Found { pr, .. }) = u.git.pull.clone() else { return }
+    match u.cleanup() {
+        "worktree" => if u.removable() is .Some((project, id)) { u.delete_workspace(project, id) },
+        "branch" => {
+            u.git.changing += 1
+            u.ask(.Checkout, .Checkout { cwd: u.git.path.clone(), branch: pr.base.clone() })
+        }
+        _ => {
+            u.git.merging = true
+            u.ask(.Merge, .MergePullRequest { cwd: u.git.path.clone() })
+        }
+    }
+}
+
+pub fn Ui.switch_account(mut u: Ui) {
+    let .Some(to) = aimux.git.next_account(u.git.accounts) else { return }
+    if u.git.switching { return }
+    u.git.switching = true
+    u.ask(.Switch, .SwitchAccount { to: to.clone() })
+}
+
+/// The wheel over the list, or over the pull request when that is what the pane shows.
+pub fn Ui.wheel_git(mut u: Ui, by: i64) {
+    if u.git.mode.pane is .GitHub && !(u.app.focus is .Git) { u.git.side_top += by } else { u.git.list.top += by }
+}

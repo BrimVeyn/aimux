@@ -1,0 +1,490 @@
+/// The modals: one function per kind, each giving the lines of its panel.
+namespace aimux.ui
+
+const MEDIUM: i64 = 48
+const LARGE: i64 = 56
+
+/// The lines of a scrolling list and where its selection is.
+struct List {
+    lines: Vec<Line> = [],
+    at: i64 = 0,
+    size: i64 = 1,
+}
+
+fn List.add(mut l: List, active: bool, lines: Vec<Line>) {
+    if active {
+        l.at = l.lines.len().to_i64()
+        l.size = lines.len().to_i64()
+    }
+    for x in lines { l.lines.push(x.clone()) }
+}
+
+/// What the scrolled list was last positioned for.
+pub fn Ui.list_key(u: Ui) -> str { "${u.app.modal.kind}/${u.app.modal.selected}/${u.app.modal.text()}" }
+
+/// `rows` lines of `list`, moved so the selection shows.
+priv fn Ui.window(mut u: Ui, list: List, rows: i64) -> Vec<Line> {
+    let key = u.list_key()
+    u.list_scroll.follow(key, list.at, list.size, rows, list.lines.len().to_i64())
+    let bar = scroll_bar(rows, list.lines.len().to_i64(), u.list_scroll.top)
+    let out: Vec<Line> = []
+    for i in 0..rows {
+        let at = (u.list_scroll.top + i).to_u64()
+        let l = if at < list.lines.len() { list.lines[at].clone() } else { blank() }
+        l.track = bar.get_cloned(i.to_u64())
+        out.push(move l)
+    }
+    out
+}
+
+priv fn Ui.heading(u: Ui, title: str, under: str, width: i64) -> Vec<Line> {
+    let p = u.palette()
+    let out: Vec<Line> = [line(title, p.text)]
+    if under != "" { for l in paragraph(under, p.muted, width - 4) { out.push(l.clone()) } }
+    out
+}
+
+pub fn Ui.draw_modal(mut u: Ui) {
+    if !u.app.modal.is_open() || u.app.modal.kind is .FlashJump | .GitFilter { return }
+    if u.app.modal.kind is .Captures { u.draw_captures(); return }
+    if u.app.modal.kind is .Recording { u.draw_recording(); return }
+    if u.app.modal.kind is .Picture { u.draw_viewer(); return }
+    let screen = area(0, 0, u.canvas.cols(), u.canvas.rows())
+    let wide = std.f64.round(screen.w.to_f64() * 0.6).to_i64()
+    let (width, lines) = match u.app.modal.kind {
+        .None | .FlashJump | .GitFilter | .Captures | .Recording | .Picture => return,
+        .GitCommit => (wide, u.commit_lines(wide)),
+        .SettingSearch => (wide, u.setting_search_lines(wide)),
+        .SettingText => (MEDIUM, u.name_lines(u.app.modal.reason)),
+        .Quotas => (QUOTAS_WIDTH, u.quotas_modal()),
+        .TurnReview => (wide, u.review_lines(wide)),
+        .PageSizes => (LARGE, u.page_lines()),
+        .NewTab => (MEDIUM, u.new_tab_lines()),
+        .SplitPicker => (MEDIUM, u.new_tab_lines()),
+        .ProjectPicker => (LARGE, u.project_picker_lines()),
+        .ProjectName => (MEDIUM, u.name_lines("Rename project")),
+        .RenameTab => (MEDIUM, u.name_lines("Rename tab")),
+        .RenameWorkspace => (MEDIUM, u.name_lines("Rename workspace")),
+        .CreateProject => (wide, u.create_project_lines(wide)),
+        .CreateWorkspace => (wide, u.create_workspace_lines(wide)),
+        .SnippetPicker => (wide, u.snippet_picker_lines(wide)),
+        .SnippetEditor => (wide, u.snippet_editor_lines(wide)),
+        .ThemePicker => (MEDIUM, u.theme_picker_lines()),
+        .Help => (LARGE, u.help_lines()),
+        .WorkspaceMove => (MEDIUM, u.move_lines()),
+        .MoveConfirm => (MEDIUM, u.move_confirm_lines()),
+        .DeleteConfirm => (MEDIUM, u.delete_lines()),
+        .UpdateAvailable => (MEDIUM, u.update_lines()),
+        .BreakingUpdate => (MEDIUM, u.breaking_lines()),
+    }
+    // A theme is chosen by looking at what is behind.
+    if !(u.app.modal.kind is .ThemePicker) { u.canvas.shade(area(0, 0, screen.w, u.places().status.y), u.palette().text) }
+    u.draw_sheet(screen, width, lines, u.mode())
+}
+
+/// Title, filter, list and footer.
+fn Ui.picker(mut u: Ui, width: i64, title: str, none: str, list: List, footer: str, footer_ink: aimux.theme.Ink) -> Vec<Line> {
+    let p = u.palette()
+    let out: Vec<Line> = [line(title, p.text), blank(), entry(p, u.app.modal.fields[0], "Type to filter..."), blank()]
+    if list.lines.len() == 0 {
+        out.push(line(none, p.muted))
+        out.push(blank())
+    } else {
+        let rows = std.num.max(6, u.canvas.rows() * 6 / 10) - 6
+        for l in u.window(list, std.num.max(1, rows)) { out.push(l.clone()) }
+    }
+    if footer != "" {
+        out.push(blank())
+        for l in paragraph(footer, footer_ink, width - 4) { out.push(l.clone()) }
+    }
+    out
+}
+
+/// What can be done to the selected row, at its right.
+priv fn commands(p: aimux.theme.Palette, index: u64, active: bool, mut lines: Vec<Line>, edit: bool, drop: bool) {
+    if !active { return }
+    let text = "${if edit { "[edit]" } else { "" }}${if edit && drop { " " } else { "" }}${if drop { "[del]" } else { "" }} "
+    lines[0].right = [bit(text, p.on_primary)]
+    let w = text.len().to_i64()
+    if edit { lines[0].parts.push((0 - w, 6, .EditOption { index })) }
+    if drop { lines[0].parts.push((-6, 5, .DropOption { index })) }
+}
+
+priv fn Ui.new_tab_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    if u.app.modal.launching { return u.launching_lines() }
+    if u.app.modal.editing is .Some(id) {
+        let label = id.clone()
+        let command = ""
+        for a in aimux.state.assistants(u.app.shell, u.app.custom_commands) {
+            if a.id == id {
+                label = a.label.clone()
+                command = a.command.clone()
+            }
+        }
+        let out: Vec<Line> = [line("Edit command — $label", p.text), blank()]
+        for l in text_box(p, u.app.modal.fields[0], true, command, 1, MEDIUM - 4) { out.push(l.clone()) }
+        return out
+    }
+    let list = List {}
+    let options = u.app.new_tab_options()
+    for i in 0..options.len() {
+        if i > 0 { list.lines.push(blank()) }
+        let active = i == u.app.modal.selected
+        let under: Vec<Bit> = [bit(options[i].description, p.muted)]
+        let custom = aimux.state.custom_command(u.app.custom_commands, options[i].id) ?? ""
+        if custom != "" { under.push(bit(custom, p.primary)) }
+        let lines = item(p, i, active, ItemText { title: [bit(options[i].label, p.muted)], under: move under })
+        commands(p, i, active, mut lines, true, false)
+        list.add(active, lines)
+    }
+    let footer = "Enter launches in the active workspace"
+    if u.app.modal.pending is .Some(w) {
+        footer = "Enter launches in the new workspace${if w.prompt.trim() != "" { " and sends your prompt" } else { "" }}"
+    }
+    u.picker(MEDIUM, "New tab", "No matching assistants.", list, footer, p.muted)
+}
+
+priv fn Ui.launching_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let out: Vec<Line> = [line("New tab", p.text), blank()]
+    if u.steps.len() == 0 {
+        out.push(line("${u.spinner()} Preparing…", p.warning))
+        out.push(blank())
+    }
+    for i in 0..u.steps.len() {
+        let step = u.steps[i].clone()
+        out.push(if i < u.steps_done {
+            line("✓ $step", p.success)
+        } else if i == u.steps_done {
+            line("${u.spinner()} $step", p.warning)
+        } else {
+            line("  $step", p.muted)
+        })
+        out.push(blank())
+    }
+    out.push(line("The tab opens as soon as it is ready", p.muted))
+    out
+}
+
+priv fn Ui.project_picker_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let list = List {}
+    let order = u.app.project_order()
+    let shown = u.app.matching_projects(u.app.modal.text())
+    for i in 0..shown.len() {
+        let active = i == u.app.modal.selected
+        let at = shown[i]
+        let n: u64 = 0
+        for k in 0..order.len() { if order[k] == at { n = k + 1 } }
+        let tabs = if u.app.current == .Some(u.app.projects[at].id.clone()) {
+            u.app.tabs.len()
+        } else {
+            aimux.json.items(aimux.json.get(u.app.projects[at].snapshot ?? .Null, "tabs")).len()
+        }
+        let title = "[$n] ${u.app.projects[at].name} ($tabs tab${if tabs == 1 { "" } else { "s" }})"
+        let under: Vec<Bit> = []
+        if u.app.projects[at].project_path is .Some(path) && path != "" { under.push(bit(u.short_path(path), p.muted)) }
+        let lines = item(p, i, active, ItemText { title: [bit(title, p.muted)], under: move under })
+        commands(p, i, active, mut lines, false, true)
+        list.add(active, lines)
+        list.lines.push(blank())
+    }
+    let last = shown.len()
+    list.add(u.app.modal.selected == last, item(p, last, u.app.modal.selected == last, ItemText { title: [bit("Create new project", p.muted)] }))
+    u.picker(LARGE, "Projects", "", list, "", p.muted)
+}
+
+priv fn Ui.name_lines(u: Ui, title: str) -> Vec<Line> {
+    let p = u.palette()
+    let out: Vec<Line> = [line(title, p.text), blank()]
+    for l in text_box(p, u.app.modal.fields[0], true, "", 1, MEDIUM - 4) { out.push(l.clone()) }
+    out
+}
+
+/// A labelled text box.
+priv fn Ui.text_field(u: Ui, mut out: Vec<Line>, part: u64, label: str, shown: str, hint: str, rows: i64, width: i64) {
+    let p = u.palette()
+    let active = u.app.modal.part == part
+    if label != "" { out.push(line(label, if active { p.text } else { p.muted })) }
+    let f = if active { u.app.modal.fields[part].clone() } else { aimux.state.field(shown) }
+    for l in text_box(p, f, active, hint, rows, width - 4) { out.push(l.clone()) }
+}
+
+/// The part of a list a form shows under its field: `rows` options, the selection last in view.
+priv fn Ui.options(u: Ui, mut out: Vec<Line>, items: Vec<Vec<Line>>, rows: i64, none: str) {
+    let end = out.len() + rows.to_u64()
+    if items.len() == 0 { out.push(line(none, u.themes.palette.muted)) }
+    let from = std.num.max(0, u.app.modal.selected.to_i64() - rows + 1).to_u64()
+    for i in from..items.len() {
+        for l in items[i] { if out.len() < end { out.push(l.clone()) } }
+    }
+    while out.len() < end { out.push(blank()) }
+}
+
+priv fn Ui.create_project_lines(mut u: Ui, width: i64) -> Vec<Line> {
+    let p = u.palette()
+    let out: Vec<Line> = [line("Create project", p.text), blank()]
+    let query = u.app.modal.fields[0].text.clone()
+    let chosen = u.app.modal.path.clone()
+    u.text_field(mut out, 0, "Search projects", if chosen is .Some(path) { u.short_path(path) } else { query }, "Type a project name...", 1, width)
+    if u.app.modal.part == 0 {
+        out.push(blank())
+        let items: Vec<Vec<Line>> = []
+        for i in 0..u.app.modal.directories.len() {
+            let d = u.app.modal.directories[i].clone()
+            let lead = match d.kind {
+                .Repo => bit("\u{e702}", p.text),
+                .Worktree => bit("\u{e728}", p.warning),
+                .Folder => bit("\u{f07c}", p.info),
+            }
+            items.push(item(p, i, i == u.app.modal.selected, ItemText { lead: .Some(lead), title: [bit(u.short_path(d.path), p.muted)] }))
+        }
+        u.options(mut out, items, 8, if query.len() > 0 { "No matches" } else { "Type a project name to search..." })
+    }
+    out.push(blank())
+    u.text_field(mut out, 1, "Project name", u.app.modal.fields[1].text, "", 1, width)
+    out
+}
+
+priv fn Ui.create_workspace_lines(mut u: Ui, width: i64) -> Vec<Line> {
+    let p = u.palette()
+    let out = u.heading("New workspace", "What do you want to work on? Names the workspace and its branch, and is sent to the assistant.", width)
+    out.push(blank())
+    u.text_field(mut out, 0, "", u.app.modal.fields[0].text, "Describe the task, or leave empty for a bare workspace...", 5, width)
+    if u.app.modal.problem is .Some(why) { for l in paragraph(why, p.error, width - 4) { out.push(l.clone()) } }
+    out.push(blank())
+    let base = if u.app.modal.base != "" { u.app.modal.base.clone() } else { "current branch" }
+    u.text_field(mut out, 1, "Base (fork from)", base, "branch or workspace to fork from...", 1, width)
+    if u.app.modal.part == 1 {
+        out.push(blank())
+        let items: Vec<Vec<Line>> = []
+        let bases = u.app.bases()
+        for i in 0..bases.len() {
+            let t = ItemText { lead: .Some(bit("\u{e702}", p.muted)), title: [bit(bases[i].name, p.muted)] }
+            if bases[i].workspace is .Some(name) {
+                t.lead = .Some(bit("\u{e728}", p.warning))
+                t.under.push(bit("workspace: $name", p.muted))
+            }
+            items.push(item(p, i, i == u.app.modal.selected, move t))
+        }
+        u.options(mut out, items, 6, "No branches found")
+    }
+    out
+}
+
+priv fn preview(content: str) -> str {
+    let flat = std.text.join(content.split_whitespace(), " ")
+    if std.text.char_count(flat) <= 60 { return flat }
+    let at: u64 = 0
+    for _ in 0..57 { at = grapheme_end(flat, at) }
+    "${flat[0..at]}..."
+}
+
+priv fn Ui.snippet_picker_lines(mut u: Ui, width: i64) -> Vec<Line> {
+    let p = u.palette()
+    let list = List {}
+    let shown = u.app.matching_snippets(u.app.modal.text())
+    for i in 0..shown.len() {
+        if i > 0 { list.lines.push(blank()) }
+        let active = i == u.app.modal.selected
+        let s = u.app.snippets[shown[i]].clone()
+        let title: Vec<Bit> = [Bit { text: s.name.clone(), ink: p.muted, attr: BOLD }]
+        let trigger = s.trigger.clone() ?? ""
+        if trigger != "" { title.push(bit(" :$trigger", p.muted)) }
+        if s.is_pinned() { title.push(bit(" [config]", p.muted)) }
+        let lines = item(p, i, active, ItemText { title: move title, under: [bit(preview(s.content), p.muted)] })
+        if !s.is_pinned() { commands(p, i, active, mut lines, true, true) }
+        list.add(active, lines)
+    }
+    let none = if u.app.modal.text() != "" { "No matching snippets." } else { "No snippets yet. Add them under [[snippets]] in aimux.toml." }
+    u.picker(width, "Snippets", none, list, u.app.modal.problem ?? "", p.error)
+}
+
+priv fn Ui.snippet_editor_lines(mut u: Ui, width: i64) -> Vec<Line> {
+    let p = u.palette()
+    let out: Vec<Line> = [line(if u.app.modal.about is .Some(_) { "Edit snippet" } else { "Create snippet" }, p.text)]
+    let labels = ["Name", "Trigger (optional)", "Content"]
+    for i in 0..labels.len {
+        out.push(blank())
+        u.text_field(mut out, i, labels[i], u.app.modal.fields[i].text, "", 1, width)
+    }
+    out
+}
+
+priv fn Ui.theme_picker_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let list = List {}
+    let shown = u.themes.matching(u.app.modal.text())
+    u.app.modal.count = shown.len()
+    let picked = if shown.len() == 0 { 0 } else { std.num.min(u.app.modal.selected, shown.len() - 1) }
+    for i in 0..shown.len() {
+        let t = ItemText { title: [bit(aimux.theme.display_name(shown[i]), p.muted)] }
+        if shown[i] == u.theme_before { t.right.push(bit("current", p.primary)) }
+        list.add(i == picked, item(p, i, i == picked, move t))
+    }
+    let footer = "transparent ${if u.themes.transparent { "on" } else { "off" }} (ctrl-t) · mode ${if u.themes.light { "light" } else { "dark" }} (ctrl-l)"
+    if shown.len() > 0 { footer = "${picked + 1}/${shown.len()} · $footer" }
+    u.picker(MEDIUM, "Select theme", "No themes available.", list, footer, p.muted)
+}
+
+/// The bindings the help lists: those of its scope, filtered.
+pub fn Ui.help_rows(u: Ui) -> Vec<aimux.input.Described> {
+    let out: Vec<aimux.input.Described> = []
+    let filter = u.app.modal.text()
+    for d in aimux.input.help(u.config.keymaps, u.app.modal.scope) {
+        if aimux.state.has_text("${d.description}\n${d.mode}\n${d.keys}", filter) { out.push(d.clone()) }
+    }
+    out
+}
+
+priv fn Ui.help_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let list = List {}
+    let rows = u.help_rows()
+    u.app.modal.count = rows.len()
+    let group = ""
+    for i in 0..rows.len() {
+        let label = rows[i].mode.clone()
+        if label != group {
+            if i > 0 { list.lines.push(blank()) }
+            list.lines.push(line(" $label", p.muted))
+            group = label
+        }
+        let active = i == u.app.modal.selected
+        list.add(active, item(p, i, active, ItemText { title: [bit(rows[i].description, p.muted)], right: [bit(rows[i].keys, p.muted)] }))
+    }
+    let title = if u.app.modal.scope is .Some(mode) { "${aimux.input.mode_label(mode)} — keybindings" } else { "Keybindings" }
+    let none = if u.app.modal.text() != "" { "No matching bindings." } else { "No bindings registered." }
+    u.picker(LARGE, title, none, list, "", p.muted)
+}
+
+/// The branch of a workspace, or its name when it has none.
+pub fn workspace_label(w: aimux.catalog.WorkspaceRecord) -> str {
+    let branch = w.branch.clone() ?? ""
+    if branch != "" { branch } else { w.name.clone() }
+}
+
+pub fn Ui.label_of(u: Ui, id: str) -> str {
+    if u.app.find_workspace(id) is .Some((_, w)) { workspace_label(w) } else { "workspace" }
+}
+
+priv fn Ui.drift_of(u: Ui, id: str) -> Drift {
+    for (key, d) in u.drift { if key == id { return d } }
+    Drift {}
+}
+
+priv fn count_of(counts: Vec<(str, u64)>, id: str) -> u64 {
+    for (key, n) in counts { if key == id { return n } }
+    0
+}
+
+priv fn Ui.move_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let source = u.app.modal.about.clone() ?? ""
+    let out: Vec<Line> = [line("Move ${u.label_of(source)} →", p.text), blank(), blank()]
+    let dirty: Vec<(str, u64)> = u.app.modal.dirty.clone() ?? []
+    let moves: Vec<str> = []
+    let ahead = u.drift_of(source).ahead
+    if ahead > 0 { moves.push("$ahead commit(s)") }
+    if count_of(dirty, source) > 0 { moves.push("${count_of(dirty, source)} uncommitted file(s)") }
+    if moves.len() > 0 { out.push(line("will move: ${std.text.join(moves, " · ")}", p.muted)) }
+    let targets = u.app.move_targets()
+    if targets.len() == 0 { out.push(line("No other workspace to move into.", p.muted)) }
+    for i in 0..targets.len() {
+        let label = workspace_label(targets[i])
+        if targets[i].source is .Primary { label.push(" (primary)") }
+        let d = u.drift_of(targets[i].id)
+        if d.ahead > 0 { label.push(" ↑${d.ahead}") }
+        if d.behind > 0 { label.push(" ↓${d.behind}") }
+        let title: Vec<Bit> = [bit(label, p.muted)]
+        if count_of(dirty, targets[i].id) > 0 { title.push(bit(" ●", p.warning)) }
+        for l in item(p, i, i == u.app.modal.selected, ItemText { title: move title }) { out.push(l.clone()) }
+    }
+    let on = u.app.modal.delete_source
+    out.push(blank())
+    out.push(blank())
+    out.push(Line { bits: [bit("delete source after move ", p.muted), bit(if on { "on" } else { "off" }, if on { p.warning } else { p.text })] })
+    out.push(blank())
+    for (key, what) in [("↵   ", "move into selected target"), ("d   ", "toggle delete source"), ("j/k ", "change target"), ("esc ", "cancel")] {
+        out.push(Line { bits: [bit(key, p.primary), bit("  $what", p.muted)] })
+    }
+    out
+}
+
+priv fn Ui.move_confirm_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let stash = u.app.modal.stash
+    let source = u.label_of(u.app.modal.about ?? "")
+    let target = u.label_of(u.app.modal.target)
+    let files = u.app.modal.files.clone()
+    let out: Vec<Line> = [line(if stash { "Target has conflicting changes" } else { "Move hit conflicts" }, p.text), blank()]
+    let why = if stash {
+        "$target has uncommitted changes that the move would overwrite:"
+    } else {
+        "Merging $source into $target conflicts in ${files.len()} file(s):"
+    }
+    for l in paragraph(why, p.text, MEDIUM - 4) { out.push(l.clone()) }
+    out.push(blank())
+    for i in 0..std.num.min(8, files.len()) { out.push(line(files[i], p.warning)) }
+    if files.len() > 8 { out.push(line("+${files.len() - 8} more", p.muted)) }
+    out.push(blank())
+    let ask = if stash {
+        "Stash them and continue? The stash is kept — recover with git stash pop."
+    } else {
+        "Keep conflict markers in $target for manual resolution? $source stays untouched either way."
+    }
+    for l in paragraph(ask, p.text, MEDIUM - 4) { out.push(l.clone()) }
+    out.push(blank())
+    let keys = if stash { "Enter / y to stash & move · Esc / n to cancel" } else { "Enter / y to keep markers · Esc / n to cancel" }
+    for l in paragraph(keys, p.muted, MEDIUM - 4) { out.push(l.clone()) }
+    out
+}
+
+priv fn Ui.delete_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let out = u.heading("Delete workspace?", u.label_of(u.app.modal.about ?? ""), MEDIUM)
+    out.push(blank())
+    if u.app.modal.reason != "" {
+        for l in paragraph(u.app.modal.reason, p.muted, MEDIUM - 4) { out.push(l.clone()) }
+        out.push(blank())
+    }
+    let .Some((_, loss)) = u.loss.clone() else {
+        out.push(line("${u.spinner()} Looking for work that would be lost…", p.muted))
+        out.push(blank())
+        out.push(line("Esc / n to cancel", p.muted))
+        return out
+    }
+    let lost: Vec<str> = []
+    match loss.files {
+        .None => lost.push("Git could not say what is uncommitted there."),
+        .Some(n) => if n > 0 { lost.push("$n uncommitted file${if n == 1 { "" } else { "s" }} will be lost.") },
+    }
+    match loss.commits {
+        .None => lost.push("Git could not say whether its commits are elsewhere."),
+        .Some(n) => if n > 0 { lost.push("$n commit${if n == 1 { "" } else { "s" }} on no other branch or remote will be lost with its branch.") },
+    }
+    for text in lost { for l in paragraph(text, p.warning, MEDIUM - 4) { out.push(l.clone()) } }
+    if lost.len() > 0 { out.push(blank()) }
+    out.push(line("Enter / y to delete · Esc / n to cancel", p.muted))
+    out
+}
+
+priv fn Ui.update_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let out = u.heading("Update available", "${u.app.modal.version} → ${u.app.modal.latest}", MEDIUM)
+    out.push(blank())
+    out.push(blank())
+    out.push(choices(p, [("Yes, update now", .Option { index: 0 }), ("No, skip this version", .Option { index: 1 })], u.app.modal.selected))
+    out
+}
+
+priv fn Ui.breaking_lines(u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let out = u.heading("Breaking update", "The terminal manager has to restart. Each tab comes back when you open it.", MEDIUM)
+    out.push(blank())
+    out.push(Line { bits: [bit("  Restart terminal manager", p.on_primary)], fill: .Some(p.primary), spot: .Some(.Option { index: 0 }) })
+    out.push(blank())
+    out.push(line("Enter to restart", p.muted))
+    out
+}

@@ -1,0 +1,152 @@
+namespace aimux.input
+
+priv fn read(s: str) -> Vec<Input> {
+    let r = Reader.new()
+    let out = r.feed(s[0..s.len()])
+    for i in r.settle() { out.push(i.clone()) }
+    out
+}
+
+priv fn chords(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in read(s) { if i is .Key { key } { out.push(key.chord.clone()) } }
+    out
+}
+
+priv fn sent(s: str) -> str {
+    let out = ""
+    for i in read(s) { if i is .Key { key } { out = "$out${for_program(key) ?? "(none)"}" } }
+    out
+}
+
+test "keys have one name however the terminal writes them" {
+    assert chords("jJ?é\r\t \x7f") == ["j", "J", "?", "é", "return", "tab", "space", "backspace"]
+    assert chords("\x0e\x1b[110;5u\x1b[27u\x1b[13;2u\x1b[13;5u") == ["C-n", "C-n", "escape", "S-return", "C-return"]
+    assert chords("\x1b[A\x1bOA\x1b[1;5C\x1b[Z\x1b[3~\x1b[97:65;2u") == ["up", "up", "C-right", "S-tab", "delete", "A"]
+    assert chords("\x1bb\x1b") == ["M-b", "escape"]
+    // Cmd belongs to the desktop, and locks are not modifiers.
+    assert chords("\x1b[99;9u") == [""] && chords("\x1b[99;69u") == ["C-c"]
+}
+
+test "a key cut in two waits for the rest" {
+    let r = Reader.new()
+    assert r.feed([0x1b]).len() == 0 && r.is_waiting()
+    assert r.feed([0x5b, 0x41])[0] is .Key { .. }
+    assert r.feed([0xc3]).len() == 0
+    let .Key { key } = r.feed([0xa9])[0] else { assert false; return }
+    assert key.text == "é"
+}
+
+test "pastes, focus, mouse and reports are told apart" {
+    let all = read("\x1b[200~a\nb\x1b[201~\x1b[I\x1b[<0;3;4M\x1b[<65;1;1M\x1b[<0;3;4m\x1b[=48;24;80;0;0t\x1b]11;rgb:00/00/00\x07\x1b[?62c")
+    assert all[0] == .Paste { text: "a\nb" }
+    assert all[1] == .Focus { on: true }
+    assert all[2] == .Mouse { mouse: Mouse { kind: .Down, x: 2, y: 3 } }
+    assert all[3] == .Mouse { mouse: Mouse { kind: .WheelDown, button: 1, x: 0, y: 0 } }
+    assert all[4] == .Mouse { mouse: Mouse { kind: .Up, x: 2, y: 3 } }
+    assert all[5] == .Resize { cols: 80, rows: 24 }
+    assert all[6] is .Report { .. } && all[7] is .Report { .. } && all.len() == 8
+}
+
+test "a program gets the keys it can read" {
+    assert sent("\x1b[99;5u") == "\x03" && sent("\x1b[27u") == "\x1b"
+    assert sent("\x1b[98;3u") == "\x1bb" && sent("\x1b[91;5u") == "\x1b" && sent("\x1b[32;5u") == "\x00"
+    assert sent("\x1b[13;2u") == "\x1b[13;2u" && sent("\x1b[1;5D") == "\x1b[1;5D"
+    assert sent("\x1b[99;9u") == "(none)"
+    let box = aimux.state.Rect { x: 10, y: 5, w: 20, h: 10 }
+    assert mouse_for_program(Mouse { kind: .Down, x: 10, y: 5 }, box) == .Some("\x1b[<0;1;1M")
+    assert mouse_for_program(Mouse { kind: .Drag, button: 0, x: 12, y: 6, ctrl: true }, box) == .Some("\x1b[<48;3;2M")
+    assert mouse_for_program(Mouse { kind: .Up, x: 29, y: 14 }, box) == .Some("\x1b[<3;20;10m")
+    assert mouse_for_program(Mouse { kind: .Up, x: 30, y: 14 }, box) == .None
+}
+
+test "sequences, the leader, timeouts and repeats" {
+    let k = aimux.keymaps.defaults()
+    let r = Resolver {}
+    r.enter(k, "navigation")
+    assert r.press("d", 0, 300) == .Pending && r.press("d", 0, 300) == .Action { action: "close-tab" }
+    assert r.press("d", 0, 300) == .Pending
+    // The key that breaks a sequence still does its own thing.
+    assert r.press("j", 0, 300) == .Action { action: "next-sidebar-item" }
+    assert r.press("C-w", 0, 300) == .Pending && r.pending == ["C-w"]
+    assert r.press("b", 0, 300) == .Action { action: "toggle-project-bar" }
+    assert r.press("z", 0, 300) == .Unbound
+    r.enter(k, "terminal-input")
+    assert r.press("C-w", 0, 300) == .Pending
+    assert r.press("H", 0, 300) == .Action { action: "resize-pane -1 vertical" }
+    assert r.press("H", 0, 300) == .Action { action: "resize-pane -1 vertical" }
+    assert r.press("x", 0, 300) == .Unbound && r.press("H", 0, 300) == .Unbound
+}
+
+test "keys that mean something alone wait for the timeout" {
+    let k = aimux.keymaps.defaults()
+    for m in mut k.modes { if m.id == "navigation" { m.bindings.push(aimux.keymaps.Binding { keys: "d", action: "quit" }) } }
+    let r = Resolver {}
+    r.enter(k, "navigation")
+    assert r.press("d", 1000, 300) == .Pending && r.deadline == .Some(1300)
+    assert r.expire(1200) == .Pending && r.expire(1300) == .Action { action: "quit" }
+}
+
+test "keys are written for people" {
+    assert show_keys(["C-w", "b"], "C-w") == "<leader> b"
+    assert show_chord("C-n", "") == "Ctrl+N" && show_chord("J", "") == "Shift+J" && show_chord("S-return", "") == "Shift+Enter"
+    assert show_chord("C-M-x", "") == "Ctrl+Alt+X" && show_chord("?", "") == "?" && show_chord("C-pagedown", "") == "Ctrl+Pagedown"
+    let k = aimux.keymaps.defaults()
+    let d = describe(k, "modal.help.filtering", true)
+    assert d.any { e => e.keys == "Ctrl+N / ↓" }
+    assert help(k, .Some("stats")).len() < help(k, .None).len()
+}
+
+priv fn line(text: str, wrapped: bool) -> aimux.ipc.Line { aimux.ipc.Line { spans: [aimux.ipc.Span { text: text.clone() }], wrapped } }
+priv fn rows(lines: Vec<aimux.ipc.Line>) -> Rows {
+    let r = Rows {}
+    r.see(aimux.ipc.Screen { lines: lines.clone(), viewport_y: 10 })
+    r
+}
+priv fn at(row: i64, col: i64) -> Cell { Cell { row, col } }
+
+test "selected text is what the program wrote" {
+    let r = rows([line("echo hel", false), line("lo world", true), line("next    ", false)])
+    assert r.text(Span { start: at(10, 0), end: at(12, 8) }) == "echo hello world\nnext"
+    let padded = rows([line("a       ", false), line("one  two", false), line("  x     ", true)])
+    assert padded.text(Span { start: at(10, 0), end: at(10, 8) }) == "a"
+    // Rows nobody saw copy as empty lines.
+    assert padded.text(Span { start: at(12, 2), end: at(14, 1) }) == "  x\n\n".trim_start()
+}
+
+test "a word and a line follow a fold" {
+    let r = rows([line("see http", false), line("s://x.io", true), line("/ ok    ", true), line("other   ", false)])
+    let word = r.around(at(11, 3), .Word)
+    assert word == Span { start: at(10, 4), end: at(12, 1) } && r.text(word) == "https://x.io/"
+    assert r.around(at(12, 1), .Word) == Span { start: at(12, 1), end: at(12, 2) }
+    assert r.around(at(11, 0), .Line) == Span { start: at(10, 0), end: at(12, 8) }
+    let two = rows([line("one two", false)])
+    assert two.text(two.around(at(10, 5), .Word).join(two.around(at(10, 0), .Char))) == "one two"
+    let s = Span { start: at(5, 4), end: at(7, 3) }
+    assert s.columns(4, 8) == .None && s.columns(5, 8) == .Some((4, 8)) && s.columns(6, 8) == .Some((0, 8)) && s.columns(7, 8) == .Some((0, 3))
+}
+
+test "quick clicks on one place add up" {
+    let c = Clicks {}
+    assert c.press(5, 5, 1000) == 1 && c.press(6, 5, 1100) == 2 && c.press(6, 5, 1200) == 3 && c.press(6, 5, 1300) == 1
+    assert c.press(6, 6, 1310) == 1 && c.press(6, 6, 2000) == 1
+}
+
+test "a trigger is noticed when typed, not when pasted" {
+    let snippets: Vec<aimux.catalog.SnippetRecord> = [aimux.catalog.SnippetRecord { id: "1", name: "Sig", content: "x", trigger: .Some("sig") }]
+    let t = Trigger {}
+    let now: i64 = 0
+    let hit: Option<(u64, u64)> = .None
+    for ch in [";", "s", "i", "g", " "] { now += 50; hit = t.press(ch, ";", snippets, now) }
+    assert hit == .Some((0, 4))
+    for ch in [";", "s", "i", "g", " "] { now += 1; hit = t.press(ch, ";", snippets, now) }
+    assert hit == .None
+}
+
+test "snippets fill in their variables" {
+    let now: Vec<str> = ["2026", "05", "19", "07", "05", "09"]
+    assert expand("{{date}} {{ date:DD/MM HH:mm:ss }} {{cwd}} {{who}} {{{x}}", [("cwd", "/w"), ("x", "1")], now).0 == "2026-05-19 19/05 07:05:09 /w {{who}} {1"
+    assert expand("a \"$$|\" $$|b", [], now) == ("a \"\" b", 3)
+    assert expand("foo", [], now).1 == 3
+    assert asks_for("hi {{ clipboard }}", "clipboard") && !asks_for("hi", "clipboard") && asks_for("{{date:YYYY}}", "date")
+}

@@ -1,0 +1,60 @@
+/// Elements picked in the browser, on their way to the prompt of the tab the user chose there.
+namespace aimux.ui
+
+/// How long its tab may take to be there, and to say that it takes pastes.
+const ARRIVAL_MS: i64 = 8000
+
+pub struct Arriving {
+    pub tab: str,
+    pub project: str,
+    pub workspace: Option<str>,
+    pub picture: str,
+    pub text: str,
+    pub until: i64,
+    /// Its project was asked for.
+    pub fetched: bool = false,
+}
+
+fn Ui.hear_element(mut u: Ui, payload: str) {
+    let v = std.json.Value.parse(payload) ?? { return }
+    u.arriving.push(Arriving {
+        tab: aimux.json.get_text(v, "tabId") ?? "", project: aimux.json.get_text(v, "projectId") ?? "", workspace: aimux.json.get_text(v, "workspaceId"),
+        picture: aimux.json.get_text(v, "picture") ?? "", text: aimux.json.get_text(v, "text") ?? "", until: u.now + ARRIVAL_MS,
+    })
+    u.bring_elements()
+}
+
+/// Shows the tab of the first one, and hands it over once the tab can take it.
+fn Ui.bring_elements(mut u: Ui) {
+    while u.arriving.len() > 0 {
+        let tab = u.arriving[0].tab.clone()
+        let late = u.now >= u.arriving[0].until
+        let at = u.app.tab_index(tab)
+        if at is .None && !late {
+            if !u.arriving[0].fetched {
+                u.arriving[0].fetched = true
+                let project = u.arriving[0].project.clone()
+                let workspace = u.arriving[0].workspace.clone()
+                u.open_project(project, workspace)
+                continue
+            }
+            return
+        }
+        if at is .Some(i) { if !late && !u.app.tabs[i].modes.bracketed_paste { return } }
+        let .Some(one) = u.arriving.try_remove(0) else { return }
+        let .Some(i) = at else { u.toast(.Warning, "The tab for the picked element is gone"); continue }
+        if u.no_taker(.Some(tab.clone())) is .Some(why) { u.toast(.Warning, "Not attached: $why"); continue }
+        u.app.open_tab(tab)
+        // A line's end is Enter to a program that does not know a paste.
+        let text = if u.app.tabs[i].modes.bracketed_paste { one.text.clone() } else { one.text.replace("\n", " ") }
+        u.hand_over(tab, if one.picture == "" { [] } else { [one.picture.clone()] }, text)
+    }
+}
+
+fn Ui.copy_pairing(mut u: Ui) needs { Local } {
+    let .Some(p) = aimux.picker.read_pairing() else { u.toast(.Warning, "The extension cannot connect; 'aimux picker pair' says why"); return }
+    let text = p.code()
+    u.todo.push(.Host { bytes: terminal.clip_seq(text) })
+    u.start(.Copy { text })
+    u.toast(.Info, "Paste it in the options of the extension")
+}

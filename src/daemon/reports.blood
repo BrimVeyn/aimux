@@ -1,0 +1,144 @@
+/// What the daemon finds out about the work in the tabs and reports to the UIs: the servers they run, and the turns to look at.
+namespace aimux.daemon
+
+/// How long a question about the servers may wait for one that is slow to say what it speaks.
+const PATIENCE_NS: u64 = 1500000000
+
+/// The needs of whatever a client's request may set off.
+bundle Serving = { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Random, std.sys.Process }
+
+/// Answers a client that asks for what the daemon reports.
+fn Server.consult(mut s: Server, i: u64, id: str, verb: str, payload: str) needs { Serving } fails { Denied } {
+    let me = s.clients[i].serial
+    let now = std.sys.Clock.now()
+    match verb {
+        "servers" => {
+            s.look_at_board(now)
+            s.clients[i].busy = true
+            s.board_asked.push((me, id.clone(), now + PATIENCE_NS))
+            s.settle_board(now)
+        }
+        "ready" => s.answer(me, id, .Result { json: "{\"ready\":${s.turns_said}}" })
+        "ready:dismiss" => {
+            s.turns.dismiss(aimux.json.get_text(std.json.Value.parse(payload) ?? .Null, "tabId") ?? "")
+            s.follow_turns()
+            s.answer(me, id, .Ok)
+        }
+        "picker" => s.answer(me, id, .Result { json: s.picker_status() })
+        "picker:renew" => {
+            s.renew_pairing()
+            s.answer(me, id, .Result { json: s.picker_status() })
+        }
+        // The settings were changed: those that are the daemon's to follow are read again.
+        "settings" => {
+            s.read_settings()
+            s.answer(me, id, .Ok)
+        }
+        _ => deny("this daemon does not know about: $verb")?
+    }
+}
+
+/// Tells a UI that just attached what there is to know.
+fn Server.brief(mut s: Server, client: u64) needs { Serving } {
+    let .Some(i) = s.client(client) else { return }
+    if s.clients[i].thin { return }
+    // It started with the configuration as it is now.
+    s.read_settings()
+    for (name, payload) in [("servers", s.board_said.clone()), ("ready", s.turns_said.clone())] {
+        let event: aimux.ipc.Event = .Report { name: name.clone(), payload: payload.clone() }
+        aimux.protocol.push_frame(mut s.clients[i].outbox, event.to_json())
+    }
+}
+
+// Servers ---------------------------------------------------------------------------------------
+
+/// Nobody looks at the servers for nobody.
+fn Server.board_is_wanted(s: Server) -> bool { s.board_asked.len() > 0 || s.board.is_asking() || (s.registry.tabs.len() > 0 && s.has_ui()) }
+
+fn Server.look_at_board(mut s: Server, now: u64) needs { aimux.paths.Posix, std.sys.Fs, std.sys.Net } {
+    s.board.look([t.id.clone() for t in s.registry.tabs], now)
+}
+
+/// Looks again when it is time, and passes on what changed.
+fn Server.look_at_servers(mut s: Server, now: u64) needs { Serving } {
+    if !s.board_is_wanted() || now < s.board.next_due() { return }
+    let closed: Vec<i32> = []
+    s.board.tick(now, mut closed)
+    for fd in closed { let _ = s.watched.remove(fd) }
+    if s.board.is_due(now) && s.registry.tabs.len() > 0 { s.look_at_board(now) }
+    s.settle_board(now)
+}
+
+/// `false` when `fd` is none of the questions to a server.
+fn Server.hear_probe(mut s: Server, fd: i32) -> bool needs { Serving } {
+    let closed: Vec<i32> = []
+    if !s.board.on_ready(fd, mut closed) { return false }
+    for one in closed { let _ = s.watched.remove(one) }
+    s.settle_board(std.sys.Clock.now())
+    true
+}
+
+/// The servers with what is known of their tabs, as JSON.
+priv fn Server.board_json(s: Server) -> str {
+    let all: Vec<aimux.servers.Server> = []
+    for x in s.board.servers {
+        let .Some(at) = s.registry.find(x.tab) else { continue }
+        let one = x.clone()
+        one.project = s.registry.tabs[at].project.clone()
+        one.workspace = s.registry.tabs[at].workspace_id.clone()
+        one.title = s.registry.tabs[at].title.clone() ?? ""
+        all.push(move one)
+    }
+    aimux.servers.name_addresses(mut all)
+    aimux.ipc.json_list([x.to_json() for x in all])
+}
+
+/// Tells the UIs when the servers are not what they were, and those that asked once all is known.
+priv fn Server.settle_board(mut s: Server, now: u64) needs { Serving } {
+    let json = s.board_json()
+    if json != s.board_said {
+        s.board_said = json.clone()
+        s.tell(.Uis, .Report { name: "servers", payload: json.clone() })
+    }
+    let i: u64 = 0
+    while i < s.board_asked.len() {
+        if s.board.is_asking() && now < s.board_asked[i].2 { i += 1; continue }
+        let .Some((client, request, _)) = s.board_asked.try_remove(i) else { return }
+        s.answer(client, request, .Result { json: "{\"servers\":$json}" })
+        s.serve_client(client)
+    }
+}
+
+// Turns -----------------------------------------------------------------------------------------
+
+fn Server.read_settings(mut s: Server) needs { Serving } {
+    let c = aimux.config.load()
+    s.turns.set_enabled(c.flag("readyToTest.enabled"))
+    s.set_picker(c.flag("webPicker.enabled"))
+    s.follow_turns()
+}
+
+/// An assistant starts working; `told` when it says so itself.
+fn Server.turn_begins(mut s: Server, tab: str, told: bool) needs { Serving } {
+    if !s.turns.enabled { return }
+    let .Some(at) = s.registry.find(tab) else { return }
+    if s.registry.tabs[at].assistant == "terminal" { return }
+    if s.turns.is_open(tab) && !told { return }
+    let project = s.registry.tabs[at].project.clone()
+    let workspace = s.registry.tabs[at].workspace_id.clone()
+    for p in aimux.catalog.load_projects().projects {
+        if p.id != project { continue }
+        let path = if p.workspace(workspace.clone() ?? "") is .Some(w) { w.path.clone() } else { p.project_path.clone() ?? "" }
+        s.turns.begin(tab, project, workspace, path, told)
+        return
+    }
+}
+
+/// Takes in what the turns changed, and tells the UIs.
+fn Server.follow_turns(mut s: Server) needs { Serving } {
+    s.turns.tick()
+    let json = aimux.ipc.json_list([c.to_json() for c in s.turns.cards])
+    if json == s.turns_said { return }
+    s.turns_said = json.clone()
+    s.tell(.Uis, .Report { name: "ready", payload: json })
+}

@@ -1,0 +1,153 @@
+/// Remarks on a picture: numbers drawn on a copy of it, and the text that goes with them.
+namespace aimux.captures
+
+/// A place on a picture, as shares of its width and height, and what is said of it. With a size it is a
+/// rectangle, `x` and `y` being its corner.
+@derive(Eq, Show)
+pub struct Mark {
+    pub x: f64,
+    pub y: f64,
+    pub text: str,
+    pub w: f64 = 0.0,
+    pub h: f64 = 0.0,
+}
+
+pub fn Mark.is_zone(m: Mark) -> bool { m.w > 0.0 && m.h > 0.0 }
+
+/// Digits of 5 by 7 dots, a row to a byte.
+const DIGITS: [[u8; 7]; 10] = [
+    [14, 17, 19, 21, 25, 17, 14], [4, 12, 4, 4, 4, 4, 14], [14, 17, 1, 2, 4, 8, 31], [31, 2, 4, 2, 1, 17, 14], [2, 6, 10, 18, 31, 2, 2],
+    [31, 16, 30, 1, 1, 17, 14], [6, 8, 16, 30, 17, 17, 14], [31, 1, 2, 4, 8, 8, 8], [14, 17, 17, 14, 17, 17, 14], [14, 17, 17, 15, 1, 2, 12],
+]
+/// White on red in a dark edge in a light one: whatever is behind, one of the two stands out.
+const FILL: [u8; 3] = [214, 40, 57]
+const DARK: [u8; 3] = [20, 20, 20]
+const LIGHT: [u8; 3] = [255, 255, 255]
+/// Smaller pictures are enlarged, or the numbers would hide them.
+const SMALLEST: u64 = 480
+
+/// Draws the numbers 1, 2, 3… of the marks: each on a disc beside its place, with a line to it, or on the corner
+/// of the frame around it.
+pub fn draw_marks(move p: image.Image, marks: Vec<Mark>) -> image.Image {
+    let (w, h) = (p.w.to_i64(), p.h.to_i64())
+    let r = std.num.clamp(std.num.max(w, h) / 60, 13, 60)
+    for i in 0..marks.len() {
+        let x = std.num.clamp((marks[i].x * w.to_f64()).to_i64(), 0, w - 1)
+        let y = std.num.clamp((marks[i].y * h.to_f64()).to_i64(), 0, h - 1)
+        if marks[i].is_zone() {
+            let right = std.num.clamp(((marks[i].x + marks[i].w) * w.to_f64()).to_i64(), x, w - 1)
+            let bottom = std.num.clamp(((marks[i].y + marks[i].h) * h.to_f64()).to_i64(), y, h - 1)
+            // The disc stays whole at the edges.
+            let cx = std.num.clamp(x, std.num.min(r, w / 2), std.num.max(w - 1 - r, w / 2))
+            let cy = std.num.clamp(y, std.num.min(r, h / 2), std.num.max(h - 1 - r, h / 2))
+            for (grow, ink) in [(r / 4 + 2, LIGHT), (r / 8 + 1, DARK), (0, FILL)] {
+                frame(mut p, (x, y, right, bottom), (r / 7 + 1 + grow) / 2, ink)
+                disc(mut p, cx, cy, r + grow, ink)
+            }
+            number(mut p, cx, cy, r, i + 1)
+            continue
+        }
+        // Beside it, on the side with room.
+        let cx = if x > r * 3 { x - r * 2 } else { x + r * 2 }
+        let cy = if y > r * 3 { y - r * 2 } else { y + r * 2 }
+        for (grow, ink) in [(r / 4 + 2, LIGHT), (r / 8 + 1, DARK), (0, FILL)] {
+            stroke(mut p, x, y, cx, cy, r / 7 + 1 + grow, ink)
+            disc(mut p, x, y, r / 3 + grow, ink)
+            disc(mut p, cx, cy, r + grow, ink)
+        }
+        number(mut p, cx, cy, r, i + 1)
+    }
+    p
+}
+
+priv fn put(mut p: image.Image, x: i64, y: i64, ink: [u8; 3]) {
+    if x < 0 || y < 0 || x >= p.w.to_i64() || y >= p.h.to_i64() { return }
+    let i = (y.to_u64() * p.w.to_u64() + x.to_u64()) * 4
+    for k in 0..3 { p.pixels[i + k] = ink[k] }
+    p.pixels[i + 3] = 255
+}
+
+priv fn disc(mut p: image.Image, cx: i64, cy: i64, r: i64, ink: [u8; 3]) {
+    for y in 0 - r..r + 1 { for x in 0 - r..r + 1 { if x * x + y * y <= r * r + r { put(mut p, cx + x, cy + y, ink) } } }
+}
+
+priv fn stroke(mut p: image.Image, x0: i64, y0: i64, x1: i64, y1: i64, thick: i64, ink: [u8; 3]) {
+    let steps = std.num.max(1, std.num.max(if x1 > x0 { x1 - x0 } else { x0 - x1 }, if y1 > y0 { y1 - y0 } else { y0 - y1 }))
+    for s in 0..steps + 1 { disc(mut p, x0 + (x1 - x0) * s / steps, y0 + (y1 - y0) * s / steps, thick / 2, ink) }
+}
+
+/// The edges of a rectangle, `half` a line's width to each side of them.
+priv fn frame(mut p: image.Image, at: (i64, i64, i64, i64), half: i64, ink: [u8; 3]) {
+    let (left, top, right, bottom) = at
+    for y in top - half..bottom + half + 1 {
+        for x in left - half..right + half + 1 {
+            if x > left + half && x < right - half && y > top + half && y < bottom - half { continue }
+            put(mut p, x, y, ink)
+        }
+    }
+}
+
+priv fn number(mut p: image.Image, cx: i64, cy: i64, r: i64, n: u64) {
+    let text = "$n"
+    let count = text.len().to_i64()
+    // As large as the disc holds, in whole dots.
+    let dot = std.num.max(1, std.num.min(r * 13 / 10 / 7, r * 17 / 10 / (count * 6 - 1)))
+    let left = cx - (count * 6 - 1) * dot / 2
+    let top = cy - 7 * dot / 2
+    for i in 0..text.len() {
+        let rows = DIGITS[(text.byte(i) - '0').to_u64()]
+        for y in 0..7i64 {
+            for x in 0..5i64 {
+                if rows[y.to_u64()] >> (4 - x).to_u8() & 1 == 0 { continue }
+                for dy in 0..dot { for dx in 0..dot { put(mut p, left + (i.to_i64() * 6 + x) * dot + dx, top + y * dot + dy, LIGHT) } }
+            }
+        }
+    }
+}
+
+/// A copy of a picture with its marks drawn on. The picture itself is only read.
+pub fn marked_copy(path: str, marks: Vec<Mark>)-> Result<str, str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix }
+{
+    let name = spoken(std.path.file_name(path) ?? path)
+    let whole = read_picture(path) ?? { return .Err("$name could not be read as a picture") }
+    let long = std.num.max(whole.w, whole.h).to_u64()
+    if long < SMALLEST {
+        let by = std.num.max(2, SMALLEST / std.num.max(1, long)).to_u32()
+        let larger: Option<image.Image> = try image.resize_with_cap(whole, whole.w * by, whole.h * by, 100000000)
+        if larger is .Some(l) { whole = move l }
+    }
+    let png: Option<Vec<u8>> = try image.png_encode(draw_marks(move whole, marks))
+    let bytes = png ?? { return .Err("$name could not be drawn on") }
+    let to = new_path("comment", ".png")
+    try { std.sys.Fs.write_atomic(to, bytes.view_of())? } catch { std.sys.IoError { .. } => return .Err("$to could not be written") }
+    aimux.paths.chmod(to, 384)
+    .Ok(to)
+}
+
+/// The pixels of a picture of any kind the machine can read.
+pub fn read_picture(path: str) -> Option<image.Image> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, aimux.paths.Posix } {
+    let caps = image.Caps { max_pixels: 100000000 }
+    let read: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, 134217728)
+    let bytes = read ?? { return .None }
+    let made: Option<image.Image> = try image.decode(bytes.view_of(), caps)
+    if made is .Some(p) { return .Some(p) }
+    let copy = new_path("copy", ".png")
+    if !as_png(path, copy, 0) { return .None }
+    let again: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(copy, 134217728)
+    std.sys.Fs.remove(copy) ?? ()
+    let png = again ?? { return .None }
+    let out: Option<image.Image> = try image.decode(png.view_of(), caps)
+    out
+}
+
+/// What goes in the prompt with the copies: each remark under the number drawn for it.
+pub fn about_marks(all: Vec<Vec<Mark>>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..all.len() {
+        if all[i].len() == 0 { continue }
+        let said: Vec<str> = ["(${n + 1}${if all[i][n].is_zone() { ", the framed area" } else { "" }}) ${if all[i][n].text.trim() == "" { "look here" } else { spoken(all[i][n].text.trim()) }}" for n in 0..all[i].len()]
+        parts.push("${if all.len() == 1 { "My remarks, by the numbers drawn on the image" } else { "Image ${i + 1}, by the numbers drawn on it" }}: ${std.text.join(said, "; ")}.")
+    }
+    std.text.join(parts, " ")
+}

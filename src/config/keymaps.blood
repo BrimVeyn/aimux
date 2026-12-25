@@ -1,0 +1,246 @@
+/// Which keys do what, by mode.
+namespace aimux.keymaps
+
+/// An action is its name and its arguments, separated by spaces: `resize-sidebar -2`. A name with a
+/// dot is one a plugin of 1.x had.
+@derive(Eq, Show)
+pub struct Binding {
+    /// As written, for showing; `chords` is the canonical form to match on.
+    pub keys: str,
+    pub action: str,
+    /// Empty for one the help leaves out.
+    pub description: str = "",
+    /// Works again without the leader for as long as the timeout runs.
+    pub repeatable: bool = false,
+    /// The name of the group it is listed under.
+    pub group: str = "",
+}
+
+@derive(Eq, Show)
+pub struct Mode {
+    pub id: str,
+    pub bindings: Vec<Binding> = [],
+    /// A key nobody bound is typed into the field being edited.
+    pub passthrough: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct Keymaps {
+    pub leader: str,
+    /// How long the next key of a sequence may take, in milliseconds.
+    pub timeout: u64,
+    pub modes: Vec<Mode>,
+}
+
+pub fn defaults() -> Keymaps {
+    let modes: Vec<Mode> = []
+    for d in DEFAULTS {
+        let at = modes.len()
+        for i in 0..modes.len() { if modes[i].id == d.0 { at = i } }
+        if at == modes.len() { modes.push(Mode { id: d.0.clone() }) }
+        modes[at].bindings.push(Binding { keys: d.1.clone(), action: d.2.clone(), description: d.3.clone(), repeatable: d.4 })
+    }
+    for m in mut modes {
+        for p in PASSTHROUGH { if p == m.id { m.passthrough = true } }
+    }
+    Keymaps { leader: "<C-w>", timeout: 300, modes: move modes }
+}
+
+pub fn Keymaps.mode(k: Keymaps, id: str) -> Option<Mode> {
+    for m in k.modes { if m.id == id { return .Some(m.clone()) } }
+    .None
+}
+
+/// The leader in canonical form.
+pub fn Keymaps.leader_chord(k: Keymaps) -> str { aimux.chords.parse(k.leader, .None).get_cloned(0) ?? "C-w" }
+
+/// The key presses of a binding, with the leader in place.
+pub fn Keymaps.chords(k: Keymaps, b: Binding) -> Vec<str> { aimux.chords.parse(b.keys, .Some(k.leader_chord())) }
+
+/// Two spellings of the same keys, such as `<leader>b` and `<Leader>b`, are one binding.
+priv fn same_keys(a: str, b: str) -> bool { aimux.chords.parse(a, .None) == aimux.chords.parse(b, .None) }
+
+/// Puts the `[keymaps]` table over `k`. Answers what was wrong, as a path in the file and a reason.
+pub fn overlay(mut k: Keymaps, table: toml.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Table { entries } = table else {
+        out.push(("keymaps", "must be a table"))
+        return out
+    }
+    for e in entries {
+        let path = "keymaps.${e.key}"
+        match e.key {
+            "leader" => {
+                if e.value is .Str { v: keys } && aimux.chords.problem(keys) is .None
+                    && aimux.chords.parse(keys, .None).len() == 1 && std.text.ascii_lower_str(keys) != "<leader>" {
+                    k.leader = keys.clone()
+                } else {
+                    out.push((path, "must be a single key such as \"<C-w>\""))
+                }
+            }
+            "timeout" => {
+                if e.value is .Int { v: ms } && ms > 0 {
+                    k.timeout = ms.to_u64()
+                } else {
+                    out.push((path, "must be a number of milliseconds above 0"))
+                }
+            }
+            _ => read_mode(mut k, mut out, e.key, path, e.value)
+        }
+    }
+    out
+}
+
+priv fn known_mode(id: str) -> bool {
+    // Modes only plugins used: keys left over from 1.x are no mistake.
+    if id.starts_with("plugin.") || id == "modal.plugin-input" || id == "modal.setting-keybind" { return true }
+    for d in DEFAULTS { if d.0 == id { return true } }
+    false
+}
+
+/// Reads `[keymaps.<id>]`. A table inside that is not a binding is a mode further down: the names of
+/// modes have dots, and TOML reads an unquoted dot as nesting.
+priv fn read_mode(mut k: Keymaps, mut out: Vec<(str, str)>, id: str, path: str, table: toml.Value) {
+    let .Table { entries } = table else {
+        out.push((path.clone(), "must be a table of keys: [keymaps.$id]"))
+        return
+    }
+    let warned = false
+    for e in entries {
+        let at = "$path.${e.key}"
+        if e.value is .Table { .. } && e.value.get("action") is .None {
+            read_mode(mut k, mut out, "$id.${e.key}", at, e.value)
+            continue
+        }
+        if !known_mode(id) {
+            if !warned { out.push((path.clone(), "is not a mode${near_mode(id)}")) }
+            warned = true
+            continue
+        }
+        let m = mode_index(mut k, id)
+        if e.key == "passthrough" && e.value is .Bool { v: on } {
+            k.modes[m].passthrough = on
+            continue
+        }
+        if aimux.chords.problem(e.key) is .Some(why) {
+            out.push((at, why))
+            continue
+        }
+        match read_binding(e.key, e.value) {
+            .Err(why) => out.push((at, why.clone()))
+            .Ok(found) => {
+                k.modes[m].unmap(e.key)
+                if found is .Some(b) { k.modes[m].bindings.push(b.clone()) }
+            }
+        }
+    }
+}
+
+priv fn near_mode(id: str) -> str {
+    let best: str = ""
+    let score: u64 = 5
+    for d in DEFAULTS {
+        if std.text.damerau_levenshtein(id, d.0, 4) is .Some(n) && n < score {
+            score = n
+            best = d.0.clone()
+        }
+    }
+    if best.len() == 0 { "" } else { "; did you mean `$best`?" }
+}
+
+priv fn mode_index(mut k: Keymaps, id: str) -> u64 {
+    for i in 0..k.modes.len() { if k.modes[i].id == id { return i } }
+    k.modes.push(Mode { id: id.clone() })
+    k.modes.len() - 1
+}
+
+priv fn Mode.unmap(mut m: Mode, keys: str) {
+    let kept: Vec<Binding> = []
+    for b in m.bindings { if !same_keys(b.keys, keys) { kept.push(b.clone()) } }
+    m.bindings = move kept
+}
+
+/// `Ok(None)` unbinds the keys.
+priv fn read_binding(keys: str, v: toml.Value) -> Result<Option<Binding>, str> {
+    let b = Binding { keys: keys.clone(), action: "" }
+    match v {
+        .Bool { v: on } => { return if on { .Err("must be an action, or false to unbind it") } else { .Ok(.None) } }
+        .Str { v: action } => b.action = normal(action)
+        .Table { entries } => {
+            for e in entries {
+                match e.key {
+                    "action" => if e.value is .Str { v: s } { b.action = normal(s) } else { return .Err("needs `action` to be a string") }
+                    "desc" => if e.value is .Str { v: s } { b.description = s.clone() } else { return .Err("needs `desc` to be a string") }
+                    "group" => if e.value is .Str { v: s } { b.group = s.clone() } else { return .Err("needs `group` to be a string") }
+                    "repeat" => if e.value is .Bool { v: on } { b.repeatable = on } else { return .Err("needs `repeat` to be true or false") }
+                    _ => return .Err("has an unknown member `${e.key}`: a binding takes action, desc, group and repeat")
+                }
+            }
+        }
+        _ => return .Err("must be an action name, a table with `action`, or false")
+    }
+    if !is_of_plugin(b.action) && action_problem(b.action) is .Some(why) { return .Err(why) }
+    if b.description.len() == 0 { b.description = usual_description(b.action) }
+    .Ok(.Some(b))
+}
+
+priv fn normal(action: str) -> str { std.text.join(action.split_whitespace(), " ") }
+
+/// How the defaults describe the same action.
+priv fn usual_description(action: str) -> str {
+    for d in DEFAULTS { if d.2 == action && d.3.len() > 0 { return d.3.clone() } }
+    ""
+}
+
+/// `<plugin>/<id>`, left over from 1.x: bound, it is no mistake, but does nothing.
+pub fn is_of_plugin(action: str) -> bool {
+    let name = action.split_whitespace().get_cloned(0) ?? ""
+    name.contains(".") || name.contains("/")
+}
+
+/// Why a text is not an action, if it is not.
+pub fn action_problem(action: str) -> Option<str> {
+    let words = action.split_whitespace()
+    let name = words.get_cloned(0) ?? ""
+    if name.len() == 0 { return .Some("names no action") }
+    if is_of_plugin(name) { return .Some("names an action of a plugin, and aimux 2.0 has none") }
+    for a in ACTIONS { if a.0 == name { return argument_problem(name, a.1, words) } }
+    let best: str = ""
+    let score: u64 = 5
+    for a in ACTIONS {
+        if std.text.damerau_levenshtein(name, a.0, 4) is .Some(n) && n < score {
+            score = n
+            best = a.0.clone()
+        }
+    }
+    .Some("names an unknown action `$name`${if best.len() == 0 { "" } else { "; did you mean `$best`?" }}")
+}
+
+priv fn argument_problem(name: str, kinds: str, words: Vec<str>) -> Option<str> {
+    let wanted = kinds.split_whitespace()
+    let usage = "$name${if kinds.len() == 0 { "" } else { " $kinds" }}"
+    if words.len() - 1 > wanted.len() { return .Some("gives `$name` too many arguments: `$usage`") }
+    for i in 0..wanted.len() {
+        let kind = wanted[i].clone()
+        let optional = kind.starts_with("?")
+        if optional { kind = kind[1..kind.len()].clone() }
+        let .Some(given) = words.get_view(i + 1) else {
+            if optional { break }
+            return .Some("gives `$name` too few arguments: `$usage`")
+        }
+        let ok = match kind {
+            "integer" => is_integer(given)
+            "number" => (try std.num.parse_f64(given)).is_ok()
+            "mode" => known_mode(given)
+            "text" => true
+            _ => kind.split("|").contains(given)
+        }
+        if !ok { return .Some("gives `$name` a wrong argument `$given`: `$usage`") }
+    }
+    .None
+}
+
+priv fn is_integer(s: str) -> bool {
+    let n: Option<i64> = try std.num.parse_i64(s)
+    n is .Some(_)
+}

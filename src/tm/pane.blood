@@ -1,0 +1,315 @@
+/// One tab's program: its PTY, its emulator, and the bytes still owed to it.
+namespace aimux.pane
+
+/// Lines of history a tab keeps at least.
+pub const SCROLLBACK_LINES: u64 = 1000
+
+/// The smallest grid a resize may ask for.
+priv const MIN_COLS: u64 = 20
+priv const MIN_ROWS: u64 = 8
+
+/// The most a single wakeup reads from one PTY, so a chatty program cannot starve the others.
+priv const READ_BUDGET: u64 = 65536
+
+/// The memory that holds `SCROLLBACK_LINES` full rows at this size. `vt` counts history in bytes and
+/// sizes it once, for the width it starts with, so a tab opened narrow would keep little once wide.
+priv fn history_bytes(cols: u64, rows: u64) -> u64 {
+    let grid = vt.row_budget_bytes(cols) * (SCROLLBACK_LINES + rows)
+    grid + grid / 16 + 3 * vt.PAGE_CELL_BYTES
+}
+
+/// Changes the screen's size and gives the history the room that size needs.
+pub fn resize_terminal(mut t: vt.Terminal, cols: u64, rows: u64) {
+    t.primary.max_bytes = history_bytes(cols, rows)
+    t.resize(rows, cols)
+}
+
+pub fn new_terminal(cols: u64, rows: u64) -> vt.Terminal {
+    let t = vt.Terminal.with_config(vt.Config {
+        size: vt.GridSize.new(rows, cols),
+        scrollback: .Bytes(history_bytes(cols, rows)),
+        color_scheme: .Dark,
+    })
+    t.sink.kitty.max_bytes = aimux.pictures.PER_TAB
+    t
+}
+
+/// What a pane answers with, beyond what the emulator knows.
+pub struct Around {
+    pub colors: aimux.replies.HostColors = aimux.replies.HostColors {},
+    pub host: aimux.pictures.Host = aimux.pictures.Host {},
+    /// Where a program may leave pictures in files.
+    pub dirs: Vec<str> = [],
+}
+
+/// Feeds program output to the emulator and appends what the program should hear back to `replies`.
+pub fn feed(
+    mut t: vt.Terminal,
+    mut tracker: aimux.tracker.Tracker,
+    data: [u8],
+    around: Around,
+    mut replies: std.bytes.Bytes,
+) needs { std.sys.Fs } {
+    let at: u64 = 0
+    while at < data.len {
+        if tracker.swallows { at = tracker.swallow(data, at) }
+        let (stop, asked) = tracker.scan(data, at)
+        while at < stop {
+            let step = t.feed_until_kitty_transfer(data[at..stop])
+            at += step.consumed
+            if step.request is .Some(r) {
+                t.complete_kitty_transfer(if around.host.draws { aimux.pictures.load(r, around.dirs) } else { .Err(.Unsupported) })
+            } else if step.consumed == 0 {
+                break
+            }
+        }
+        let events: Vec<vt.Event> = []
+        t.drain_events(mut events)
+        for ev in events {
+            if ev is .Reply(bytes) {
+                replies.push_str(aimux.replies.admit(bytes.to_str() ?? "", around.colors, around.host.draws))
+            }
+        }
+        let (w, h) = (around.host.cell_w, around.host.cell_h)
+        match asked {
+            .Nothing => {}
+            .Bomb => {
+                // CAN drops what the emulator has of it.
+                t.feed(b"\x18")
+                tracker.swallows = true
+            }
+            .Cursor => {
+                let cursor = t.cursor()
+                replies.push_str("\x1b[?${cursor.row + 1};${cursor.col + 1}R")
+            }
+            .PixelsOfText => if w > 0 && h > 0 { replies.push_str("\x1b[4;${h * t.rows()};${w * t.cols()}t") }
+            .PixelsOfCell => if w > 0 && h > 0 { replies.push_str("\x1b[6;$h;${w}t") }
+        }
+        at = stop
+    }
+}
+
+/// What to run, already resolved: `cwd` exists and `env` holds only what differs from ours.
+pub struct Launch {
+    pub command: str,
+    pub args: Vec<str>,
+    pub cwd: str,
+    pub env: Vec<(str, str)>,
+    pub cols: u64,
+    pub rows: u64,
+}
+
+pub struct Pane {
+    pub project: str,
+    pub tab: str,
+    priv pty: pty.Pty,
+    pub fd: i32,
+    priv term: vt.Terminal,
+    priv tracker: aimux.tracker.Tracker,
+    priv around: Around,
+    priv names: aimux.pictures.Names,
+    /// Bytes of pictures it keeps, as last looked at.
+    pub picture_bytes: u64 = 0,
+    /// Bytes for the program that the PTY has not accepted yet.
+    priv outbox: std.bytes.Bytes,
+    /// When to project the screen next, on the monotonic clock.
+    pub render_at: Option<u64> = .None,
+    /// The snapshot and modes last sent, as JSON: a render goes out only when either changes.
+    pub viewport: str = "",
+    pub modes: str = "",
+    /// Where the program works, as last heard.
+    priv cwd: str = "",
+}
+
+/// What a read left behind.
+@derive(Copy, Eq)
+pub enum Output { Nothing, Some, Ended }
+
+pub fn Pane.spawn(project: str, tab: str, launch: Launch, host: aimux.pictures.Host, dirs: Vec<str>, now_ms: u64) -> Pane needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let cols = std.num.clamp(launch.cols, 1, 65535)
+    let rows = std.num.clamp(launch.rows, 1, 65535)
+    let colors = aimux.replies.HostColors {}
+    for pair in launch.env {
+        if pair.0 == "AIMUX_TERM_COLORS" { colors = aimux.replies.HostColors.parse(pair.1) }
+    }
+    let handle = pty.Pty.spawn(launch.command, launch.args, pty.SpawnOptions {
+        cwd: launch.cwd.clone(),
+        env: .Overlay(launch.env.clone()),
+        size: window(cols, rows, host),
+    })?
+    let fd = handle.wait_handle().as_raw_fd() ?? -1
+    let refused: Option<std.sys.IoError> = try {
+        std.os.fcntl_nonblocking(fd, true)?
+        .None
+    } catch {
+        std.os.Errno { code } => .Some(std.sys.io_of(code, launch.command)),
+    }
+    if refused is .Some(err) {
+        let _ = handle.kill_and_close()
+        fail err
+    }
+    let term = new_terminal(cols, rows)
+    term.pixel_size = pixels(cols, rows, host)
+    Pane {
+        project: project.clone(),
+        tab: tab.clone(),
+        pty: move handle,
+        fd,
+        term: move term,
+        tracker: aimux.tracker.Tracker.new(),
+        cwd: launch.cwd.clone(),
+        around: Around { colors: move colors, host, dirs: dirs.clone() },
+        names: aimux.pictures.Names.new(now_ms),
+        outbox: std.bytes.Bytes.new(),
+    }
+}
+
+/// Reads what is waiting, up to a budget, and answers the queries in it.
+pub fn Pane.read(mut p: Pane) -> Output needs { pty.PtySys, std.os.Libc, std.sys.Fs } {
+    let chunk = std.bytes.Bytes.new()
+    let ended = false
+    while chunk.len() < READ_BUDGET {
+        let more: bool = try {
+            p.pty.read_some(mut chunk)? > 0
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { ended = true }
+                false
+            }
+        }
+        if !more { break }
+    }
+    if chunk.len() > 0 {
+        feed(mut p.term, mut p.tracker, chunk.view_of(), p.around, mut p.outbox)
+        p.picture_bytes = p.term.kitty_used_bytes()
+        p.flush()
+    }
+    if ended || p.pty.is_eof() { .Ended } else if chunk.len() > 0 { .Some } else { .Nothing }
+}
+
+pub fn Pane.write(mut p: Pane, data: [u8]) needs { pty.PtySys, std.os.Libc } {
+    p.outbox.push_bytes(data)
+    p.flush()
+}
+
+/// Hands the PTY as much of the outbox as it takes without blocking.
+pub fn Pane.flush(mut p: Pane) needs { pty.PtySys, std.os.Libc } {
+    while p.outbox.len() > 0 {
+        let sent: u64 = try {
+            p.pty.write_some(p.outbox.view_of())?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                // A program that hung up will never read this; its end is noticed by `read`.
+                if !(kind is .WouldBlock) { p.outbox.clear() }
+                0
+            }
+        }
+        if sent == 0 { break }
+        p.outbox.consume(sent)
+    }
+}
+
+pub fn Pane.wants_write(p: Pane) -> bool { p.outbox.len() > 0 }
+
+/// Resizes the program and its screen. A view at the bottom stays there; a scrolled one keeps the
+/// line it was showing first.
+pub fn Pane.resize(mut p: Pane, cols: u64, rows: u64) needs { pty.PtySys } {
+    let width = std.num.clamp(cols, MIN_COLS, 65535)
+    let height = std.num.clamp(rows, MIN_ROWS, 65535)
+    let offset = p.term.viewport_offset()
+    let top = p.term.scrollback_len() - offset
+    p.pty.resize(window(width, height, p.around.host)) ?? ()
+    p.term.pixel_size = pixels(width, height, p.around.host)
+    resize_terminal(mut p.term, width, height)
+    p.term.scroll(.Bottom)
+    let base = p.term.scrollback_len()
+    if offset > 0 && top < base { p.term.scroll(.Delta((base - top).to_i64())) }
+}
+
+/// Takes in that the terminal around aimux is another one, or that its cells changed.
+pub fn Pane.set_host(mut p: Pane, host: aimux.pictures.Host) needs { pty.PtySys } {
+    let before = p.around.host
+    p.around.host = host
+    if before.cell_w == host.cell_w && before.cell_h == host.cell_h { return }
+    let (cols, rows) = (p.term.cols(), p.term.rows())
+    p.term.pixel_size = pixels(cols, rows, host)
+    p.pty.resize(window(cols, rows, host)) ?? ()
+}
+
+pub fn Pane.picture(p: Pane, name: u64, offset: u64) -> Option<str> { aimux.pictures.part(p.term, p.names, name, offset) }
+
+/// Drops its oldest picture; whether there was one.
+pub fn Pane.drop_picture(mut p: Pane) -> bool {
+    let dropped = aimux.pictures.drop_oldest(mut p.term)
+    p.picture_bytes = p.term.kitty_used_bytes()
+    dropped
+}
+
+/// The window as the program sees it, with its size in pixels when that is known.
+priv fn window(cols: u64, rows: u64, host: aimux.pictures.Host) -> pty.WinSize {
+    pty.WinSize {
+        rows: rows.to_u16(), cols: cols.to_u16(),
+        xpixel: std.num.min(cols * host.cell_w, 65535).to_u16(), ypixel: std.num.min(rows * host.cell_h, 65535).to_u16(),
+    }
+}
+
+priv fn pixels(cols: u64, rows: u64, host: aimux.pictures.Host) -> Option<vt.PixelSize> {
+    if host.cell_w == 0 || host.cell_h == 0 { return .None }
+    .Some(vt.PixelSize.new((cols * host.cell_w).to_u32(), (rows * host.cell_h).to_u32()))
+}
+
+/// Scrolls by `lines`, positive towards the newest output.
+pub fn Pane.scroll(mut p: Pane, lines: i64) {
+    p.term.scroll(.Delta(0 - lines))
+}
+
+pub fn Pane.scroll_to_bottom(mut p: Pane) {
+    p.term.scroll(.Bottom)
+}
+
+/// Asks where the program works now.
+pub fn Pane.find_cwd(mut p: Pane) needs { aimux.paths.Posix, std.sys.Fs } {
+    if aimux.cwd.of(p.fd) is .Some(at) { p.cwd = at }
+}
+
+/// Projects the screen; returns whether it differs from what was last sent.
+pub fn Pane.project_screen(mut p: Pane) -> bool {
+    p.render_at = .None
+    let shot = std.bytes.Bytes.new()
+    let pictures = std.bytes.Bytes.new()
+    let shown = aimux.pictures.shown(p.term, mut p.names)
+    if shown.len() > 0 { aimux.pictures.push_list(mut pictures, shown) }
+    aimux.snapshot.push_snapshot(mut shot, mut p.term, p.tracker.cursor, pictures.view_of())
+    let head = std.bytes.Bytes.new()
+    head.push_str("{\"cwd\":")
+    std.json.push_str(mut head, p.cwd)
+    head.push_byte(',')
+    head.push_bytes(shot.view_of()[1..shot.len()])
+    shot = move head
+    let modes = std.bytes.Bytes.new()
+    aimux.snapshot.push_modes(mut modes, p.term, p.tracker.alt_scroll)
+    if std.bytes.eq(shot.view_of(), p.viewport) && std.bytes.eq(modes.view_of(), p.modes) { return false }
+    p.viewport = shot.to_str() ?? ""
+    p.modes = modes.to_str() ?? ""
+    true
+}
+
+/// The exit code once the program is gone; a program killed by a signal reports 1.
+pub fn Pane.exit_code(mut p: Pane) -> Option<u64> needs { pty.PtySys } {
+    match p.pty.try_wait() {
+        .Some(.Exited(code)) => .Some(code.to_u64())
+        .Some(_) => .Some(1)
+        .None => .None
+    }
+}
+
+/// Asks the program to go, as closing its terminal window would.
+pub fn Pane.hang_up(mut p: Pane) needs { pty.PtySys } {
+    p.pty.signal(.Hangup) ?? ()
+}
+
+/// Ends the program if it is still there and releases the PTY.
+pub fn Pane.close(move p: Pane) needs { pty.PtySys, std.os.Libc } {
+    let Pane { pty: handle, .. } = move p
+    let _ = handle.kill_and_close()
+}

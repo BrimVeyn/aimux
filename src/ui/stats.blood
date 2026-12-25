@@ -1,0 +1,448 @@
+/// The stats screen: its pages where the left bar stands, one of them beside it, and the quotas, which
+/// also have a place in the status bar and a modal. What a page says is worked out in `aimux.usage`.
+namespace aimux.ui
+
+pub struct Stats {
+    /// Read beside the screen when it opens; until then it says so.
+    pub data: Option<aimux.usage.StatsData> = .None,
+    pub page: u64 = 0,
+    pub scroll: Scroll = Scroll {},
+    /// The day and the colour last pointed at.
+    pub day: str = "",
+    pub color: str = "",
+    /// The page as lines, and what they were made for: adding up a year is not for every frame.
+    lines: Vec<Line> = [],
+    made_for: str = "",
+}
+
+/// A square that leaves a gap on its right, from the icon fonts.
+const SQUARE: str = "\u{f14fb}"
+const SWATCH: str = "▄"
+const DAYS: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+/// The label, bar and percentage of a quota.
+const QUOTA_LABEL: i64 = 9
+const QUOTA_BAR: i64 = 16
+const QUOTA_PERCENT: i64 = 5
+const QUOTAS_WIDTH: i64 = 76
+/// The panel about one day.
+const DAY_LABEL: i64 = 14
+const DAY_VALUE: i64 = 22
+const DAY_ROWS: u64 = 7
+const DAY_PANEL: i64 = 80
+
+pub fn Ui.open_stats(mut u: Ui) {
+    u.app.focus = .Stats
+    u.stats.scroll = Scroll {}
+    u.start(.ReadStats)
+}
+
+pub fn Ui.hear_stats(mut u: Ui, move data: aimux.usage.StatsData) {
+    u.stats.data = .Some(move data)
+    u.stats.made_for = ""
+}
+
+fn Ui.show_stats_page(mut u: Ui, index: i64) {
+    let to = std.num.clamp(index, 0, aimux.usage.page_names().len().to_i64() - 1).to_u64()
+    if to == u.stats.page { return }
+    u.stats.page = to
+    u.stats.day = ""
+    u.stats.color = ""
+    u.stats.scroll = Scroll {}
+}
+
+pub fn Ui.run_stats(mut u: Ui, name: str, n: i64) -> bool {
+    match name {
+        "enter-stats" => u.open_stats(),
+        "toggle-stats" => if u.app.focus is .Stats { u.app.focus = .Navigation } else { u.open_stats() },
+        "move-stats-page" => u.show_stats_page(u.stats.page.to_i64() + n),
+        "scroll-stats" => u.stats.scroll.top += n,
+        "quotas-modal" => u.app.open_modal(aimux.state.Modal { kind: .Quotas }),
+        _ => return false,
+    }
+    true
+}
+
+// The screen ----------------------------------------------------------------------------------------
+
+pub fn Ui.draw_stats(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let nav = std.num.min(r.w, aimux.state.clamp_bar_width(u.app.bars.left.width))
+    let _ = u.canvas.text(r.x + 1, r.y, nav - 2, "Stats", p.muted, PLAIN)
+    let pages = aimux.usage.page_names()
+    for i in 0..pages.len() {
+        let on = i == u.stats.page
+        let t = ItemText { title: [bit("${pages[i].glyph} ${pages[i].label}", p.muted)] }
+        if on { t.right.push(bit("›", p.on_primary)) }
+        let rows = item(p, i, on, move t)
+        for l in mut rows {
+            l.spot = .Some(.StatsPage { index: i })
+            u.canvas.line(r.x, r.y + 1 + i.to_i64(), nav - 1, l)
+        }
+    }
+    let close = "‹ Close"
+    let _ = u.canvas.text(r.x + 1, r.y + r.h - 1, nav - 2, close, p.muted, PLAIN)
+    u.canvas.spot(area(r.x + 1, r.y + r.h - 1, std.text.str_width(close).to_i64(), 1), .CloseStats)
+    u.canvas.fill(area(r.x + nav - 1, r.y, 1, r.h), p.border)
+
+    let pane = area(r.x + nav, r.y, r.w - nav, r.h)
+    if pane.w < 4 || pane.h < 3 { return }
+    let shown = pages[std.num.min(u.stats.page, pages.len() - 1)]
+    let head = "─${shown.glyph} ${shown.label}"
+    let rest = pane.w - 2 - std.text.str_width(head).to_i64()
+    let _ = u.canvas.text(pane.x, pane.y, pane.w, "┌$head${std.text.repeat("─", std.num.max(0, rest).to_u64())}┐", p.border_active, PLAIN)
+    for y in 1..pane.h - 1 {
+        let _ = u.canvas.text(pane.x, pane.y + y, 1, "│", p.border_active, PLAIN)
+        let _ = u.canvas.text(pane.x + pane.w - 1, pane.y + y, 1, "│", p.border_active, PLAIN)
+    }
+    let _ = u.canvas.text(pane.x, pane.y + pane.h - 1, pane.w, "└${std.text.repeat("─", (pane.w - 2).to_u64())}┘", p.border_active, PLAIN)
+
+    let body = pane.inset(1, 1)
+    u.canvas.spot(body, .StatsBody)
+    if u.stats.data is .None { let _ = u.canvas.text(body.x + 2, body.y, body.w, "reading history…", p.muted, PLAIN); return }
+    if u.stats.data is .Some(d) && d.unreadable {
+        let _ = u.canvas.text(body.x + 2, body.y, body.w - 2, "usage-history.json did not parse — nothing is being recorded over it", p.error, PLAIN)
+        body = area(body.x, body.y + 1, body.w, body.h - 1)
+    }
+    let width = std.num.max(24, body.w)
+    // Quotas grow old by the minute.
+    let made_for = "${u.stats.page}/$width/${u.stats.day}/${u.stats.color}/${u.themes.id}/${u.themes.light}/${u.themes.transparent}/${u.now / 60000}/${u.snapshots_seen}"
+    if made_for != u.stats.made_for {
+        let made = u.stats_lines(width.to_u64())
+        u.stats.lines = move made
+        u.stats.made_for = made_for
+    }
+    let total = u.stats.lines.len().to_i64()
+    u.stats.scroll.top = std.num.clamp(u.stats.scroll.top, 0, std.num.max(0, total - body.h))
+    let bar = scroll_bar(body.h, total, u.stats.scroll.top)
+    terminal.push_clip(mut u.canvas.grid, u.canvas.within(body))
+    for y in 0..body.h {
+        let at = u.stats.scroll.top + y
+        if at < total { u.canvas.line(body.x + 1, body.y + y, width - 2, u.stats.lines[at.to_u64()]) }
+        if bar.len() > 0 { u.canvas.track(body.x + body.w - 1, body.y + y, bar[y.to_u64()]) }
+    }
+    terminal.pop_clip(mut u.canvas.grid)
+}
+
+priv struct Paint {
+    p: aimux.theme.Palette,
+    subtle: aimux.theme.Ink,
+    ramp: [u32; 5],
+}
+
+priv fn Ui.stats_lines(u: Ui, width: u64) -> Vec<Line> {
+    let .Some(d) = u.stats.data else { return [] }
+    let p = u.palette()
+    let page = d.page(u.stats.page, width)
+    if page.notice != "" { return [line(page.notice, p.muted)] }
+    let subtle = u.themes.token("borderSubtle")
+    let ink = Paint { p, subtle, ramp: aimux.usage.ramp(subtle.rgb(), p.primary.rgb()) }
+    let usable = page.split.usable.to_i64()
+    let out: Vec<Line> = [ink.tiles(page.tiles, usable), blank(), ink.rule(usable), blank()]
+    for s in page.top { u.section_lines(mut out, ink, d, s, usable) }
+    let left: Vec<Line> = []
+    for s in page.left { u.section_lines(mut left, ink, d, s, page.split.left.to_i64()) }
+    let right: Vec<Line> = []
+    for s in page.right { u.section_lines(mut right, ink, d, s, page.split.right.to_i64()) }
+    if page.split.two_up {
+        for i in 0..std.num.max(left.len(), right.len()) {
+            let l = if i < left.len() { left[i].clone() } else { blank() }
+            l.flatten(page.split.left.to_i64())
+            l.bits.push(bit(" │ ", subtle))
+            if i < right.len() {
+                let shift = page.split.left.to_i64() + 3
+                let r = right[i].clone()
+                r.flatten(page.split.right.to_i64())
+                for b in r.bits { l.bits.push(b.clone()) }
+                for (x, w, s) in r.parts { l.parts.push((x + shift, w, s.clone())) }
+            }
+            out.push(l)
+        }
+    } else {
+        for l in left { out.push(l.clone()) }
+        for l in right { out.push(l.clone()) }
+    }
+    for s in page.bottom { u.section_lines(mut out, ink, d, s, usable) }
+    if page.footer != "" { out.push(line(page.footer, p.muted)) }
+    out
+}
+
+/// Puts what stands at the right edge in its place and fills the line up to `width`.
+priv fn Line.flatten(mut l: Line, width: i64) {
+    let gap = width - width_of(l.bits) - width_of(l.right)
+    if gap > 0 { l.bits.push(bit(std.text.repeat(" ", gap.to_u64()), aimux.theme.CLEAR)) }
+    for b in l.right { l.bits.push(b.clone()) }
+    l.right = []
+}
+
+priv fn Paint.rule(i: Paint, width: i64) -> Line { line(std.text.repeat("─", std.num.max(0, width).to_u64()), i.subtle) }
+
+/// What a tile says before its number, in `each` columns. Where it is tight the name gives way: the number is what one
+/// came for.
+pub fn tile_name(t: aimux.usage.Tile, each: i64) -> str {
+    let room = each - 4 - std.text.str_width(t.value).to_i64()
+    let label = if std.text.str_width(t.label).to_i64() <= room { t.label.clone() } else { cut(t.label, room) }
+    if label == "" || label == "…" { "" } else { "$label " }
+}
+
+priv fn Paint.tiles(i: Paint, tiles: Vec<aimux.usage.Tile>, usable: i64) -> Line {
+    let out = Line {}
+    let each = usable / std.num.max(1, tiles.len().to_i64())
+    for t in tiles {
+        let name = tile_name(t, each)
+        out.bits.push(bit("${t.glyph} ", i.p.primary))
+        out.bits.push(bit(name, i.p.muted))
+        out.bits.push(bit(pad_to(t.value, each - 2 - std.text.str_width(name).to_i64()), i.p.text))
+    }
+    out
+}
+
+priv fn Ui.section_lines(u: Ui, mut out: Vec<Line>, i: Paint, d: aimux.usage.StatsData, s: aimux.usage.Section, room: i64) {
+    let width = s.width.to_i64()
+    let calendar = s.content.any { c => c is .Calendar }
+    if s.title != "" {
+        let head = Line { bits: [bit("${s.glyph} ", i.p.primary), bit(s.title, i.p.text)] }
+        if calendar {
+            head.right.push(bit("Less ", i.p.muted))
+            for c in i.ramp { head.right.push(bit("$SQUARE ", aimux.theme.solid(c))) }
+            head.right.push(bit("More", i.p.muted))
+        } else if s.note != "" {
+            head.right.push(bit(s.note, i.p.muted))
+        }
+        head.flatten(width)
+        out.push(head)
+        if !calendar { out.push(i.rule(width)) }
+    }
+    for c in s.content {
+        match c {
+            .Muted { text } => out.push(line(cut(text, room), i.p.muted)),
+            .Bars { bars } => for b in bars { out.push(i.bar(b, width)) },
+            .Chart { view } => i.chart(mut out, view),
+            .Facts { columns, facts } => i.facts(mut out, facts, columns, width),
+            .Records { records } => {
+                let label = aimux.usage.record_label_width(s.width).to_i64()
+                for r in records {
+                    let l = Line { bits: [bit(pad_to(cut(r.label, label - 1), label), i.p.muted), bit(r.value, i.p.text)] }
+                    if r.when != "" { l.right.push(bit(r.when, i.p.muted)) }
+                    l.flatten(width)
+                    out.push(l)
+                }
+            }
+            .Quotas => for l in u.quota_lines(width, true) { out.push(l.clone()) },
+            .Calendar => u.calendar_lines(mut out, i, d, room),
+            .Palette => u.palette_lines(mut out, i, d, width),
+        }
+    }
+    // A section without a title is one line in the place of a section that has nothing yet.
+    if s.title != "" { out.push(blank()) }
+}
+
+priv fn bar_bits(mut l: Line, filled: u64, segments: u64, ink: aimux.theme.Ink, track: aimux.theme.Ink) {
+    if filled > 0 { l.bits.push(bit(std.text.repeat("▄", filled), ink)) }
+    if filled < segments { l.bits.push(bit(std.text.repeat("▁", segments - filled), track)) }
+}
+
+priv fn Paint.bar(i: Paint, b: aimux.usage.Bar, width: i64) -> Line {
+    let at = aimux.usage.bar_layout(width.to_u64())
+    let label = at.label.to_i64()
+    let l = Line { bits: [bit(pad_to(cut(b.label, label - 1), label), i.p.muted)] }
+    bar_bits(mut l, aimux.usage.bar_fill(b.value.to_f64(), b.max.to_f64(), at.bar), at.bar, i.p.primary, i.subtle)
+    l.bits.push(bit(pad_left(b.text, at.value.to_i64()), i.p.text))
+    l
+}
+
+priv fn pad_left(text: str, width: i64) -> str {
+    "${std.text.repeat(" ", std.num.max(0, width - std.text.str_width(text).to_i64()).to_u64())}$text"
+}
+
+priv fn Paint.chart(i: Paint, mut out: Vec<Line>, v: aimux.usage.ChartView) {
+    for k in 0..v.chart.bars.len() {
+        out.push(Line { bits: [bit(v.chart.axis[k], i.p.muted), bit("│ ", i.subtle), bit(v.chart.bars[k], i.p.primary)] })
+    }
+    if v.chart.bars.len() == 0 { return }
+    let axis = std.text.char_count(v.chart.axis[0])
+    let wide = std.text.char_count(v.chart.bars[0])
+    out.push(line("${std.text.repeat(" ", axis)}└${std.text.repeat("─", wide + 1)}", i.subtle))
+    if v.ruler != "" { out.push(line("${std.text.repeat(" ", axis + 2)}${v.ruler}", i.p.muted)) }
+    if v.caption != "" {
+        let long = std.text.char_count(v.caption)
+        out.push(line("${std.text.repeat(" ", axis + 2 + if wide > long { (wide - long) / 2 } else { 0 })}${v.caption}", i.p.muted))
+    }
+}
+
+priv fn Paint.facts(i: Paint, mut out: Vec<Line>, facts: Vec<aimux.usage.Fact>, columns: u64, width: i64) {
+    let n = std.num.max(1, columns)
+    let per = (facts.len() + n - 1) / n
+    let each = width / n.to_i64()
+    let label = aimux.usage.fact_label_width(each.to_u64()).to_i64()
+    for row in 0..per {
+        let l = Line {}
+        for c in 0..n {
+            let at = c * per + row
+            if at >= facts.len() { continue }
+            l.bits.push(bit(pad_to(cut(facts[at].label, label - 1), label), i.p.muted))
+            l.bits.push(bit(pad_to(cut(facts[at].value, each - label), each - label), i.p.text))
+        }
+        out.push(l)
+    }
+}
+
+priv fn Ui.calendar_lines(u: Ui, mut out: Vec<Line>, i: Paint, d: aimux.usage.StatsData, room: i64) {
+    let c = d.calendar(room.to_u64())
+    let label = aimux.usage.CALENDAR_LABEL.to_i64()
+    let cell = aimux.usage.CALENDAR_CELL.to_i64()
+    let inner = c.width.to_i64() - 4
+    let edge = i.p.border
+    let shown = if u.stats.day == "" { aimux.usage.day_key(d.today) } else { u.stats.day.clone() }
+    let details = d.day_details(shown)
+    let panel = i.day_panel(details)
+    let first = out.len()
+
+    let months = pad_to("»", label)
+    for m in c.months {
+        months = pad_to(months, label + m.offset.to_i64())
+        months.push(m.name)
+    }
+    let flat = std.text.repeat("─", (inner + 2).to_u64())
+    out.push(line("╭$flat╮", edge))
+    out.push(Line { bits: [bit("│ ", edge), bit(pad_to(months, inner), i.p.muted), bit(" │", edge)] })
+    out.push(Line { bits: [bit("│ ${std.text.repeat(" ", label.to_u64())}", edge), bit(std.text.repeat("─", (inner - label).to_u64()), i.subtle), bit(" │", edge)] })
+    for y in 0..c.rows.len() {
+        let l = Line { bits: [bit("│ ", edge), bit(pad_to(DAYS[y], label), i.p.muted)] }
+        for x in 0..c.rows[y].len() {
+            let day = c.rows[y][x].clone()
+            if day.day == "" { l.bits.push(bit("  ", i.p.muted)); continue }
+            let ink = if day.day == u.stats.day { i.p.text } else { aimux.theme.solid(i.ramp[day.level.to_u64()]) }
+            l.bits.push(bit("$SQUARE ", ink))
+            l.parts.push((2 + label + x.to_i64() * cell, cell, .StatsDay { key: day.day }))
+        }
+        l.bits.push(bit(" │", edge))
+        out.push(l)
+    }
+    out.push(line("╰$flat╯", edge))
+    if c.beside {
+        for k in 0..panel.len() {
+            if first + k >= out.len() { break }
+            out[first + k].bits.push(bit("  ", edge))
+            for b in panel[k].bits { out[first + k].bits.push(b.clone()) }
+        }
+    }
+    if c.summary != "" { out.push(line(c.summary, i.p.muted)) }
+    if c.beside { return }
+    // As tall for every day, so that moving over the calendar moves nothing else.
+    let lines = details.fact_lines(room.to_u64())
+    out.push(line(details.title, i.p.text))
+    for k in 0u64..3 { out.push(if k < lines.len() { line(cut(lines[k], room), i.p.muted) } else { blank() }) }
+}
+
+/// One day beside the calendar, as tall as it is.
+priv fn Paint.day_panel(i: Paint, d: aimux.usage.DayDetails) -> Vec<Line> {
+    let inner = DAY_PANEL - 4
+    let head = "─${d.title}"
+    let out: Vec<Line> = [line("╭$head${std.text.repeat("─", std.num.max(0, inner + 2 - std.text.str_width(head).to_i64()).to_u64())}╮", i.p.border)]
+    let per = std.num.max(DAY_ROWS, (d.facts.len() + 1) / 2)
+    for y in 0..DAY_ROWS {
+        let l = Line { bits: [bit("│ ", i.p.border)] }
+        for c in 0u64..2 {
+            let at = c * per + y
+            let gap = if c == 0 { 2 } else { 0 }
+            if at < d.facts.len() {
+                l.bits.push(bit(pad_to(d.facts[at].label, DAY_LABEL), i.p.muted))
+                l.bits.push(bit(pad_to(cut(d.facts[at].value, DAY_VALUE), DAY_VALUE + gap), i.p.text))
+            } else if at == 0 {
+                l.bits.push(bit(pad_to("nothing recorded", DAY_LABEL + DAY_VALUE + gap), i.p.text))
+            } else {
+                l.bits.push(bit(std.text.repeat(" ", (DAY_LABEL + DAY_VALUE + gap).to_u64()), i.p.text))
+            }
+        }
+        l.bits.push(bit("   │", i.p.border))
+        out.push(l)
+    }
+    out.push(line("╰${std.text.repeat("─", (inner + 2).to_u64())}╯", i.p.border))
+    out
+}
+
+priv fn Ui.palette_lines(u: Ui, mut out: Vec<Line>, i: Paint, d: aimux.usage.StatsData, width: i64) {
+    let shape = d.palette(width.to_u64())
+    let all = aimux.colors.COLORS
+    let l = Line {}
+    for k in 0..all.len {
+        let name = all[k].0.clone()
+        let used = (d.colors.lookup_str(name) ?? 0) > 0
+        let own = (aimux.theme.parse_hex(all[k].1)) ?? i.subtle
+        l.bits.push(bit("$SWATCH ", if name == u.stats.color { i.p.text } else if used { own } else { i.subtle }))
+        l.parts.push(((k % shape.columns).to_i64() * 2, 2, .StatsColor { name }))
+        if (k + 1) % shape.columns == 0 { out.push(l); l = Line {} }
+    }
+    if l.bits.len() > 0 { out.push(l) }
+    let shown = if u.stats.color == "" { shape.favourite.clone() } else { u.stats.color.clone() }
+    let own = i.subtle
+    for c in all { if c.0 == shown { own = aimux.theme.parse_hex(c.1) ?? i.subtle } }
+    out.push(blank())
+    out.push(Line { bits: [bit("$SWATCH$SWATCH ", own), bit(shown, i.p.text), bit(" · ${d.color_uses(shown)}", i.p.muted)] })
+}
+
+// Quotas --------------------------------------------------------------------------------------------
+
+priv fn tone_ink(p: aimux.theme.Palette, t: aimux.usage.Tone) -> aimux.theme.Ink {
+    match t { .Good => p.success, .Warn => p.warning, .Bad => p.error, .Plain => p.muted }
+}
+
+/// The quotas in rows `width` wide. `projection` says when one runs dry.
+fn Ui.quota_lines(u: Ui, width: i64, projection: bool) -> Vec<Line> {
+    let p = u.palette()
+    let subtle = u.themes.token("borderSubtle")
+    if u.snapshots.len() == 0 {
+        // Nothing is asked for while the indicator is off, and waiting would not help.
+        return [line(cut(if u.usage_on() { "no data yet — collecting…" } else { "off — turn on AI usage in the settings" }, width), p.muted)]
+    }
+    let out: Vec<Line> = []
+    for t in aimux.usage.quotas(u.snapshots, u.now, projection, u.zone) {
+        let head = Line { bits: [bit(t.title, p.text)], right: [bit(t.note, p.muted)] }
+        head.flatten(width)
+        out.push(head)
+        if t.error != "" { out.push(line(cut(t.error, width), p.error)); continue }
+        if t.rows.len() == 0 { out.push(line("no window data", p.muted)) }
+        for r in t.rows {
+            let l = Line { bits: [bit(pad_to(cut(r.label, QUOTA_LABEL - 1), QUOTA_LABEL), p.muted)] }
+            let segments = QUOTA_BAR.to_u64()
+            bar_bits(mut l, aimux.usage.bar_fill(r.percent, 100.0, segments), segments, tone_ink(p, r.tone), subtle)
+            l.bits.push(bit(pad_left(r.text, QUOTA_PERCENT), p.text))
+            let room = width - QUOTA_LABEL - QUOTA_BAR - QUOTA_PERCENT - 1
+            if r.meta != "" && room > 8 { l.bits.push(bit(" · ${cut(r.meta, room - 3)}", p.muted)) }
+            out.push(l)
+            if r.pace != "" {
+                out.push(Line { bits: [bit(pad_to("", QUOTA_LABEL), p.muted), bit(cut(r.pace, width - QUOTA_LABEL), tone_ink(p, r.pace_tone))] })
+            }
+        }
+    }
+    out
+}
+
+fn Ui.quotas_modal(u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let out: Vec<Line> = [line("Quotas", p.text), line("live", p.muted), blank()]
+    let last = ""
+    for l in u.quota_lines(QUOTAS_WIDTH - 4, false) {
+        // A blank between the two tools.
+        if last != "" && l.bits.len() > 0 && (l.bits[0].text == "Codex" || l.bits[0].text == "Claude") { out.push(blank()) }
+        last = "seen"
+        out.push(l.clone())
+    }
+    out
+}
+
+pub fn Ui.usage_on(u: Ui) -> bool { u.config.flag("statusBar.aiUsage.enabled") }
+
+/// What each assistant has used, for the status bar.
+fn Ui.usage_text(u: Ui) -> str {
+    let out: Vec<str> = []
+    for (tool, icon) in [("claude", "\u{ec82}"), ("codex", "\u{ec81}")] {
+        for s in u.snapshots {
+            if s.tool != tool { continue }
+            let failed = (s.error ?? "") != "" && s.stale != Option.Some(true)
+            let value = if s.percent is .Some(n) { "${std.f64.round(n).to_i64()}%" } else { aimux.usage.format_compact(s.tokens.total) }
+            out.push(if failed { icon.clone() } else { "$icon $value" })
+        }
+    }
+    if out.len() == 0 { "…" } else { std.text.join(out, "  ") }
+}

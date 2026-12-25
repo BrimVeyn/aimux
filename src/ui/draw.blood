@@ -1,0 +1,306 @@
+/// Drawing on the terminal's cells: text, fills, and what each spot answers to the mouse.
+namespace aimux.ui
+
+pub const BOLD: terminal.Attr = terminal.ATTR_BOLD
+pub const PLAIN: terminal.Attr = terminal.ATTR_NONE
+
+/// What a spot on screen stands for. The mouse code decides what a press, a drag or a hover does.
+@derive(Eq, Show)
+pub enum Spot {
+    /// Swallows the mouse: the space around an open modal or menu.
+    Blocked,
+    Bar { side: aimux.state.Side },
+    Widget { side: aimux.state.Side, id: str },
+    /// The gutter on a bar's inner side.
+    Edge { side: aimux.state.Side },
+    /// The rule under the widget at `index`, in a body `rows` high from `top`.
+    Rule { side: aimux.state.Side, index: u64, top: i64, rows: i64 },
+    AddProject,
+    Project { id: str },
+    Fold { id: str },
+    AddWorkspace { project: str },
+    Workspace { project: str, id: str },
+    Entry { id: str },
+    CloseEntry { id: str },
+    NewTab,
+    Pane { tab: str },
+    /// The padding between two panes.
+    Seam { edge: aimux.state.Boundary },
+    Settings,
+    Stats,
+    Setup { action: SetupAction },
+    /// A row of the open modal.
+    Option { index: u64 },
+    EditOption { index: u64 },
+    DropOption { index: u64 },
+    MenuItem { index: u64 },
+    Restart { tab: str, choice: aimux.state.Restart },
+    /// A page in the browser.
+    Link { url: str },
+    GitTab { pane: aimux.diff.Pane },
+    /// Tree or flat.
+    GitList,
+    /// The list in git mode, for the wheel.
+    GitFiles,
+    GitRow { key: str },
+    GitFold { key: str },
+    PullAsk,
+    PullYes,
+    PullNo,
+    /// The whole text of the pull request, or its start.
+    Body,
+    SwitchAccount,
+    ExitGit,
+    Diff,
+    /// Opens a fold of the diff by `top` and `bottom` more lines.
+    DiffFold { hunk: u64, part: u64, top: i64, bottom: i64 },
+    PageFold { run: u64 },
+    AutoCommit,
+    SettingSection { index: u64 },
+    SettingRow { index: u64 },
+    SettingPage,
+    SearchSettings,
+    CloseSettings,
+    LogCommit { index: u64 },
+    /// The commits and the files, for the wheel.
+    LogList,
+    LogFiles,
+    StatsPage { index: u64 },
+    StatsBody,
+    StatsDay { key: str },
+    StatsColor { name: str },
+    CloseStats,
+    /// The toast that offers a new capture.
+    TakeOffer,
+    SendCaptures,
+    ViewPicture,
+    ViewMark { index: u64 },
+    RecordingNote,
+    /// The quotas in the status bar.
+    Quotas,
+    Server { address: str },
+    /// The mark of a tab whose last turn changed files.
+    Review { tab: str },
+    Picture { path: str },
+    /// The servers of a workspace that has more than are listed.
+    Servers { workspace: str },
+}
+
+pub struct Hit {
+    pub area: aimux.state.Rect,
+    pub spot: Spot,
+}
+
+pub struct Canvas {
+    pub grid: terminal.Grid,
+    /// In drawing order: the last one under the pointer wins.
+    pub hits: Vec<Hit> = [],
+    /// Behind everything, for blending when no surface is painted.
+    pub page: u32 = 0,
+}
+
+/// How much darker what lies behind a dialog gets.
+const SHADE: f64 = 0.5
+
+pub fn canvas(cols: u64, rows: u64) -> Canvas { Canvas { grid: terminal.new_grid(cols, rows) } }
+
+pub fn Canvas.cols(c: Canvas) -> i64 { c.grid.cols.to_i64() }
+pub fn Canvas.rows(c: Canvas) -> i64 { c.grid.rows.to_i64() }
+
+pub fn area(x: i64, y: i64, w: i64, h: i64) -> aimux.state.Rect { aimux.state.Rect { x, y, w, h } }
+
+/// The part of `r` on screen.
+fn Canvas.within(c: Canvas, r: aimux.state.Rect) -> ui.tokens.Area {
+    let x = std.num.clamp(r.x, 0, c.cols())
+    let y = std.num.clamp(r.y, 0, c.rows())
+    let w = std.num.clamp(r.x + r.w, x, c.cols()) - x
+    let h = std.num.clamp(r.y + r.h, y, c.rows()) - y
+    terminal.rect(x.to_u64(), y.to_u64(), w.to_u64(), h.to_u64())
+}
+
+/// Paints a surface; a clear ink leaves the host terminal showing.
+pub fn Canvas.fill(mut c: Canvas, r: aimux.state.Rect, ink: aimux.theme.Ink) {
+    let bg: terminal.Color = if ink.is_clear() { .Default } else { terminal.hex_color(ink.over(c.page)) }
+    let at = c.within(r)
+    terminal.clear_rect(mut c.grid, at, terminal.style_fg_bg(.Default, bg))
+}
+
+/// Writes `text` over whatever surface is there, at most `max` cells; answers the cells taken.
+pub fn Canvas.text(mut c: Canvas, x: i64, y: i64, max: i64, text: str, ink: aimux.theme.Ink, attr: terminal.Attr) -> i64 {
+    let room = std.num.min(max, c.cols() - x)
+    if x < 0 || y < 0 || y >= c.rows() || room <= 0 || text.len() == 0 { return 0 }
+    let bg = terminal.cell_style(c.grid, x.to_u64(), y.to_u64()).bg
+    let fg = terminal.hex_color(ink.over(under(bg, c.page)))
+    c.styled(x, y, room, text, terminal.style_full(fg, bg, attr))
+}
+
+/// Like `text`, with the background said aloud.
+pub fn Canvas.styled(mut c: Canvas, x: i64, y: i64, max: i64, text: str, style: terminal.Style) -> i64 {
+    let room = std.num.min(max, c.cols() - x)
+    if x < 0 || y < 0 || y >= c.rows() || room <= 0 { return 0 }
+    terminal.put_str_clipped(mut c.grid, x.to_u64(), y.to_u64(), room.to_u64(), text, style).to_i64() - x
+}
+
+priv fn under(bg: terminal.Color, page: u32) -> u32 {
+    match bg {
+        .Rgb { r, g, b } => (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32(),
+        _ => page,
+    }
+}
+
+/// Changes the background of cells already drawn; `mix` gives the colour for each column.
+pub fn Canvas.tint(mut c: Canvas, r: aimux.state.Rect, mix: (i64) -> u32) {
+    let at = c.within(r)
+    for y in at.y..at.y + at.h {
+        for x in at.x..at.x + at.w {
+            let cell = terminal.cell(c.grid, x.to_u64(), y.to_u64())
+            let style = terminal.unpack_style(cell.a, cell.b)
+            style.bg = terminal.hex_color(mix(x.to_i64() - r.x))
+            let _ = terminal.put_lanes(mut c.grid, y.to_u64(), x.to_u64(), [cell.a], [terminal.pack_cell_b(style.fg, style.bg)])
+        }
+    }
+}
+
+/// Puts what is drawn so far in the shade of a dialog: text and surfaces lose half their light, and pictures,
+/// which cannot, are taken away until it closes.
+pub fn Canvas.shade(mut c: Canvas, r: aimux.state.Rect, text: aimux.theme.Ink) {
+    let at = c.within(r)
+    for y in at.y..at.y + at.h {
+        for x in at.x..at.x + at.w {
+            let cell = terminal.cell(c.grid, x.to_u64(), y.to_u64())
+            let style = terminal.unpack_style(cell.a, cell.b)
+            let behind = under(style.bg, c.page)
+            let ink = match style.fg { .Rgb { .. } => under(style.fg, c.page), _ => text.over(behind) }
+            let bg = terminal.hex_color(mix(behind, 0, SHADE))
+            let glyph = terminal.unpack_glyph(cell.a)
+            let picture = glyph == VEIL || terminal.is_pooled_glyph(glyph) && terminal.pool_str(c.grid.pool, terminal.pooled_glyph_index(glyph)).starts_with("\u{10eeee}")
+            // A picture's ink is its number, so it goes with the glyph.
+            let a = if picture { terminal.pack_cell_a(32, PLAIN, 1) } else { cell.a }
+            let _ = terminal.put_lanes(mut c.grid, y.to_u64(), x.to_u64(), [a], [terminal.pack_cell_b(terminal.hex_color(mix(mix(ink, behind, SHADE), 0, SHADE)), bg)])
+        }
+    }
+}
+
+/// The edge of a dialog, on the cells of its padding.
+pub fn Canvas.frame(mut c: Canvas, r: aimux.state.Rect, ink: aimux.theme.Ink) {
+    if r.w < 2 || r.h < 2 { return }
+    let side = std.text.repeat("─", (r.w - 2).to_u64())
+    let _ = c.text(r.x, r.y, r.w, "╭$side╮", ink, PLAIN)
+    let _ = c.text(r.x, r.y + r.h - 1, r.w, "╰$side╯", ink, PLAIN)
+    for y in r.y + 1..r.y + r.h - 1 {
+        let _ = c.text(r.x, y, 1, "│", ink, PLAIN)
+        let _ = c.text(r.x + r.w - 1, y, 1, "│", ink, PLAIN)
+    }
+}
+
+pub fn Canvas.spot(mut c: Canvas, area: aimux.state.Rect, move spot: Spot) { c.hits.push(Hit { area, spot: move spot }) }
+
+pub fn Canvas.under(c: Canvas, x: i64, y: i64) -> Option<Hit> {
+    let i = c.hits.len()
+    while i > 0 {
+        i -= 1
+        if c.hits[i].area.has(x, y) { return .Some(Hit { area: c.hits[i].area, spot: c.hits[i].spot.clone() }) }
+    }
+    .None
+}
+
+/// `text` in at most `max` cells, an ellipsis standing for what is cut.
+pub fn cut(text: str, max: i64) -> str {
+    if max <= 0 { return "" }
+    if std.text.str_width(text).to_i64() <= max { return text.clone() }
+    if max == 1 { return "…" }
+    "${prefix(text, max - 1)}…"
+}
+
+/// The longest start of `text` that takes at most `max` cells.
+/// `text` with spaces after it up to `width`.
+pub fn pad_to(text: str, width: i64) -> str {
+    let out = text.clone()
+    for _ in 0..std.num.max(0, width - std.text.str_width(text).to_i64()) { out.push(" ") }
+    out
+}
+
+pub fn prefix(text: str, max: i64) -> str {
+    let at: u64 = 0
+    let used: i64 = 0
+    while at < text.len() {
+        let next = grapheme_end(text, at)
+        let w = std.text.grapheme_width(text[at..next]).to_i64()
+        if used + w > max { break }
+        used += w
+        at = next
+    }
+    text[0..at].clone()
+}
+
+pub fn grapheme_end(text: str, at: u64) -> u64 { std.text.next_grapheme(text, at) }
+
+/// Lines of at most `width` cells, broken between words where there is one.
+pub fn wrap_text(text: str, width: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for (from, to) in wrap_ranges(text, width) { out.push(text[from..to].clone()) }
+    out
+}
+
+/// The byte range of each wrapped line. A line keeps the spaces it was broken after, so every
+/// offset of `text` but the newlines belongs to one line.
+pub fn wrap_ranges(text: str, width: i64) -> Vec<(u64, u64)> {
+    let room = std.num.max(1, width)
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let used: i64 = 0
+    let at: u64 = 0
+    // After the last space or hyphen on this line, and the cells up to there.
+    let word: u64 = 0
+    let word_used: i64 = 0
+    while at < text.len() {
+        if text.byte(at) == '\n' {
+            out.push((from, at))
+            at += 1
+            from = at
+            word = at
+            used = 0
+            word_used = 0
+            continue
+        }
+        let next = grapheme_end(text, at)
+        let g = text[at..next]
+        let w = std.text.grapheme_width(g).to_i64()
+        if used + w > room && at > from {
+            if g == " " {
+                // Spaces past the edge stay on the line they end.
+                at = next
+                word = at
+                word_used = used
+                continue
+            }
+            let end = if word > from { word } else { at }
+            let kept = if word > from { word_used } else { used }
+            out.push((from, end))
+            from = end
+            used = std.num.max(0, used - kept)
+            word = end
+            word_used = 0
+            continue
+        }
+        used += w
+        at = next
+        if g == " " || g == "-" {
+            word = at
+            word_used = used
+        }
+    }
+    out.push((from, text.len()))
+    out
+}
+
+/// `from` moved a share of the way to `to`.
+pub fn mix(from: u32, to: u32, share: f64) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let a = ((from >> shift) & 255).to_f64()
+        let b = ((to >> shift) & 255).to_f64()
+        out = out | (std.f64.round(a + (b - a) * share).to_u32() << shift)
+    }
+    out
+}

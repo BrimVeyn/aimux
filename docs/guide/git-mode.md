@@ -8,6 +8,8 @@ description: In-app review, diff view, stage, commit, and push workflow.
 Git mode is a dedicated in-app workflow for reviewing, staging, committing,
 and pushing changes without leaving `aimux`.
 
+![Git mode: the changed files, and the diff of one of them side by side](https://raw.githubusercontent.com/BrimVeyn/aimux/main/docs/images/git-mode.png)
+
 Enter it with `Ctrl+D` from navigation. Exit with `Esc`.
 
 ## Overview
@@ -51,9 +53,7 @@ Unchanged context is progressively folded; the view auto-focuses on the
 first change so reviewing a large file doesn't start from the top of an
 unchanged prologue.
 
-Syntax highlighting is provided by [shiki](https://shiki.style), using
-the shiki theme variant bound to the active aimux theme, so the diff
-colors stay consistent with the rest of the UI.
+Syntax highlighting uses the colors of the active theme.
 
 ### Markdown
 
@@ -65,7 +65,7 @@ Markdown colours, with the diff marked on top of them.
   words that changed highlighted (removed ones also struck through)
 - added and removed blocks are tinted, and signed `+` / `-` in the gutter;
   an edited one is signed `~`
-- code blocks are highlighted by shiki and diffed line by line; tables
+- code blocks are highlighted and diffed line by line; tables
   row by row
 - `v` switches between one interleaved document (`stacked`) and the two
   versions side by side, aligned block by block (`split`)
@@ -99,8 +99,11 @@ Actions on the selected file:
 | Key   | Action                                           |
 | ----- | ------------------------------------------------ |
 | `a`   | Stage                                            |
+| `A`   | Stage everything                                 |
 | `d`   | Unstage / delete (two-press for destructive ops) |
+| `D`   | Unstage everything                               |
 | `c`   | Open the commit modal                            |
+| `o`   | Open the file in your editor                     |
 | `p`   | Push                                             |
 | `b`   | Toggle review vs base (workspaces)               |
 | `m`   | Move this workspace's changes into another       |
@@ -114,8 +117,9 @@ Actions on the selected file:
 | `y`   | Copy the change with its location                |
 | `Y`   | Add the change to the agent's prompt             |
 | `t`   | Toggle flat / tree list                          |
-| `]`   | Older commit (HEAD~N → N+1)                      |
-| `[`   | Newer commit (HEAD~N → N-1)                      |
+| `T`   | Join folders that hold a single folder, or not   |
+| `[`   | Older commit (HEAD~N → N+1)                      |
+| `]`   | Newer commit (HEAD~N → N-1)                      |
 | `?`   | Help (scoped to git mode)                        |
 | `/`   | Filter the file list                             |
 | `Esc` | Clear the file filter, then exit git mode        |
@@ -179,7 +183,7 @@ data loss.
 
 ## Walking History
 
-`]` and `[` shift a `HEAD~N` offset. At `N=0` (default) the panel shows the
+`[` and `]` shift a `HEAD~N` offset, to older and to newer commits. At `N=0` (default) the panel shows the
 usual Staged / Changes / Untracked split against `HEAD`. At `N>0` the panel
 collapses into a single **HEAD~N** section listing every file that differs
 between `HEAD~N` and the working tree; the diff view and binary
@@ -191,12 +195,47 @@ While the offset is non-zero:
 - `a` / `d` / `c` / `p` are disabled and surface a one-line message; the
   status-bar footer drops them from its hint list so you see only the keys
   that actually do something.
-- The current offset is shown above the panel (`HEAD~N · [ newer · ] older`)
-  and next to the session label in the status bar.
-- Pressing `]` past the oldest available commit clamps the offset and shows
+- The current offset is shown above the panel and in the status bar.
+- Pressing `[` past the oldest available commit clamps the offset and shows
   `no older commit — clamped to HEAD~N`.
 
 Leaving git mode (`Esc`) resets the offset back to `0`.
+
+## Git Log
+
+`Leader+o`, from `navigation` or while typing in a terminal, opens the history of the active
+workspace's repository over the whole screen: its commits on the left, and on the right what the
+selected one says and the files it touched, each with git's own `+`/`-` bar.
+
+![The git log: commits on the left, the selected one on the right](https://raw.githubusercontent.com/BrimVeyn/aimux/main/docs/images/git-log.png)
+
+| Key               | Action                                |
+| ----------------- | ------------------------------------- |
+| `j` / `k`         | Next / previous commit                |
+| `Ctrl+D` `Ctrl+U` | Scroll the files by half their height |
+| `Enter`           | Open git mode on this commit          |
+| `r`               | Read the log again                    |
+| `q` / `Esc`       | Close                                 |
+| `?`               | Help                                  |
+
+The mouse works too: pointing at a commit selects it, and the wheel scrolls the side it is over.
+
+There is no diff here, because git mode is the screen for one. `Enter` parks it on the commit before
+the selected one, as `[` would: on the newest commit that shows exactly its changes, further back
+everything since. A commit that came in with a merge opens at that merge.
+
+The log is read when you open it and when you press `r`. **Commits in the log**, **Merge commits in the
+log** and **Files kept per commit**, in the Git section of the [settings](settings.md), say how much of
+it is read; in `aimux.toml` they are:
+
+```toml
+[git_pane]
+log_count = 200
+log_merges = true
+log_lines = 500
+```
+
+The keys are the `git-log` mode, which you can [change](keymaps.md) like any other.
 
 ## Workspace review & move
 
@@ -245,14 +284,14 @@ mode listed.
 - `title` — subject line
 - `body` — optional longer description
 
-`Tab` switches fields. Submitting the form runs `git commit`; `Esc`
-cancels and returns to git mode.
+`Tab` switches fields, and `Enter` goes from the title to the body, where it is a new line. `Ctrl+Enter`
+commits what is staged; `Esc` returns to git mode.
 
 `p` pushes the current branch.
 
 ## Multi-repo Projects
 
-When a session's `projectPath` contains nested git repositories — for
+When a project's folder contains nested git repositories — for
 example a project folder holding several sibling repos — aimux discovers
 them automatically and aggregates their status into a single git panel.
 
@@ -273,7 +312,7 @@ them automatically and aggregates their status into a single git panel.
   M w src/app.tsx            ← from `web/`
   ```
 
-  If the session's top-level directory is itself a repo, its files have no
+  If the project's own folder is itself a repo, its files have no
   prefix and appear first.
 
 - **Tree** mode keeps the normal path hierarchy — the sub-repo folders
@@ -285,35 +324,29 @@ them automatically and aggregates their status into a single git panel.
   for the selected file — no manual `cd` required.
 - The branch label above the panel reflects the root repo's branch (or the
   first discovered sub-repo when the root isn't a repo).
-- Walking history with `]` / `[` targets the root/fallback repo: `HEAD~N`
+- Walking history with `[` / `]` targets the root/fallback repo: `HEAD~N`
   across disparate repos doesn't compose cleanly, so history view reverts
   to a single-repo view while the offset is non-zero.
 
 ### Configuration
 
 Multi-repo is **enabled by default** with a depth of 1. To change the depth
-or turn it off, set `multiRepo` in `aimux.config.ts`:
+or turn it off, in `aimux.toml`:
 
-```ts
-import { defineConfig } from '@brimveyn/aimux-config'
-
-export default defineConfig({
-  multiRepo: {
-    enabled: true, // default: true
-    maxDepth: 1, // default: 1 (direct children only)
-  },
-})
+```toml
+[multi_repo]
+enabled = true
+max_depth = 1
 ```
 
-- `maxDepth: 1` scans the direct children of `projectPath`. Use `2` (or
-  more) to descend further for deeply nested layouts.
-- Discovery is performed **once per session** (cached by `projectPath` +
-  `maxDepth`) so opening a project with many repos remains cheap.
+- `max_depth = 1` scans the direct children of the project's folder. Use `2` (up
+  to `5`) to descend further for deeply nested layouts.
+- Discovery is performed **once per session** (cached by folder and depth) so opening a project with many repos remains cheap.
 - Directory names starting with `.` and common build directories
   (`node_modules`, `target`, `dist`, `build`) are skipped.
 
-Set `enabled: false` to fall back to the single-repo behaviour: only
-`projectPath` itself is polled, no prefix is shown, no discovery runs.
+Set `enabled = false` to fall back to the single-repo behaviour: only
+the project's own folder is looked at, no prefix is shown, no discovery runs.
 
 ## Auto-commit
 
@@ -364,23 +397,15 @@ stability.
 
 ### Enabling it
 
-In your `aimux.config.ts`:
+In `aimux.toml`:
 
-```ts
-import { defineConfig } from '@brimveyn/aimux-config'
-
-export default defineConfig({
-  autoCommit: {
-    enabled: true, // default: false
-    // optional — override the model per provider
-    models: {
-      claude: 'claude-haiku-4-5',
-      codex: 'gpt-5-mini',
-    },
-    // optional — kill the headless call if it takes longer than this (ms)
-    timeoutMs: 60_000,
-  },
-})
+```toml
+[auto_commit]
+enabled = true
+# optional: how long the assistant may take, in milliseconds
+timeout_ms = 60000
+# optional: another model, by assistant
+models = { claude = "claude-haiku-4-5", codex = "gpt-5-mini" }
 ```
 
 When `enabled` is `false` (the default), the `[ Auto-commit ]` button is
@@ -390,14 +415,14 @@ config, no background requests run, and the regular commit flow
 
 ### Supported providers
 
-Only assistants with a headless-CLI mode are supported:
+`claude` and `codex`. The assistant of the active tab writes the message; with another one in front,
+auto-commit says that it cannot.
 
-- `claude` (Claude Code CLI)
-- `codex` (Codex CLI)
-- `opencode`
+### Your own prompt
 
-The active tab's assistant determines which CLI is called; if the
-assistant has no headless form, auto-commit stays silent.
+`auto-commit-prompt.md` in the profile directory replaces the prompt aimux sends. `{recentCommits}`,
+`{branch}`, `{sessionTail}` and `{diff}` in it are filled in. The answer has to begin with `TITLE:` and may
+go on with `BODY:`.
 
 ## Status Bar
 
@@ -410,5 +435,3 @@ you need during review stay one glance apart.
 The review ergonomics in git mode — the side-by-side diff, progressive
 context folding, and the focus on the first change — were directly
 inspired by [Pierre — diffs.com](https://diffs.com).
-
-Syntax highlighting is powered by [shiki](https://shiki.style).

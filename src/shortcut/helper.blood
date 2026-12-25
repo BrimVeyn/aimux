@@ -1,0 +1,244 @@
+/// `aimux shortcut-helper COMBINATION`: a process of its own that holds one combination for the UI that
+/// started it. It says on stdout, a line each, how that goes and every press:
+///
+///     held            the combination is ours
+///     taken PROFILE   the aimux of that profile has it; it becomes ours when that one is done
+///     system          macOS uses it itself
+///     nokey           no key of this keyboard has that printed on it
+///     failed CODE     macOS refuses it
+///     pressed
+///
+/// It ends when its stdin does: however the UI goes, no helper outlives it, and macOS frees the
+/// combination with the process. Carbon is loaded here and nowhere else, so the UI starts as fast as
+/// before and the program needs nothing of it on Linux. It takes no permission: unlike an event tap,
+/// a hot key shows its owner nothing but itself.
+namespace aimux.shortcut
+
+/// An `EventTypeSpec`.
+@repr(C) @derive(Copy)
+priv struct EventType { class: u32, kind: u32 }
+
+@repr(C) @derive(Copy)
+priv struct Word { v: u64 }
+
+@repr(C) @derive(Copy)
+priv struct Half { v: u32 }
+
+pub shareable extern service Mac {
+    @target(os: "macos")
+    fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen";
+    @target(os: "macos")
+    fn dlsym(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    @target(os: "macos")
+    fn peek(mut to: Word, from: u64, n: u64) -> u64 = "memcpy";
+    @target(os: "macos")
+    @c_symbol("aimux_shortcut_pressed")
+    fn on_press() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @target(os: "macos")
+    @indirect fn get(fp: u64) -> u64;
+    @target(os: "macos")
+    @indirect fn get_byte(fp: u64) -> u8;
+    @target(os: "macos")
+    @indirect fn give(fp: u64, a: u64);
+    @target(os: "macos")
+    @indirect fn of(fp: u64, a: u64) -> u64;
+    @target(os: "macos")
+    @indirect fn of_two(fp: u64, a: u64, b: u64) -> u64;
+    @target(os: "macos")
+    @indirect fn string(fp: u64, allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64;
+    @target(os: "macos")
+    @indirect fn is_true(fp: u64, a: u64) -> u8;
+    @target(os: "macos")
+    @indirect fn number(fp: u64, a: u64, kind: i64, mut out: Half) -> u8;
+    @target(os: "macos")
+    @indirect fn list(fp: u64, mut out: Word) -> i32;
+    @target(os: "macos")
+    @indirect fn install(fp: u64, target: u64, handler: std.ffi.CFn<fn(u64, u64, u64) -> i32>, n: u64, kinds: EventType, data: u64, out: u64) -> i32;
+    @target(os: "macos")
+    @indirect fn register(fp: u64, code: u32, modifiers: u32, id: u64, target: u64, options: u32, mut out: Word) -> i32;
+    @target(os: "macos")
+    @indirect fn unregister(fp: u64, key: u64) -> i32;
+    @target(os: "macos")
+    @indirect fn receive(fp: u64, n: u64, kinds: u64, seconds: f64, pull: u8, mut out: Word) -> i32;
+    @target(os: "macos")
+    @indirect fn send(fp: u64, event: u64, target: u64) -> i32;
+    @target(os: "macos")
+    @indirect fn translate(
+        fp: u64, layout: u64, code: u16, action: u16, modifiers: u32, keyboard: u32, options: u32, mut dead: Half, most: u64, mut n: Word, mut out: Word,
+    ) -> i32;
+}
+
+/// Runs on the main thread, from within `send`.
+@target(os: "macos")
+@c_fn("aimux_shortcut_pressed")
+priv fn on_press(_next: u64, _event: u64, _data: u64) -> i32 {
+    provide { std.os.Libc } { let _ = try std.os.Libc.write(1, b"pressed\n") }
+    0
+}
+
+priv const CARBON: str = "/System/Library/Frameworks/Carbon.framework/Carbon"
+/// `keyb` and `kEventHotKeyPressed`.
+priv const PRESS: EventType = EventType { class: 1801812322, kind: 5 }
+/// How often it looks whether the user has changed keyboards, or what is in the way.
+priv const LOOK_S: f64 = 5.0
+priv const UTF8: u32 = 134217984
+priv const TIMED_OUT: i32 = -9875
+
+pub fn run_helper(combination: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.os.Libc, aimux.paths.Posix, Mac } {
+    let chord = match Chord.parse(combination) {
+        .Ok(c) => c,
+        .Err(why) => { std.sys.Stdio.eprintln(why); return 2 }
+    }
+    if !(std.os.target() is .MacOs) { return 1 }
+    scope {
+        let owner = fork {
+            let _ = try std.sys.Stdio.read_all_bytes(std.u64.MAX)
+            std.os.exit(0)
+        }
+        hold(chord)
+        std.os.exit(1)
+        std.tasks.Task.join_ok(move owner)
+    }
+    1
+}
+
+priv fn tell(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+/// Two aimux would both take the capture: macOS gives a combination to everybody who asks. The first
+/// has it, and the next one waits here for its end.
+priv fn wait_for_turn(chord: Chord) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, aimux.paths.Posix } {
+    let dir = "${std.sys.Env.var("HOME") ?? "."}/.local/state/aimux"
+    aimux.paths.ensure_private_dir(dir)
+    let path = "$dir/${chord.file_name()}"
+    let opened = try std.sys.Fs.open(path, .ReadWriteCreate)
+    let .Ok(fd) = move opened else { return }
+    if !(try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_ok() {
+        tell("taken ${(aimux.files.read(path) ?? "").split("\n").get_cloned(0) ?? ""}")
+        let _ = try std.sys.Fs.lock(fd, .Exclusive)
+    }
+    // Into the file that is locked, over what it said: the first line counts.
+    std.sys.Fs.write_all(fd, std.bytes.of_str("${aimux.paths.profile()}\n").view_of()) ?? ()
+    // Kept open to the end of the process, which is what gives the turn back.
+    let _ = std.os.into_raw(move fd)
+}
+
+priv fn hold(chord: Chord) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, aimux.paths.Posix, Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    wait_for_turn(chord)
+    let carbon = provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(CARBON)) is .Ok(path) { Mac.dlopen(path, 6) } else { 0 } }
+    let names = ["GetEventDispatcherTarget", "InstallEventHandler", "RegisterEventHotKey", "UnregisterEventHotKey", "ReceiveNextEvent", "SendEventToEventTarget", "ReleaseEvent"]
+    let at: Vec<u64> = [sym(carbon, n) for n in names]
+    if at.contains(0) { tell("failed 0"); return }
+    let target = Mac.get(at[0])
+    let installed = Mac.install(at[1], target, Mac.on_press(), 1, PRESS, 0, 0)
+    if installed != 0 { tell("failed $installed"); return }
+    let board = Board.open(carbon)
+    let said = ""
+    let key = Word { v: 0 }
+    let place: Option<u32> = .None
+    loop {
+        let now: Option<u32> = if chord.fixed() is .Some(code) { .Some(code) } else { find_key(chord.key, { code, way => board.prints(code, way) }) }
+        let line = said.clone()
+        if now != place || key.v == 0 {
+            if key.v != 0 { let _ = Mac.unregister(at[3], key.v); key.v = 0 }
+            place = now
+            line = "nokey"
+            if now is .Some(code) {
+                if is_system(carbon, code, chord.modifiers()) { line = "system" } else {
+                    // The signature `aimx` and the number 1, as one word.
+                    let status = Mac.register(at[2], code, chord.modifiers(), 1634299256 | (1 << 32), target, 0, mut key)
+                    line = if status == 0 { "held" } else { "failed $status" }
+                    if status != 0 { key.v = 0 }
+                }
+            }
+        }
+        if line != said { said = line; tell(said) }
+        let event = Word { v: 0 }
+        let status = Mac.receive(at[4], 0, 0, LOOK_S, 1, mut event)
+        if status == 0 && event.v != 0 {
+            let _ = Mac.send(at[5], event.v, target)
+            Mac.give(at[6], event.v)
+        } else if status != TIMED_OUT { tell("failed $status"); return }
+    }
+}
+
+/// Where Carbon has `name`; 0 when it does not.
+priv fn sym(carbon: u64, name: str) -> u64 needs { Mac } {
+    provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(name)) is .Ok(c) { Mac.dlsym(carbon, c) } else { 0 } }
+}
+
+priv fn cf_string(carbon: u64, text: str) -> u64 needs { Mac } {
+    let make = sym(carbon, "CFStringCreateWithCString")
+    if make == 0 { return 0 }
+    provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(text)) is .Ok(c) { Mac.string(make, 0, c, UTF8) } else { 0 } }
+}
+
+/// What the keys of the user's keyboard print.
+@derive(Copy)
+priv struct Board {
+    current: u64,
+    latin: u64,
+    property: u64,
+    /// The name of the property that holds the layout.
+    layout: u64,
+    bytes: u64,
+    release: u64,
+    kind: u64,
+    translate: u64,
+}
+
+priv fn Board.open(carbon: u64) -> Board needs { Mac } {
+    let name = Word { v: 0 }
+    let at = sym(carbon, "kTISPropertyUnicodeKeyLayoutData")
+    if at != 0 { let _ = Mac.peek(mut name, at, 8) }
+    Board {
+        current: sym(carbon, "TISCopyCurrentKeyboardLayoutInputSource"), latin: sym(carbon, "TISCopyCurrentASCIICapableKeyboardLayoutInputSource"),
+        property: sym(carbon, "TISGetInputSourceProperty"), layout: name.v, bytes: sym(carbon, "CFDataGetBytePtr"), release: sym(carbon, "CFRelease"),
+        kind: sym(carbon, "LMGetKbdType"), translate: sym(carbon, "UCKeyTranslate"),
+    }
+}
+
+priv fn Board.prints(b: Board, code: u32, way: u32) -> str needs { Mac } {
+    for f in [b.current, b.latin, b.property, b.layout, b.bytes, b.release, b.kind, b.translate] { if f == 0 { return "" } }
+    let source = Mac.get(if way == 2 { b.latin } else { b.current })
+    if source == 0 { return "" }
+    let data = Mac.of_two(b.property, source, b.layout)
+    let text = ""
+    if data != 0 {
+        let dead = Half { v: 0 }
+        let n = Word { v: 0 }
+        let out = Word { v: 0 }
+        // Displayed, not pressed: a key that waits for the next one shows what it is.
+        let status = Mac.translate(b.translate, Mac.of(b.bytes, data), code.to_u16(), 3, if way == 1 { 2 } else { 0 }, Mac.get_byte(b.kind).to_u32(), 1, mut dead, 4, mut n, mut out)
+        let unit = (out.v & 65535).to_u32()
+        if status == 0 && n.v == 1 && (unit < 55296 || unit > 57343) { text = std.text.from_scalar(unit) }
+    }
+    Mac.give(b.release, source)
+    text
+}
+
+/// Whether macOS has the combination for itself, by System Settings › Keyboard › Keyboard Shortcuts.
+priv fn is_system(carbon: u64, code: u32, modifiers: u32) -> bool needs { Mac } {
+    let names = ["CopySymbolicHotKeys", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFDictionaryGetValue", "CFNumberGetValue", "CFBooleanGetValue", "CFRelease"]
+    let at: Vec<u64> = [sym(carbon, n) for n in names]
+    let keys: Vec<u64> = []
+    for n in ["kHISymbolicHotKeyCode", "kHISymbolicHotKeyModifiers", "kHISymbolicHotKeyEnabled"] { keys.push(cf_string(carbon, n)) }
+    if at.contains(0) || keys.contains(0) { return false }
+    let all = Word { v: 0 }
+    if Mac.list(at[0], mut all) != 0 || all.v == 0 { return false }
+    let found = false
+    for i in 0..Mac.of(at[1], all.v) {
+        let one = Mac.of_two(at[2], all.v, i)
+        let on = Mac.of_two(at[3], one, keys[2])
+        if on == 0 || Mac.is_true(at[5], on) == 0 { continue }
+        let its = Half { v: 0 }
+        let with = Half { v: 0 }
+        // `kCFNumberSInt32Type`.
+        let _ = Mac.number(at[4], Mac.of_two(at[3], one, keys[0]), 3, mut its)
+        let _ = Mac.number(at[4], Mac.of_two(at[3], one, keys[1]), 3, mut with)
+        if its.v == code && with.v & MODIFIERS == modifiers { found = true }
+    }
+    Mac.give(at[6], all.v)
+    for k in keys { Mac.give(at[6], k) }
+    found
+}

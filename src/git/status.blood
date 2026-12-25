@@ -1,0 +1,251 @@
+/// What has changed in a checkout.
+namespace aimux.git
+
+/// One changed file. A file both staged and changed again since is two of these.
+@derive(std.Json, Eq, Show)
+pub struct FileChange {
+    /// From the top of the repository.
+    pub path: str,
+    /// `M`, `A`, `D`, `R`, `C`, `U`, or `?` for one git does not track.
+    pub status: str,
+    /// `staged`, `unstaged`, `untracked`, or `historical` against an older commit.
+    pub section: str,
+    /// Lines, `None` when they were not counted (a binary file, one too large).
+    pub added: Option<i64> = .None,
+    pub removed: Option<i64> = .None,
+    pub renamed_from: Option<str> = .None,
+    /// The repository it is in, for a project of several.
+    pub repo: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Status {
+    /// `None` when HEAD is detached.
+    pub branch: Option<str> = .None,
+    pub ahead: i64 = 0,
+    pub behind: i64 = 0,
+    pub files: Vec<FileChange> = [],
+}
+
+@derive(std.Json, Eq, Show)
+pub enum StatusResult {
+    Got { status: Status },
+    NotARepo,
+    /// There is no commit that far back; the oldest is this far.
+    OutOfRange { max_offset: i64 },
+}
+
+/// Past this a file is not read: nobody reviews a build artefact line by line.
+pub const MAX_DIFF_BYTES: u64 = 5242880
+pub const MAX_PDF_BYTES: u64 = 15728640
+
+/// Added and removed lines by path; `None` for a binary file.
+pub struct Counts {
+    by_path: Map<str, (Option<i64>, Option<i64>)>,
+}
+
+priv fn no_counts() -> Counts { Counts { by_path: Map.new() } }
+
+priv fn is_status(c: str) -> bool { c.len() == 1 && "MADRCU?".contains(c) }
+
+priv fn count_or_dash(s: str) -> Option<i64> { (try std.num.parse_i64(s)) }
+
+pub fn parse_numstat(output: str) -> Counts {
+    let out = no_counts()
+    for line in output.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() < 3 { continue }
+        let path = line[parts[0].len() + parts[1].len() + 2..line.len()].clone()
+        // A rename is `old => new`; it is counted by nobody.
+        if path.len() == 0 || path.contains("{") || path.contains(" => ") { continue }
+        out.by_path.insert(path, (count_or_dash(parts[0]), count_or_dash(parts[1])))
+    }
+    out
+}
+
+/// The branch lines of `git status --porcelain=v2 -b -z`, into a status with no files.
+pub fn parse_branch(output: str) -> Status {
+    let s = Status {}
+    for line in output.split("\0") {
+        if after(line, "# branch.head ") is .Some(name) {
+            s.branch = if name.trim() == "(detached)" { .None } else { .Some(name.trim()) }
+        } else if after(line, "# branch.ab ") is .Some(rest) {
+            let parts = rest.split_whitespace()
+            if parts.len() >= 2 && parts[0].starts_with("+") && parts[1].starts_with("-") {
+                s.ahead = std.num.parse_i64(parts[0][1..parts[0].len()].clone()) ?? 0
+                s.behind = std.num.parse_i64(parts[1][1..parts[1].len()].clone()) ?? 0
+            }
+        }
+    }
+    s
+}
+
+priv fn change(section: str, status: str, path: str, counts: Counts, renamed_from: Option<str>) -> FileChange {
+    let (added, removed): (Option<i64>, Option<i64>) = if status == "?" {
+        (.None, .None)
+    } else {
+        counts.by_path.get_cloned(path) ?? (.Some(0), .Some(0))
+    }
+    FileChange { path: path.clone(), status: status.clone(), section: section.clone(), added, removed, renamed_from: renamed_from.clone() }
+}
+
+/// What follows the first `n` spaces of a record.
+priv fn field(line: str, n: u64) -> Option<str> {
+    let left = n
+    for i in 0..line.len() {
+        if line.byte(i) != ' ' { continue }
+        left -= 1
+        if left == 0 { return .Some(line[i + 1..line.len()].clone()) }
+    }
+    .None
+}
+
+/// The files of `git status --porcelain=v2 -z`.
+pub fn parse_porcelain(output: str, staged: Counts, unstaged: Counts) -> Vec<FileChange> {
+    let out: Vec<FileChange> = []
+    let records = output.split("\0")
+    let i: u64 = 0
+    while i < records.len() {
+        let line = records[i].clone()
+        i += 1
+        if after(line, "? ") is .Some(path) {
+            out.push(change("untracked", "?", path, unstaged, .None))
+            continue
+        }
+        if after(line, "u ") is .Some(_) {
+            if field(line, 10) is .Some(path) { out.push(change("unstaged", "U", path, unstaged, .None)) }
+            continue
+        }
+        let renamed = line.starts_with("2 ")
+        if !renamed && !line.starts_with("1 ") { continue }
+        let from: Option<str> = .None
+        if renamed {
+            from = records.get_cloned(i)
+            i += 1
+        }
+        let path = field(line, if renamed { 9 } else { 8 }) ?? ""
+        if path.len() == 0 || line.len() < 4 { continue }
+        let x: str = line[2..3].clone()
+        let y: str = line[3..4].clone()
+        if is_status(x) { out.push(change("staged", x, path, staged, from)) }
+        if is_status(y) { out.push(change("unstaged", y, path, unstaged, from)) }
+    }
+    out
+}
+
+/// `git diff --name-status`.
+priv fn parse_name_status(output: str, counts: Counts) -> Vec<FileChange> {
+    let out: Vec<FileChange> = []
+    for line in output.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() < 2 || parts[0].len() == 0 { continue }
+        let letter: str = parts[0][0..1].clone()
+        if !is_status(letter) { continue }
+        if letter == "R" || letter == "C" {
+            if parts.len() > 2 && parts[1].len() > 0 && parts[2].len() > 0 {
+                out.push(change("historical", letter, parts[2], counts, .Some(parts[1].clone())))
+            }
+        } else {
+            out.push(change("historical", letter, line[parts[0].len() + 1..line.len()].clone(), counts, .None))
+        }
+    }
+    out
+}
+
+/// The lines of a file git does not track; `None` when it cannot or should not be read.
+priv fn count_lines(path: str) -> Option<i64> needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded(path, MAX_DIFF_BYTES)?
+        let n: i64 = 0
+        for b in bytes.view_of() { if b == '\n' { n += 1 } }
+        if bytes.len() > 0 && bytes.view_of()[bytes.len() - 1] != '\n' { n += 1 }
+        .Some(n)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn count_untracked(cwd: str, mut files: Vec<FileChange>) needs { std.sys.Fs } {
+    for f in mut files {
+        if f.section != "untracked" { continue }
+        if count_lines("$cwd/${f.path}") is .Some(n) {
+            f.added = .Some(n)
+            f.removed = .Some(0)
+        }
+    }
+}
+
+const PORCELAIN: [str; 5] = ["status", "--porcelain=v2", "-b", "-z", "--untracked-files=all"]
+
+/// The state of the checkout at `cwd`: against HEAD, against the commit `head_offset` before it, or
+/// against `compare_ref` when that is not empty.
+pub fn status(cwd: str, head_offset: i64, compare_ref: str) -> StatusResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let against = compare_ref.clone()
+    if against.len() == 0 && head_offset > 0 {
+        against = "HEAD~$head_offset"
+        if !run(cwd, ["rev-parse", against.clone()]).ok() {
+            let count = std.num.parse_i64(ask(cwd, ["rev-list", "--count", "HEAD"]) ?? "0") ?? 0
+            return .OutOfRange { max_offset: if count > 0 { count - 1 } else { 0 } }
+        }
+    }
+    let porcelain = begin(cwd, [p.clone() for p in PORCELAIN])
+    // Two more at the same time: this runs every second while git mode is open.
+    let (a, b): (Vec<str>, Vec<str>) = if against.len() > 0 {
+        (["-c", "core.quotePath=false", "diff", against.clone(), "--name-status"], ["-c", "core.quotePath=false", "diff", against.clone(), "--numstat"])
+    } else {
+        (["-c", "core.quotePath=false", "diff", "--cached", "--numstat"], ["-c", "core.quotePath=false", "diff", "--numstat"])
+    }
+    let first = begin(cwd, a)
+    let second = begin(cwd, b)
+    let out = aimux.proc.Job.finish(move porcelain)
+    let one = aimux.proc.Job.finish(move first).stdout
+    let two = parse_numstat(aimux.proc.Job.finish(move second).stdout)
+    if !out.ok() { return .NotARepo }
+    let s = parse_branch(out.stdout)
+    if against.len() > 0 {
+        let none = no_counts()
+        s.files = parse_name_status(one, two)
+        // What git does not track is in no commit, and still there.
+        for f in parse_porcelain(out.stdout, none, none) { if f.section == "untracked" { s.files.push(f.clone()) } }
+    } else {
+        s.files = parse_porcelain(out.stdout, parse_numstat(one), two)
+    }
+    count_untracked(cwd, mut s.files)
+    .Got { status: s }
+}
+
+/// The state of a project of several repositories: every file says which it is in, and the branch is
+/// that of the project's own repository, else of the first. Older commits and other refs are asked
+/// of `project` alone.
+pub fn status_of(project: str, repos: Vec<Repo>, head_offset: i64, compare_ref: str) -> StatusResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if repos.len() == 0 || head_offset > 0 || compare_ref.len() > 0 {
+        let one = status(project, head_offset, compare_ref)
+        if one is .Got { status: got } {
+            let s = got.clone()
+            for f in mut s.files { f.repo = project.clone() }
+            return .Got { status: s }
+        }
+        return one
+    }
+    let whole = Status {}
+    let first: Option<str> = .None
+    let any = false
+    for r in repos {
+        let one = status(r.path, 0, "")
+        if one is .Got { status: s } {
+            if !any { first = s.branch.clone() }
+            any = true
+            if r.is_root {
+                whole.branch = s.branch.clone()
+                whole.ahead = s.ahead
+                whole.behind = s.behind
+            }
+            for f in s.files {
+                let g = f.clone()
+                g.repo = r.path.clone()
+                whole.files.push(g)
+            }
+        }
+    }
+    if !any { return .NotARepo }
+    if whole.branch is .None { whole.branch = first }
+    .Got { status: whole }
+}

@@ -1,0 +1,206 @@
+/// A project's tabs and layout as `aimux-projects.json` keeps them (`ProjectSnapshotV1`), and taking
+/// over what the daemon says about the same tabs.
+namespace aimux.state
+
+/// Trees whose tabs still exist and that still split something.
+priv fn read_groups(snapshot: std.json.Value, tabs: Vec<Tab>) -> Vec<Group> {
+    let ids: Vec<str> = []
+    for t in tabs { ids.push(t.id.clone()) }
+    let out: Vec<Group> = []
+    let trees = aimux.json.get(snapshot, "layoutTrees")
+    let named: Vec<(str, std.json.Value)> = []
+    if trees.is_object() {
+        named = aimux.json.into_members(move trees)
+    } else {
+        // Before a project could hold more than one split.
+        named.push(("group-1", aimux.json.get(snapshot, "layoutTree")))
+    }
+    for m in named {
+        let .Some(tree) = node_from(m.1) else { continue }
+        if tree.keep(ids) is .Some(kept) && kept.is_split() { out.push(Group { id: m.0.clone(), tree: kept.clone() }) }
+    }
+    out
+}
+
+/// Tabs of a split stand together, where its first one is.
+priv fn App.gather_groups(mut a: App) {
+    let order: Vec<str> = []
+    for t in a.tabs {
+        if order.contains(t.id) { continue }
+        let .Some(g) = a.group_of(t.id) else { order.push(t.id.clone()); continue }
+        for u in a.tabs { if a.groups[g].tree.has(u.id) { order.push(u.id.clone()) } }
+    }
+    a.arrange_tabs(order)
+}
+
+/// A screen that cannot be read, from an older or damaged file, is a tab without one.
+priv fn Tab.set_view(mut t: Tab, viewport: Option<str>, modes: str) {
+    t.modes_json = modes.clone()
+    t.modes = aimux.ipc.parse_modes(modes[0..modes.len()]) ?? aimux.ipc.Modes {}
+    t.screen = .None
+    t.viewport = .None
+    if viewport is .Some(v) {
+        t.screen = (try aimux.ipc.parse_screen(v[0..v.len()])).ok()
+        if t.screen is .Some(_) { t.viewport = .Some(v.clone()) }
+    }
+}
+
+/// A new frame for the tab.
+pub fn App.set_view(mut a: App, id: str, viewport: str, modes: str) -> bool {
+    let .Some(i) = a.tab_index(id) else { return false }
+    a.tabs[i].set_view(.Some(viewport.clone()), modes)
+    if a.tabs[i].status is .Starting { a.tabs[i].status = .Running }
+    true
+}
+
+pub fn tab_from(t: aimux.ipc.Tab) -> Tab {
+    let out = Tab {
+        id: t.id.clone(), assistant: t.assistant.clone(), title: t.title.clone(), command: t.command.clone(),
+        status: t.status, activity: if t.activity is .Some(_) { t.activity } else { .Some(.Idle) }, buffer: t.buffer.clone(),
+        error: t.error_message.clone(), exit_code: t.exit_code, session: t.session_id.clone(),
+        workspace: t.workspace_id.clone(), worker: t.worker_name.clone(), auto_rename: t.auto_rename.clone(),
+    }
+    out.set_view(t.viewport, t.modes)
+    out
+}
+
+/// Opens a project from its saved tabs. Their processes are the daemon's to tell about: until it
+/// answers, a tab that was running counts as disconnected, unless `live` says to trust the file.
+pub fn App.load_project(mut a: App, id: str, live: bool) {
+    let .Some(p) = a.project_index(id) else { return }
+    let snapshot = if a.projects[p].snapshot is .Some(s) { s.clone() } else { std.json.Value.Null }
+    let known: Vec<str> = []
+    for w in workspaces_of(a.projects[p]) { known.push(w.id.clone()) }
+    a.tabs = []
+    if a.projects[p].saved() is .Some(saved) {
+        for t in saved.tabs {
+            if t.status is .Exited { continue }
+            // A tab of a workspace that is gone has nowhere to run.
+            if t.workspace_id is .Some(w) && known.len() > 0 && !known.contains(w) { continue }
+            let session = if t.session_id is .Some(_) { t.session_id.clone() } else { aimux.project.recover_session_id(t.command) }
+            let status = if !live && t.status is .Running | .Starting { aimux.project.Status.Disconnected } else { t.status }
+            let tab = Tab {
+                id: t.id.clone(), assistant: t.assistant.clone(), title: t.title.clone(), command: t.command.clone(),
+                status, buffer: t.buffer.clone(), error: t.error_message.clone(),
+                exit_code: if t.exit_code is .Some(n) { (try std.num.parse_i64(n)).ok() } else { .None },
+                session, workspace: t.workspace_id.clone(), worker: t.worker_name.clone(), auto_rename: t.auto_rename.clone(),
+            }
+            tab.set_view(t.viewport, t.modes)
+            a.tabs.push(move tab)
+        }
+    }
+    a.groups = read_groups(snapshot, a.tabs)
+    a.gather_groups()
+    a.current = .Some(id.clone())
+    a.focus = .Navigation
+    a.modal = Modal {}
+    a.projects[p].last_opened_at = a.now.clone()
+    a.projects[p].updated_at = a.now.clone()
+    let open = a.projects[p].active_workspace_id.clone() ?? ""
+    a.clear_done(open)
+    let wanted = aimux.json.get_text(snapshot, "activeTabId")
+    let remembered: Option<str> = .None
+    for (w, t) in a.last_tabs { if w == open { remembered = .Some(t.clone()) } }
+    a.active = .None
+    for i in a.shown_tabs() {
+        let t = a.tabs[i].id.clone()
+        if wanted == .Some(t.clone()) { a.active = .Some(t); return }
+        if a.active is .None || remembered == .Some(t.clone()) { a.active = .Some(t) }
+    }
+}
+
+/// The daemon's answer to attaching: the tabs as they are now. What only this side knows about them
+/// (the command as typed, the conversation) is kept.
+pub fn App.attached(mut a: App, tabs: Vec<aimux.ipc.Tab>, active: Option<str>) {
+    let next: Vec<Tab> = []
+    for t in tabs {
+        let tab = tab_from(t)
+        if a.tab_index(t.id) is .Some(i) {
+            tab.command = a.tabs[i].command.clone()
+            tab.session = a.tabs[i].session.clone()
+            tab.restart = a.tabs[i].restart
+            if tab.workspace is .None { tab.workspace = a.tabs[i].workspace.clone() }
+        }
+        tab.asleep = tab.status is .Disconnected
+        tab.restart = if tab.status is .Error { .Some(tab.restart ?? .Restore) } else { .None }
+        next.push(move tab)
+    }
+    a.tabs = move next
+    let snapshot = std.json.Value.Null
+    if a.project_at() is .Some(p) && a.projects[p].snapshot is .Some(s) { snapshot = s.clone() }
+    a.groups = read_groups(snapshot, a.tabs)
+    a.gather_groups()
+    a.focus = .Navigation
+    let first: Option<str> = .None
+    let chosen: Option<str> = .None
+    for i in a.shown_tabs() {
+        let t = a.tabs[i].id.clone()
+        if first is .None { first = .Some(t.clone()) }
+        if active == .Some(t.clone()) { chosen = .Some(t) }
+    }
+    a.bring_up(if chosen is .Some(_) { chosen } else { first }, true)
+}
+
+/// The open project's tabs and layout, for its record.
+pub fn App.snapshot(a: App) -> std.json.Value {
+    let v = aimux.json.obj()
+    aimux.json.set(mut v, "activeTabId", aimux.json.text_or_null(a.active))
+    if a.last_tabs.len() > 0 {
+        let last = aimux.json.obj()
+        for (w, t) in a.last_tabs { aimux.json.set_text(mut last, w, t) }
+        aimux.json.set(mut v, "lastActiveTabByWorkspace", move last)
+    }
+    let trees = aimux.json.obj()
+    let map = aimux.json.obj()
+    for g in a.groups {
+        if !g.tree.is_split() { continue }
+        aimux.json.set(mut trees, g.id, g.tree.to_value())
+        for t in g.tree.tabs() { aimux.json.set_text(mut map, t, g.id) }
+    }
+    let any = a.groups.len() > 0
+    if any {
+        // The one tree an older aimux reads.
+        aimux.json.set(mut v, "layoutTree", a.groups[0].tree.to_value())
+        aimux.json.set(mut v, "layoutTrees", move trees)
+    }
+    aimux.json.set_text(mut v, "savedAt", a.now)
+    let side = aimux.json.obj()
+    aimux.json.set(mut side, "visible", aimux.json.boolean(a.bars.left.visible))
+    aimux.json.set(mut side, "width", aimux.json.int(a.bars.left.width))
+    aimux.json.set(mut v, "sidebar", move side)
+    if any { aimux.json.set(mut v, "tabGroupMap", move map) }
+    let tabs: Vec<std.json.Value> = []
+    for t in a.tabs { if !t.hidden { tabs.push(t.to_value()) } }
+    aimux.json.set(mut v, "tabs", aimux.json.list(move tabs))
+    aimux.json.set(mut v, "version", aimux.json.int(1))
+    v
+}
+
+priv fn Tab.to_value(t: Tab) -> std.json.Value {
+    let v = aimux.json.obj()
+    aimux.json.set_text(mut v, "assistant", t.assistant)
+    aimux.json.set_opt_text(mut v, "autoRenameStatus", t.auto_rename)
+    aimux.json.set_text(mut v, "buffer", t.buffer)
+    aimux.json.set_text(mut v, "command", t.command)
+    aimux.json.set_opt_text(mut v, "errorMessage", t.error)
+    if t.exit_code is .Some(n) { aimux.json.set(mut v, "exitCode", aimux.json.int(n)) }
+    aimux.json.set_text(mut v, "id", t.id)
+    aimux.json.set_opt_text(mut v, "sessionId", t.session)
+    // The process outlives this UI, so the next one must not take the tab for dead.
+    aimux.json.set_text(mut v, "status", if t.status is .Disconnected { "running" } else { t.status.name() })
+    aimux.json.set(mut v, "terminalModes", parsed(t.modes_json))
+    aimux.json.set_text(mut v, "title", t.title)
+    if t.viewport is .Some(view) { aimux.json.set(mut v, "viewport", parsed(view)) }
+    aimux.json.set_opt_text(mut v, "workerName", t.worker)
+    aimux.json.set_opt_text(mut v, "workspaceId", t.workspace)
+    v
+}
+
+priv fn parsed(json: str) -> std.json.Value { std.json.Value.parse(json) ?? .Null }
+
+/// Writes the open project's tabs into its record.
+pub fn App.keep_snapshot(mut a: App) {
+    let .Some(p) = a.project_at() else { return }
+    a.projects[p].snapshot = .Some(a.snapshot())
+    a.projects[p].updated_at = a.now.clone()
+}

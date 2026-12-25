@@ -1,0 +1,182 @@
+/// Reading a command line against what `specs.blood` declares.
+namespace aimux.cli
+
+/// What a command may touch.
+pub bundle System = {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+}
+
+/// The status a command ends with. `docs/reference/cli.md` promises these.
+pub const OK: u8 = 0
+pub const USAGE: u8 = 2
+pub const RUNTIME: u8 = 3
+pub const UNREACHABLE: u8 = 4
+/// The worker is blocked on a question.
+pub const QUESTION: u8 = 10
+/// The prompt sits in the composer and no turn started: `worker submit` recovers.
+pub const PENDING: u8 = 11
+pub const TIMEOUT: u8 = 124
+
+/// A command that cannot go on. `usage` when it was called wrongly.
+@derive(Eq, Show)
+pub struct Fail {
+    pub message: str,
+    pub usage: bool = false,
+}
+
+/// Called wrongly.
+pub fn wrong(message: str) -> Fail { Fail { message: message.clone(), usage: true } }
+
+pub fn broken(message: str) -> Fail { Fail { message: message.clone() } }
+
+/// A command line, read: flags by their current name.
+@derive(Eq)
+pub struct Args {
+    pub flags: Vec<(str, std.json.Value)> = [],
+    pub words: Vec<str> = [],
+}
+
+pub fn Args.get(a: Args, name: str) -> Option<std.json.Value> {
+    for f in a.flags { if f.0 == name { return .Some(f.1.clone()) } }
+    .None
+}
+
+pub fn Args.text(a: Args, name: str) -> Option<str> {
+    if a.get(name) is .Some(v) { v.as_str() } else { .None }
+}
+
+pub fn Args.on(a: Args, name: str) -> bool {
+    if a.get(name) is .Some(v) { v.as_bool() ?? false } else { false }
+}
+
+pub fn Args.number(a: Args, name: str) -> Option<f64> {
+    if a.get(name) is .Some(v) { v.as_f64() } else { .None }
+}
+
+/// Some thirty years: further away a moment does not fit the clock.
+priv const MOST: f64 = 1000000000000.0
+
+/// A number of milliseconds or of lines; never below 0.
+pub fn Args.whole(a: Args, name: str, fallback: u64) -> u64 {
+    let .Some(n) = a.number(name) else { return fallback }
+    if n <= 0.0 { 0 } else { std.f64.trunc(std.f64.min(n, MOST)).to_i64().to_u64() }
+}
+
+pub fn Args.word(a: Args, i: u64) -> str { a.words.get_cloned(i) ?? "" }
+
+/// The flags of a command, its own after the shared ones; a command's own wins over a shared one of
+/// the same name.
+pub fn flags_of(command: str) -> Vec<(str, str, str, str, str)> {
+    let out: Vec<(str, str, str, str, str)> = [f.clone() for f in SHARED]
+    for f in FLAGS { if f.0 == command { out.push(f.clone()) } }
+    out
+}
+
+pub fn args_of(command: str) -> Vec<(str, str, bool, str)> {
+    let out: Vec<(str, str, bool, str)> = []
+    for a in ARGS { if a.0 == command { out.push(a.clone()) } }
+    out
+}
+
+/// Names from before projects and workspaces were called that: each still means the same object.
+const RENAMED: [(str, str); 3] = [("workspace", "project"), ("worktree", "workspace"), ("new-worktree", "new-workspace")]
+
+/// The flag a name stands for: its current name and its kind.
+pub fn flag_named(command: str, name: str) -> Option<(str, str)> {
+    let all = flags_of(command)
+    let found = declared(all, name)
+    if found is .Some(_) { return found }
+    // Looked up among the declared ones only: an old name never leads to another old name.
+    for r in RENAMED { if r.0 == name { return declared(all, r.1) } }
+    .None
+}
+
+priv fn declared(all: Vec<(str, str, str, str, str)>, name: str) -> Option<(str, str)> {
+    let found: Option<(str, str)> = .None
+    for f in all { if f.1 == name { found = .Some((f.1.clone(), f.2.clone())) } }
+    found
+}
+
+/// A number as JavaScript reads one from text.
+priv fn read_number(raw: str) -> Option<f64> {
+    let s = raw.trim()
+    if s.len() == 0 { return .Some(0.0) }
+    if s.starts_with("0x") || s.starts_with("0X") {
+        let n: Option<u64> = (try std.num.parse_u64_radix(s[2..s.len()].clone(), 16)).ok()
+        return if n is .Some(x) { .Some(x.to_f64()) } else { .None }
+    }
+    for c in std.bytes.of_str(s).view_of() { if !std.text.is_ascii_digit(c) && c != '.' && c != '-' && c != '+' && c != 'e' && c != 'E' { return .None } }
+    let n: Option<f64> = (try std.num.parse_f64(s)).ok()
+    if n is .Some(x) && std.f64.is_finite(x) { .Some(x) } else { .None }
+}
+
+pub fn parse_args(command: str, argv: Vec<str>) -> Args fails { Fail } {
+    let out = Args {}
+    // The name each flag was first given under: an old name and its current one together would let
+    // the last win, and it may be the id of something else.
+    let spelled: Vec<(str, str)> = []
+    let flags_over = false
+    let i: u64 = 0
+    while i < argv.len() {
+        let token = argv[i].clone()
+        i += 1
+        if token == "--" {
+            flags_over = true
+            continue
+        }
+        if flags_over || !token.starts_with("--") {
+            out.words.push(token)
+            continue
+        }
+        let eq = token.find("=") ?? token.len()
+        let given = token[2..std.num.max(eq, 2)].clone()
+        let value: Option<str> = if eq < token.len() { .Some(token[eq + 1..token.len()].clone()) } else { .None }
+        let .Some(spec) = flag_named(command, given) else { fail wrong("unknown flag: --$given") }
+        let (name, kind) = spec.clone()
+        let seen = false
+        for s in spelled {
+            if s.0 != name { continue }
+            seen = true
+            if s.1 != given {
+                let old = if s.1 == name { given.clone() } else { s.1.clone() }
+                fail wrong("--$old is a deprecated alias of --$name on this command; pass --$name only")
+            }
+        }
+        if !seen { spelled.push((name.clone(), given.clone())) }
+        let read: std.json.Value = .Null
+        if kind == "boolean" {
+            if value is .Some(_) { fail wrong("flag --$given does not take a value") }
+            read = aimux.json.boolean(true)
+        } else if kind == "optional-string" {
+            // Only `--flag=value` gives it one: the next word may be an argument.
+            read = if value is .Some(v) { aimux.json.text(v) } else { aimux.json.boolean(true) }
+        } else {
+            if value is .None {
+                value = argv.get_cloned(i)
+                i += 1
+            }
+            let .Some(raw) = value else { fail wrong("flag --$given requires a value") }
+            read = aimux.json.text(raw)
+            if kind == "number" {
+                let .Some(n) = read_number(raw) else { fail wrong("flag --$given must be a number (got: $raw)") }
+                read = aimux.json.num(n)
+            }
+        }
+        let kept: Vec<(str, std.json.Value)> = []
+        for f in out.flags { if f.0 != name { kept.push(f.clone()) } }
+        kept.push((name, read))
+        out.flags = move kept
+    }
+    let wanted = args_of(command)
+    for k in 0..wanted.len() {
+        if wanted[k].2 && k >= out.words.len() { fail wrong("missing required argument: <${wanted[k].1}>") }
+    }
+    out
+}
+
+/// One JSON object, or one line of a stream, on stdout.
+pub fn say(json: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$json\n") ?? () }
+
+/// One line for a person, on stderr.
+pub fn complain(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("aimux: $message") }

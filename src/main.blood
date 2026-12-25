@@ -1,0 +1,68 @@
+namespace aimux
+
+/// The one place the version is written. A release is tagged `v` and this.
+pub const VERSION: str = "2.0.0"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let command = args.get_cloned(0) ?? ""
+        if command == "vt-snapshot" { return vt_snapshot(args) }
+        if command == "terminal-manager" { return provide { pty.PtySys, std.os.Libc, aimux.paths.Posix } { aimux.server.run() } }
+        if command == "daemon" {
+            return provide { aimux.paths.Posix } { aimux.daemon.run(aimux.hooks.RenameConfig.load()) }
+        }
+        if command == "aimux-agent-state" { return provide { aimux.paths.Posix } { aimux.hooks.report_state() } }
+        if command == "shortcut-helper" {
+// Carbon is called by address, which is what takes `Unsafe`; nothing but this process has it.
+            return provide { std.Unsafe } { provide { aimux.paths.Posix, std.tasks.PoolTasks, std.os.Libc, aimux.shortcut.Mac } {
+                aimux.shortcut.run_helper(args.get_cloned(1) ?? "")
+            } }
+        }
+        if command == "usage-rollup" { return aimux.usage.run_rollup() }
+        if command == "usage-task" { return aimux.usage.serve_task(args.get_cloned(1) ?? "") }
+        if aimux.cli.takes(command) { return aimux.cli.main(args) }
+        if command == "git-task" { return aimux.git.serve_task() }
+        if command == "detach" { return provide { aimux.paths.Posix } { aimux.ipc.detach(args.get_cloned(1) ?? "") } }
+        if command == "" {
+            return provide {
+                aimux.paths.Posix, std.tasks.PoolTasks, terminal.TermWakeCtlSys, terminal.TermWakeSys, terminal.HostSys, std.os.Libc,
+                std.os.ExitCleanup
+            } { aimux.ui.run(VERSION) }
+        }
+        if command == "version" || command == "--version" || command == "-v" {
+            std.sys.Stdio.write_out("aimux $VERSION\n") ?? ()
+            return 0
+        }
+        std.sys.Stdio.eprintln("usage: aimux version | daemon | terminal-manager | vt-snapshot COLS ROWS")
+        2
+    }
+}
+
+/// `vt-snapshot COLS ROWS [SCROLL_UP] [COLS2 ROWS2]`: feeds stdin to a terminal and prints
+/// `{"viewport":…,"modes":…,"replies":…}`. The differential tests against xterm.js run on this.
+priv fn vt_snapshot(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let cols = std.num.parse_u64(args.get_cloned(1) ?? "80") ?? 80
+    let rows = std.num.parse_u64(args.get_cloned(2) ?? "24") ?? 24
+    let up = std.num.parse_i64(args.get_cloned(3) ?? "0") ?? 0
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? std.bytes.Bytes.new()
+    let t = aimux.pane.new_terminal(cols, rows)
+    let tracker = aimux.tracker.Tracker.new()
+    let replies = std.bytes.Bytes.new()
+    let colors = aimux.replies.HostColors.parse(std.sys.Env.var("AIMUX_TERM_COLORS") ?? "")
+    aimux.pane.feed(mut t, mut tracker, input.view_of(), aimux.pane.Around { colors }, mut replies)
+    if args.len() > 5 {
+        aimux.pane.resize_terminal(mut t, std.num.parse_u64(args[4]) ?? cols, std.num.parse_u64(args[5]) ?? rows)
+    }
+    t.scroll(.Delta(up))
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"viewport\":")
+    aimux.snapshot.push_snapshot(mut out, mut t, tracker.cursor, b"")
+    out.push_str(",\"modes\":")
+    aimux.snapshot.push_modes(mut out, t, tracker.alt_scroll)
+    out.push_str(",\"replies\":")
+    std.json.push_str_bytes(mut out, replies.view_of())
+    out.push_str("}\n")
+    std.sys.Stdio.write_out(out.view_of()) ?? ()
+    0
+}

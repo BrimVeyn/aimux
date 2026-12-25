@@ -1,0 +1,158 @@
+/// What must never be lost, on real repositories.
+namespace aimux.git
+
+const PEOPLE: str = "export HOME=$$PWD GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@x GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@x\n"
+
+/// `t` on `main`, with files `a`, `b` and `d/f`, and `s`, its worktree on `feat`, which has changed `a`.
+priv fn pair(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let dir = "/tmp/aimux-git-${std.sys.Process.pid()}-$name"
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    let _ = sh(dir, "git init -qb main t; cd t; git config user.name a; git config user.email a@x; mkdir d; for f in a b d/f; do echo one > $$f; done; git add -A; git commit -qm i; git worktree add -q -b feat ../s; cd ../s; echo two > a; git commit -qam c")
+    dir
+}
+
+priv fn sh(dir: str, script: str) -> str needs { std.sys.Env, std.sys.Process } {
+    aimux.proc.run(["sh", "-c", "$PEOPLE$script"], dir).stdout.trim()
+}
+
+test "a move leaves the target's staged work alone" {
+    provide { std.sys.Host } {
+        let dir = pair("staged")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "echo z > d/f; git commit -qam z; echo mine > b; echo new > n; git add b n")
+        assert move_workspace("$dir/s", "feat", "$dir/t", false, false) == .NeedsStash { files: ["b", "n"] }
+        assert sh("$dir/t", "cat b n; git diff --cached --name-only") == "mine\nnew\nb\nn"
+    }
+}
+
+test "a move leaves a merge that is not finished alone" {
+    provide { std.sys.Host } {
+        let dir = pair("merging")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "git checkout -qb o; echo 3 > b; git commit -qam o; git checkout -q main; echo 4 > b; git commit -qam m; git merge -q o; echo solved > b; git add b")
+        assert move_workspace("$dir/s", "feat", "$dir/t", false, false) is .Failed { .. }
+        assert sh("$dir/t", "cat b; ls .git/MERGE_HEAD") == "solved\n.git/MERGE_HEAD"
+    }
+}
+
+test "a move takes all of the source or nothing" {
+    provide { std.sys.Host } {
+        let dir = pair("partial")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/s", "echo x > staged; git add staged; echo y > work; echo z > locked; chmod 000 locked")
+        // To root, which containers run as, everything is readable.
+        if sh("$dir/s", "cat locked 2>&1") == "z" { return }
+        assert move_workspace("$dir/s", "feat", "$dir/t", false, false) is .Failed { .. }
+        assert sh("$dir/t", "git status --short") == ""
+        // Put back as it was, what was staged included.
+        assert sh("$dir/s", "git status --short; git log --oneline | wc -l | tr -d ' '") == "A  staged\n?? locked\n?? work\n2"
+    }
+}
+
+test "a move is of what the source has checked out, whatever a tag or its branch say" {
+    provide { std.sys.Host } {
+        let dir = pair("tag")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "git tag feat main")
+        let _ = sh("$dir/s", "git checkout -q --detach; echo x > off; git add off; git commit -qm off; echo y > wip")
+        assert move_workspace("$dir/s", "feat", "$dir/t", false, false) == .Done { files: 3, stashed: false }
+        assert sh("$dir/t", "git diff --cached --name-only") == "a\noff\nwip"
+    }
+}
+
+test "a move that conflicts gives the target back what was stashed" {
+    provide { std.sys.Host } {
+        let dir = pair("stash")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "echo other > a; git commit -qam o; echo mine > b; git add b; echo new > n")
+        assert move_workspace("$dir/s", "feat", "$dir/t", true, false) == .Conflict { files: ["a"] }
+        assert sh("$dir/t", "cat a b n; git status --short; git stash list") == "other\nmine\nnew\nM  b\n?? n"
+    }
+}
+
+test "checking out a branch that is none does not revert the directory of that name" {
+    provide { std.sys.Host } {
+        let dir = pair("checkout")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "echo mine > d/f")
+        assert (try checkout("$dir/t", "d")).is_err()
+        assert sh("$dir/t", "cat d/f") == "mine"
+        checkout("$dir/t", "main")?
+    }
+}
+
+test "a path is no pattern" {
+    provide { std.sys.Host } {
+        let dir = pair("literal")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let odd = "q\"é\nx"
+        std.sys.Fs.write_atomic("$dir/t/$odd", std.bytes.of_str("one").view_of())?
+        let _ = sh("$dir/t", "echo one > '[ab]'; git add -A; git commit -qm n; echo mine > a; echo mine > '[ab]'")
+        std.sys.Fs.write_atomic("$dir/t/$odd", std.bytes.of_str("mine").view_of())?
+        discard("$dir/t", ["[ab]", odd.clone()])?
+        assert sh("$dir/t", "cat a '[ab]'") == "mine\none"
+        assert aimux.files.read("$dir/t/$odd") == .Some("one")
+    }
+}
+
+test "only a branch is looked for on origin" {
+    provide { std.sys.Host } {
+        let dir = pair("base")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh(dir, "git clone -q t c; cd c; git checkout -qb mine; echo x > x; git add x; git commit -qm x")
+        let head = head_sha("$dir/c") ?? ""
+        for base in ["HEAD", "HEAD~1", head.clone(), "feat"] {
+            assert fresh_base("$dir/c", base) == if base == "feat" { "origin/feat" } else { base.clone() }
+        }
+        assert fresh_base("$dir/c", "main") == "origin/main"
+        assert resolve("$dir/c", "origin/$head") is .None
+    }
+}
+
+test "cleaning up branches keeps the one whose work is nowhere else" {
+    provide { std.sys.Host } {
+        let dir = pair("prune")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "git branch aimux/merged; git checkout -qb aimux/own; echo x > x; git add x; git commit -qm x; git checkout -q main")
+        // A tag does not count, and of two that only have each other one stays.
+        let _ = sh("$dir/t", "git tag kept aimux/own; git checkout -qb aimux/z1; echo z > z; git add z; git commit -qm z; git branch aimux/z2; git checkout -q main")
+        // What a remote has can go.
+        let _ = sh("$dir/t", "git checkout -qb aimux/pushed; echo y > y; git add y; git commit -qm y; git update-ref refs/remotes/origin/pushed HEAD; git checkout -q main")
+        assert prune_orphans("$dir/t") == 3
+        assert sh("$dir/t", "git branch --list 'aimux/*' --format='%(refname:short)'") == "aimux/own\naimux/z2"
+    }
+}
+
+test "removing by force spares a locked worktree, and the directory of them all" {
+    provide { std.sys.Host } {
+        let dir = pair("force")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        provide { aimux.env.With([("HOME", dir.clone())]) } {
+            let top = aimux.worktrees.root()
+            let one = "$top/p/red"
+            let _ = sh("$dir/t", "mkdir -p '$top/p'; git worktree add -q -b r '$one'; echo mine > '$one/work'; git worktree lock '$one'")
+            for path in [one.clone(), "$top/p", top.clone()] { assert (try remove_worktree("$dir/t", path, true)).is_err() }
+            assert sh(one, "cat work") == "mine"
+            let _ = sh("$dir/t", "git worktree unlock '$one'; rm '$one/.git'")
+            remove_worktree("$dir/t", one, true)?
+            assert !aimux.files.exists(one)
+        }
+    }
+}
+
+test "what deleting a workspace would lose is counted, and not knowing is no zero" {
+    provide { std.sys.Host } {
+        let dir = pair("loss")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let branch: Option<str> = .Some("feat")
+        assert loss_of("$dir/s", "$dir/t", branch) == Loss { files: .Some(0), commits: .Some(1) }
+        let _ = sh("$dir/s", "echo three > a; mkdir new; echo x > new/one; echo y > new/two")
+        assert loss_of("$dir/s", "$dir/t", .None) == Loss { files: .Some(3), commits: .Some(0) }
+        // Merged, it is elsewhere too.
+        let _ = sh("$dir/t", "git merge -q feat")
+        assert loss_of("$dir/s", "$dir/t", branch).commits == .Some(0)
+        let _ = sh("$dir/s", "rm .git")
+        assert loss_of("$dir/s", "$dir/t", branch).files is .None
+        assert loss_of("$dir/gone", "$dir/t", .Some("none")) == Loss { files: .Some(0), commits: .Some(0) }
+    }
+}

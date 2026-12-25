@@ -1,0 +1,167 @@
+/// Small JSON helpers the messages are written and read with.
+namespace aimux.ipc
+
+/// Writes one JSON object, field by field, in the order given.
+pub struct Obj {
+    priv out: std.bytes.Bytes,
+    priv any: bool,
+}
+
+pub fn Obj.new() -> Obj {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    Obj { out: move out, any: false }
+}
+
+priv fn Obj.key(mut o: Obj, key: str) {
+    if o.any { o.out.push_byte(',') }
+    o.any = true
+    std.json.push_str(mut o.out, key)
+    o.out.push_byte(':')
+}
+
+pub fn Obj.text(mut o: Obj, key: str, value: str) {
+    o.key(key)
+    std.json.push_str(mut o.out, value)
+}
+
+/// Leaves the field out when there is no value.
+pub fn Obj.opt_text(mut o: Obj, key: str, value: Option<str>) {
+    if value is .Some(text) { o.text(key, text) }
+}
+
+pub fn Obj.text_or_null(mut o: Obj, key: str, value: Option<str>) {
+    if value is .Some(text) { o.text(key, text) } else { o.raw(key, "null") }
+}
+
+/// `json` is JSON already.
+pub fn Obj.raw(mut o: Obj, key: str, json: str) {
+    o.key(key)
+    o.out.push_str(json)
+}
+
+pub fn Obj.opt_raw(mut o: Obj, key: str, json: Option<str>) {
+    if json is .Some(text) { o.raw(key, text) }
+}
+
+pub fn Obj.number(mut o: Obj, key: str, value: i64) {
+    o.key(key)
+    o.out.push_i64(value)
+}
+
+pub fn Obj.flag(mut o: Obj, key: str, value: bool) { o.raw(key, if value { "true" } else { "false" }) }
+
+pub fn Obj.texts(mut o: Obj, key: str, values: Vec<str>) { o.raw(key, text_list(values)) }
+
+pub fn Obj.finish(move o: Obj) -> str {
+    let Obj { out, .. } = move o
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+pub fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, text)
+    out.to_str() ?? "\"\""
+}
+
+pub fn text_list(values: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for v in values { parts.push(quoted(v)) }
+    json_list(parts)
+}
+
+/// `[…]` around items that are JSON already.
+pub fn json_list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+/// A message that is not what the protocol says it should be.
+@derive(Eq, Show)
+pub struct Bad {
+    pub message: str,
+}
+
+/// A JSON object being read, with refusals that name the message and field at fault.
+@derive(Copy)
+pub struct Fields {
+    pub kind: view str,
+    pub c: std.json.Cursor,
+}
+
+pub fn bad(message: str) fails { Bad } { fail Bad { message: message.clone() } }
+
+/// `None` when the field is absent; a `null` is a value.
+pub fn Fields.get(f: Fields, key: str) -> Option<std.json.Cursor> { f.c.get_field(key) ?? .None }
+
+pub fn text_value(c: std.json.Cursor) -> Option<str> {
+    if (c.kind() ?? .Null) is .Str { (try c.as_str()).ok() } else { .None }
+}
+
+/// The value's JSON, as it was written.
+pub fn raw_value(c: std.json.Cursor) -> str {
+    try { std.bytes.to_str(c.raw()?) ?? "null" } catch { std.json.Bad { .. } => "null" }
+}
+
+pub fn is_object(c: std.json.Cursor) -> bool { (c.kind() ?? .Null) is .Object }
+
+pub fn Fields.text(f: Fields, key: str) -> str fails { Bad } {
+    if f.get(key) is .Some(v) && text_value(v) is .Some(text) { return text }
+    bad("${f.kind}.$key must be a string")?
+    ""
+}
+
+pub fn Fields.filled(f: Fields, key: str) -> str fails { Bad } {
+    let text = if f.get(key) is .Some(v) { text_value(v) ?? "" } else { "" }
+    if text.len() == 0 { bad("${f.kind}.$key must be a non-empty string")? }
+    text
+}
+
+pub fn Fields.opt_text(f: Fields, key: str) -> Option<str> fails { Bad } {
+    let .Some(v) = f.get(key) else { return .None }
+    let text = text_value(v)
+    if text is .None { bad("${f.kind}.$key must be a string when present")? }
+    text
+}
+
+pub fn Fields.number(f: Fields, key: str) -> f64 fails { Bad } {
+    if f.get(key) is .Some(v) && (try v.as_f64()).ok() is .Some(n) { return n }
+    bad("${f.kind}.$key must be a number")?
+    0.0
+}
+
+pub fn Fields.integer(f: Fields, key: str) -> i64 fails { Bad } {
+    std.f64.trunc(std.num.clamp(f.number(key)?, -9000000000000.0, 9000000000000.0)).to_i64()
+}
+
+/// A whole number that is no less than 0, as large as a number in JSON is exact.
+pub fn Fields.count(f: Fields, key: str) -> u64 fails { Bad } {
+    let n = f.number(key)?
+    if n < 0.0 || n > 9007199254740991.0 { bad("${f.kind}.$key is out of range")? }
+    n.to_u64()
+}
+
+/// A width or height: 0 asks for "whatever the project has", and no window is wider than 65535.
+pub fn Fields.cells(f: Fields, key: str) -> u64 fails { Bad } {
+    std.num.clamp(f.integer(key)?, 0, 65535).to_u64()
+}
+
+pub fn Fields.opt_flag(f: Fields, key: str) -> Option<bool> fails { Bad } {
+    let .Some(v) = f.get(key) else { return .None }
+    let on = (try v.as_bool()).ok()
+    if on is .None { bad("${f.kind}.$key must be a boolean when present")? }
+    on
+}
+
+/// `None` when absent. Every item has to be a string.
+pub fn Fields.opt_texts(f: Fields, key: str) -> Option<Vec<str>> fails { Bad } {
+    let .Some(found) = f.get(key) else { return .None }
+    let list = found
+    let items: Vec<str> = []
+    let read = try {
+        while list.next_elem()? is .Some(item) { items.push(item.as_str()?) }
+        true
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !read { bad("${f.kind}.$key must be a string array")? }
+    .Some(move items)
+}

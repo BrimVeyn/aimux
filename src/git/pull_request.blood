@@ -1,0 +1,269 @@
+/// The pull request of a branch, through the `gh` command.
+namespace aimux.git
+
+@derive(std.Json, Eq, Show)
+pub struct Check {
+    pub name: str,
+    pub workflow: str = "",
+    /// `pass`, `fail`, `pending`, `skipping` or `cancel`, as `gh pr checks` sorts them.
+    pub state: str,
+    pub url: str = "",
+    pub duration_ms: Option<i64> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PullRequest {
+    pub number: i64,
+    pub title: str = "",
+    pub body: str = "",
+    /// `OPEN`, `MERGED` or `CLOSED`.
+    pub state: str = "",
+    pub is_draft: bool = false,
+    pub base: str = "",
+    pub head: str = "",
+    pub review_decision: str = "",
+    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN`.
+    pub mergeable: str = "",
+    /// `CLEAN`, `BLOCKED`, `BEHIND`, `UNSTABLE`, `DIRTY`, `DRAFT`, `HAS_HOOKS` or `UNKNOWN`.
+    pub merge_state: str = "",
+    pub additions: i64 = 0,
+    pub deletions: i64 = 0,
+    pub changed_files: i64 = 0,
+    pub url: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub enum PullRequestResult {
+    Found { pr: PullRequest, checks: Vec<Check> },
+    /// No request, no GitHub remote, or no repository.
+    NoRequest,
+    /// `gh` is not installed.
+    NoGh,
+    Failed { message: str },
+}
+
+const FIELDS: str = "number,title,body,state,isDraft,url,baseRefName,headRefName,reviewDecision,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
+
+priv fn gh(args: Vec<str>, cwd: str, timeout_ms: u64) -> Option<aimux.proc.Captured> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(path) = std.sys.which("gh", .AllowScripts) else { return .None }
+    let argv: Vec<str> = [path]
+    for a in args { argv.push(a.clone()) }
+    .Some(aimux.proc.run_spec(aimux.proc.Spec { argv, cwd: cwd.clone(), timeout_ms }))
+}
+
+priv fn whole(v: std.json.Value, key: str) -> i64 { (aimux.json.get_num(v, key) ?? 0.0).to_i64() }
+
+priv fn word(v: std.json.Value, key: str) -> str { aimux.json.get_text(v, key) ?? "" }
+
+/// Milliseconds since 1970 of an RFC 3339 time.
+priv fn time_of(s: str) -> Option<i64> {
+    let t: Option<std.time.Timestamp> = try std.time.parse_rfc3339(s)
+    if t is .Some(x) { .Some(x.ns / 1000000) } else { .None }
+}
+
+priv fn read_check(v: std.json.Value) -> Option<Check> {
+    if word(v, "__typename") == "StatusContext" {
+        let name = word(v, "context")
+        if name.len() == 0 { return .None }
+        let state = match word(v, "state") {
+            "SUCCESS" => "pass"
+            "PENDING" | "EXPECTED" => "pending"
+            _ => "fail"
+        }
+        return .Some(Check { name, state, url: word(v, "targetUrl") })
+    }
+    let name = word(v, "name")
+    if name.len() == 0 { return .None }
+    let state = if word(v, "status") != "COMPLETED" { "pending" } else {
+        match word(v, "conclusion") {
+            "SUCCESS" | "NEUTRAL" => "pass"
+            "SKIPPED" => "skipping"
+            "CANCELLED" => "cancel"
+            _ => "fail"
+        }
+    }
+    let c = Check { name, workflow: word(v, "workflowName"), state, url: word(v, "detailsUrl") }
+    if time_of(word(v, "startedAt")) is .Some(a) && time_of(word(v, "completedAt")) is .Some(b) && b >= a {
+        c.duration_ms = .Some(b - a)
+    }
+    .Some(c)
+}
+
+/// The answer of `gh pr view --json`.
+pub fn parse_pull_request(text: str) -> PullRequestResult {
+    let v = std.json.Value.parse(text) ?? .Null
+    let .Some(_) = aimux.json.get_num(v, "number") else { return .NoRequest }
+    let checks: Vec<Check> = []
+    for c in aimux.json.items(aimux.json.get(v, "statusCheckRollup")) {
+        if read_check(c) is .Some(one) { checks.push(one) }
+    }
+    let pr = PullRequest {
+        number: whole(v, "number"), title: word(v, "title"), body: word(v, "body").trim(), state: word(v, "state"),
+        is_draft: aimux.json.get_bool(v, "isDraft") ?? false, base: word(v, "baseRefName"), head: word(v, "headRefName"),
+        review_decision: word(v, "reviewDecision"), mergeable: word(v, "mergeable"),
+        merge_state: word(v, "mergeStateStatus"), additions: whole(v, "additions"), deletions: whole(v, "deletions"),
+        changed_files: whole(v, "changedFiles"), url: word(v, "url"),
+    }
+    .Found { pr, checks }
+}
+
+const NOTHING_TO_SHOW: [str; 5] = [
+    "no pull requests found", "no git remotes", "not a git repository", "none of the git remotes", "no default remote",
+]
+
+/// The pull request of the branch checked out in `cwd`. Asks GitHub: up to 15 seconds.
+pub fn pull_request(cwd: str) -> PullRequestResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(out) = gh(["pr", "view", "--json", FIELDS.clone()], cwd, 15000) else { return .NoGh }
+    if out.ok() { return parse_pull_request(out.stdout) }
+    let said = std.text.ascii_lower_str(out.stderr)
+    for n in NOTHING_TO_SHOW { if said.contains(n) { return .NoRequest } }
+    .Failed { message: gh_error(out.stderr) }
+}
+
+/// The failure of `gh` in one line, which its own words rarely are.
+pub fn gh_error(detail: str) -> str {
+    let low = std.text.ascii_lower_str(detail)
+    let asked = "could not resolve to a repository with the name '"
+    if pos(low, asked, 0) is .Some(at) {
+        let from = at + asked.len()
+        if pos(detail, "'", from) is .Some(end) { return "No access to ${detail[from..end]}" }
+    }
+    for n in ["gh auth login", "not logged in", "authentication failed", "bad credentials"] {
+        if low.contains(n) { return "Not logged in to GitHub" }
+    }
+    let first = lines_of(detail).get_cloned(0) ?? "gh failed"
+    for p in ["error:", "gh:"] {
+        if std.text.ascii_lower_str(first).starts_with(p) {
+            first = first[p.len()..first.len()].trim()
+            break
+        }
+    }
+    clip(first, 160)
+}
+
+/// The first `max` characters.
+priv fn clip(s: str, max: u64) -> str {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if !s.is_char_boundary(i) { continue }
+        if n == max { return s[0..i].clone() }
+        n += 1
+    }
+    s.clone()
+}
+
+/// The headline of a request and the one action it offers: `merge`, `cleanup` or none.
+@derive(Eq, Show)
+pub struct Headline {
+    pub label: str,
+    pub action: str = "",
+    /// `ok`, `blocked` or `neutral`.
+    pub tone: str,
+}
+
+pub fn headline(pr: PullRequest, checks: Vec<Check>) -> Headline {
+    if pr.state == "MERGED" { return Headline { label: "Merged", action: "cleanup", tone: "ok" } }
+    if pr.state == "CLOSED" { return Headline { label: "Closed", tone: "blocked" } }
+    if pr.is_draft { return Headline { label: "Draft", tone: "neutral" } }
+    if pr.mergeable == "CONFLICTING" { return Headline { label: "Merge conflicts", tone: "blocked" } }
+    for c in checks { if c.state == "pending" { return Headline { label: "Checks running", tone: "neutral" } } }
+    match pr.merge_state {
+        "BLOCKED" => Headline { label: "Blocked", tone: "blocked" }
+        "BEHIND" => Headline { label: "Out of date", tone: "blocked" }
+        // Only a check nobody requires failed: GitHub still merges.
+        "UNSTABLE" => Headline { label: "Checks failing", action: "merge", tone: "blocked" }
+        "CLEAN" => Headline { label: "Ready to merge", action: "merge", tone: "ok" }
+        _ => Headline { label: "Checking…", tone: "neutral" }
+    }
+}
+
+/// What cleaning up after a merge does: `worktree` removes the workspace, `branch` leaves the merged
+/// branch for the one it landed on, empty when there is nothing to do.
+pub fn cleanup_kind(pr: PullRequest, removable: bool) -> str {
+    if pr.state != "MERGED" { return "" }
+    if removable { return "worktree" }
+    if pr.base.len() == 0 || pr.base == pr.head { "" } else { "branch" }
+}
+
+/// The start of a request's body, and whether any was left out.
+pub fn clamp_body(body: str, max_lines: u64, max_chars: u64) -> (str, bool) {
+    let full = body.trim_end()
+    let lines = full.split("\n")
+    let kept: Vec<str> = []
+    for i in 0..std.num.min(lines.len(), max_lines) { kept.push(lines[i].clone()) }
+    let text = std.text.join(kept, "\n")
+    if std.text.char_count(text) > max_chars {
+        let near = clip(text, max_chars + 1)
+        // At a word, unless that loses half of it.
+        let at = near.rfind(" ") ?? 0
+        text = if at > near.len() / 2 { near[0..at].clone() } else { clip(text, max_chars) }
+    }
+    let out = text.trim_end()
+    let cut = out.len() < full.len()
+    (out, cut)
+}
+
+/// Approves the request of `cwd`'s branch if GitHub lets us, and merges it the way its button would.
+pub fn merge_pull_request(cwd: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
+    let .Some(seen) = gh(["repo", "view", "--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed"], cwd, 15000) else {
+        fail Failed { message: "gh CLI not found" }
+    }
+    let .Some(v) = (try std.json.Value.parse(seen.stdout)).ok() else { fail Failed { message: "could not read repo merge settings" } }
+    if !seen.ok() { fail Failed { message: "could not read repo merge settings" } }
+    let flag = if aimux.json.get_bool(v, "mergeCommitAllowed") ?? false { "--merge" } else if aimux.json.get_bool(v, "squashMergeAllowed") ?? false { "--squash" } else if aimux.json.get_bool(v, "rebaseMergeAllowed") ?? false { "--rebase" } else { fail Failed { message: "repo allows no merge method" } }
+    // Nobody approves their own request, and that does not stop a merge.
+    let _ = gh(["pr", "review", "--approve"], cwd, 15000)
+    let .Some(out) = gh(["pr", "merge", flag], cwd, 60000) else { return () }
+    if !out.ok() { fail Failed { message: clip(lines_of(out.stderr).get_cloned(0) ?? "merge failed", 160) } }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Account {
+    pub host: str,
+    pub user: str,
+    pub active: bool = false,
+}
+
+/// `gh auth status`, which says it in prose.
+pub fn parse_accounts(output: str) -> Vec<Account> {
+    let out: Vec<Account> = []
+    for line in output.split("\n") {
+        let at = pos(line, "Logged in to ", 0)
+        if at is .Some(i) {
+            let w = line[i..line.len()].split_whitespace()
+            if w.len() > 5 && w[4] == "account" { out.push(Account { host: w[3].clone(), user: w[5].clone() }) }
+        } else if out.len() > 0 {
+            let low = std.text.ascii_lower_str(line)
+            if pos(low, "active account:", 0) is .Some(i) && low[i + 15..low.len()].trim().starts_with("true") {
+                out[out.len() - 1].active = true
+            }
+        }
+    }
+    out
+}
+
+pub fn accounts() -> Vec<Account> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if gh(["auth", "status"], "", 10000) is .Some(out) { parse_accounts("${out.stdout}\n${out.stderr}") } else { [] }
+}
+
+/// The account after the active one, by name, going round: `gh` lists the active one first, so its
+/// own order would only ever swap two.
+pub fn next_account(all: Vec<Account>) -> Option<Account> {
+    if all.len() < 2 { return .None }
+    let sorted: Vec<Account> = [a.clone() for a in all]
+    sorted.sort_by { a, b => {
+        let by_host = locale_cmp(a.host, b.host)
+        if by_host is .Equal { locale_cmp(a.user, b.user) } else { by_host }
+    } }
+    let next: u64 = 0
+    for i in 0..sorted.len() { if sorted[i].active { next = (i + 1) % sorted.len() } }
+    sorted.get_cloned(next)
+}
+
+pub fn switch_account(to: Account) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
+    // Without `--user` it asks, and nobody is there to answer.
+    let .Some(out) = gh(["auth", "switch", "--hostname", to.host.clone(), "--user", to.user.clone()], "", 15000) else {
+        fail Failed { message: "gh CLI not found" }
+    }
+    if !out.ok() { fail Failed { message: lines_of(out.stderr).get_cloned(0) ?? "gh auth switch failed" } }
+}

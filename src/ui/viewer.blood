@@ -1,0 +1,570 @@
+/// One picture as large as it goes, to put numbered remarks on. The marks are text over the picture's
+/// cells until it is sent; then a copy is made with the numbers drawn in, and goes to the prompt with
+/// the remarks. The picture itself is only read.
+namespace aimux.ui
+
+pub struct Viewer {
+    pub all: Vec<aimux.captures.Capture> = [],
+    pub at: u64 = 0,
+    /// Who gets it.
+    pub tab: str = "",
+    /// The cell pointed at, counted from the picture's corner, and the picture's cells as last drawn.
+    pub spot: (i64, i64) = CORNER,
+    pub room: aimux.state.Rect = NO_ROOM,
+    /// The other corner of the rectangle being framed.
+    pub corner: Option<(i64, i64)> = .None,
+    /// By path, and kept when the window closes: it opens again where it was left.
+    pub marks: Vec<(str, Vec<aimux.captures.Mark>)> = [],
+    /// Marks removed: the picture, the place among its marks, and the mark.
+    pub dropped: Vec<(str, u64, aimux.captures.Mark)> = [],
+    /// The mark whose text is typed, and whether it was made for that.
+    pub typing: u64 = 0,
+    pub fresh: bool = false,
+    /// What has to be known of the picture shown.
+    pub note: str = "",
+    /// Waiting for the original; the answer to an older question is not taken.
+    pub looking: bool = false,
+    pub asked: u64 = 0,
+    /// The gallery it was opened from, which comes back.
+    pub from_gallery: bool = false,
+    pub gallery_at: u64 = 0,
+}
+
+const CORNER: (i64, i64) = (0, 0)
+const NO_ROOM: aimux.state.Rect = aimux.state.Rect { x: 0, y: 0, w: 0, h: 0 }
+/// Pictures held for the panes and the viewer. Their keys begin with it.
+const VIEWED: str = "view:"
+const VIEW_SIDE: u64 = 2000
+
+/// The number of a mark on the picture is ` 1 `, about a pointer's reach.
+priv fn mark_width(n: u64) -> i64 { "$n".len().to_i64() + 2 }
+
+/// Where the cursor goes for a mark. Of a rectangle that is its number, on the corner.
+fn cell_of(m: aimux.captures.Mark, r: aimux.state.Rect) -> (i64, i64) {
+    if m.is_zone() {
+        let z = zone_of(m, r)
+        return (std.num.min(z.x + 1, z.x + z.w - 1), z.y)
+    }
+    (std.num.clamp((m.x * r.w.to_f64()).to_i64(), 0, r.w - 1), std.num.clamp((m.y * r.h.to_f64()).to_i64(), 0, r.h - 1))
+}
+
+/// The cells of a rectangle, counted from the picture's corner.
+fn zone_of(m: aimux.captures.Mark, r: aimux.state.Rect) -> aimux.state.Rect {
+    let x = std.num.clamp(std.f64.round(m.x * r.w.to_f64()).to_i64(), 0, std.num.max(0, r.w - 1))
+    let y = std.num.clamp(std.f64.round(m.y * r.h.to_f64()).to_i64(), 0, std.num.max(0, r.h - 1))
+    let w = std.num.clamp(std.f64.round(m.w * r.w.to_f64()).to_i64(), 1, std.num.max(1, r.w - x))
+    let h = std.num.clamp(std.f64.round(m.h * r.h.to_f64()).to_i64(), 1, std.num.max(1, r.h - y))
+    area(x, y, w, h)
+}
+
+/// The cells between two corners, both included.
+fn between(a: (i64, i64), b: (i64, i64)) -> aimux.state.Rect {
+    let x = std.num.min(a.0, b.0)
+    let y = std.num.min(a.1, b.1)
+    area(x, y, std.num.max(a.0, b.0) - x + 1, std.num.max(a.1, b.1) - y + 1)
+}
+
+/// The middle of a cell, as a share of the picture.
+fn share_of(cell: (i64, i64), r: aimux.state.Rect) -> (f64, f64) {
+    ((cell.0.to_f64() + 0.5) / std.num.max(1, r.w).to_f64(), (cell.1.to_f64() + 0.5) / std.num.max(1, r.h).to_f64())
+}
+
+// Opening ------------------------------------------------------------------------------------------
+
+/// Shows pictures, beginning with one of them.
+fn Ui.view_pictures(mut u: Ui, all: Vec<aimux.captures.Capture>, at: u64, tab: str) {
+    u.viewer.all = all.clone()
+    u.viewer.tab = tab.clone()
+    u.app.open_modal(aimux.state.Modal { kind: .Picture, fields: [aimux.state.field("")] })
+    u.show_picture(at)
+}
+
+priv fn Ui.show_picture(mut u: Ui, at: u64) {
+    u.release_view()
+    u.viewer.at = at
+    u.app.modal.stage = ""
+    u.viewer.corner = .None
+    u.viewer.spot = (u.viewer.room.w / 2, u.viewer.room.h / 2)
+}
+
+/// Pictures that large are not kept: one at a time.
+priv fn Ui.release_view(mut u: Ui) {
+    u.drop_held(VIEWED)
+}
+
+priv fn Viewer.path(v: Viewer) -> str { if v.at < v.all.len() { v.all[v.at].path.clone() } else { "" } }
+
+fn Viewer.marks_here(v: Viewer) -> Vec<aimux.captures.Mark> { v.marks_of(v.path()) }
+
+priv fn Viewer.marks_of(v: Viewer, path: str) -> Vec<aimux.captures.Mark> {
+    for m in v.marks { if m.0 == path { return m.1.clone() } }
+    []
+}
+
+priv fn Viewer.set_marks(mut v: Viewer, marks: Vec<aimux.captures.Mark>) {
+    let path = v.path()
+    v.marks.retain { m => m.0 != path }
+    if marks.len() > 0 { v.marks.push((path, marks.clone())) }
+}
+
+/// The key, from the conversation: the picture nearest the prompt, else the last one there was. In the
+/// gallery, the one selected.
+priv fn Ui.comment_picture(mut u: Ui) {
+    if u.app.modal.kind is .Captures {
+        let at = u.app.modal.selected
+        if at >= u.share.gallery.all.len() { return }
+        if u.share.gallery.all[at].kind is .Recording { u.send_captures_of([u.share.gallery.all[at].clone()]); return }
+        // Those chosen, or all of them to leaf through.
+        let all = u.share.gallery.all.filter { c => c.kind is .Picture }
+        let path = u.share.gallery.all[at].path.clone()
+        let tab = u.taker_of(u.share.gallery.all[at])
+        u.media.drop(SHOWN)
+        u.viewer.from_gallery = true
+        u.viewer.gallery_at = at
+        u.viewer.note = ""
+        u.viewer.looking = false
+        u.view_pictures(all, all.find_index({ c => c.path == path }) ?? 0, tab)
+        return
+    }
+    if u.app.modal.is_open() { return }
+    let .Some(tab) = u.app.active.clone() else { u.toast(.Info, "No assistant is open"); return }
+    if u.app.tab_index(tab) is .Some(i) && u.app.tabs[i].assistant == "terminal" { u.toast(.Info, "Not an assistant: its pictures cannot be commented on"); return }
+    if u.lowest_picture(tab) is .Some(f) { u.open_found(f); return }
+    u.look_for_picture(tab, .Last)
+}
+
+/// Who gets a picture: the assistant it came from, if it is still there.
+priv fn Ui.taker_of(u: Ui, c: aimux.captures.Capture) -> str { u.tab_from(c.tab) ?? u.app.active.clone() ?? "" }
+
+/// The tab whose id was made into part of a file name.
+priv fn Ui.tab_from(u: Ui, name: str) -> Option<str> {
+    for t in u.app.tabs { if name != "" && aimux.captures.file_part(t.id) == name { return .Some(t.id.clone()) } }
+    .None
+}
+
+/// Where an assistant's picture came from, for the reader.
+fn Ui.source_of(u: Ui, c: aimux.captures.Capture) -> str {
+    if u.tab_from(c.tab) is .Some(tab) { "From ${u.tab_label(tab)}" } else { "From an assistant that has left" }
+}
+
+/// Opens what was clicked in a pane.
+fn Ui.open_found(mut u: Ui, f: FoundPicture) {
+    if f.own.starts_with(INLINE) {
+        let id = std.num.parse_u64(f.own[INLINE.len()..f.own.len()]) ?? 0
+        u.look_for_picture(f.tab, .Numbered { id })
+        return
+    }
+    if f.data == "" { return }
+    u.look_for_picture(f.tab, .Like { format: f.format.clone(), data: f.data.clone(), width: f.width, height: f.height })
+}
+
+/// Which of a tab's pictures is meant.
+pub enum Which {
+    Last,
+    Numbered { id: u64 },
+    /// The original of what Claude drew small.
+    Like { format: str, data: str, width: u32, height: u32 },
+}
+
+priv fn Ui.look_for_picture(mut u: Ui, tab: str, move which: Which) {
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    u.viewer.asked += 1
+    u.viewer.looking = true
+    u.viewer.from_gallery = false
+    u.viewer.note = ""
+    u.view_pictures([], 0, tab)
+    u.start(.FindPicture { number: u.viewer.asked, tab: tab.clone(), session: u.app.tabs[i].session.clone(), which })
+}
+
+/// What came of it: the pictures of the tab, which one it is, and a thing to say.
+pub struct Pictured {
+    pub all: Vec<aimux.captures.Capture>,
+    pub at: u64 = 0,
+    pub note: str = "",
+    /// There is a conversation to look in.
+    pub known: bool = true,
+}
+
+fn find_picture(tab: str, session: Option<str>, which: Which) -> Pictured needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix } {
+    let path: Option<str> = .None
+    let note = ""
+    let dir = aimux.captures.agent_dir()
+    match which {
+        .Last => {}
+        .Numbered { id } => {
+            path = aimux.captures.picture_by_id(tab, session, id)
+            if path is .None { return Pictured { all: [], note: "That picture is no longer kept" } }
+        }
+        .Like { format, data, width, height } => {
+            let read: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)
+            let thumb = pixels_of(format, read ?? [], width, height) ?? { return Pictured { all: [], note: "That picture cannot be read" } }
+            path = aimux.captures.original_of(dir, tab, aimux.captures.transcript_of(dir, tab, session), thumb)
+            if path is .None {
+                // Better the small one than another picture.
+                let to = aimux.captures.new_path("thumbnail", ".png")
+                let png: Option<Vec<u8>> = try image.png_encode(thumb)
+                let kept: Option<()> = try std.sys.Fs.write_atomic(to, (png ?? []).view_of())
+                if kept is .None { return Pictured { all: [], note: "That picture cannot be read" } }
+                aimux.paths.chmod(to, 384)
+                return Pictured { all: [aimux.captures.Capture { path: to, at: aimux.ids.now_ms(), own: true }], note: "Shown small, as drawn: which original it is could not be told for sure" }
+            }
+        }
+    }
+    let (all, known) = aimux.captures.pictures_of(tab, session)
+    if path is .Some(p) {
+        let at = all.find_index { c => c.path == p }
+        // Further back than those brought in.
+        if at is .None { all.insert(0, aimux.captures.Capture { path: p, own: true, tab: if p.starts_with("$dir/") { tab.clone() } else { "" } }) ?? () }
+        return Pictured { all, at: at ?? 0, note, known }
+    }
+    Pictured { all, known }
+}
+
+priv fn pixels_of(format: str, move bytes: Vec<u8>, w: u32, h: u32) -> Option<image.Image> {
+    if format == "png" {
+        let made: Option<image.Image> = try image.decode(bytes.view_of(), image.Caps.default())
+        return made
+    }
+    let step: u64 = if format == "rgb" { 3 } else { 4 }
+    let count = w.to_u64() * h.to_u64()
+    if count == 0 || bytes.len() < count * step { return .None }
+    if step == 4 { return .Some(image.Image { w, h, pixels: bytes }) }
+    let pixels: Vec<u8> = Vec.with_capacity(count * 4)
+    for i in 0..count { for k in 0..3 { pixels.push(bytes[i * 3 + k]) }; pixels.push(255) }
+    .Some(image.Image { w, h, pixels })
+}
+
+fn Ui.hear_pictured(mut u: Ui, number: u64, p: Pictured) {
+    if number != u.viewer.asked || !(u.app.modal.kind is .Picture) { return }
+    u.viewer.looking = false
+    if p.all.len() == 0 {
+        u.close_viewer()
+        let hooks = !p.known && !u.config.flag("integrations.claudeHooks")
+        u.toast(.Info, if p.note != "" { p.note } else if hooks {
+            "aimux did not start this conversation, so it cannot see its pictures. The Claude Code hooks tell it: Settings › Integrations"
+        } else { "No picture in this conversation yet" })
+        return
+    }
+    if u.app.tab_index(u.viewer.tab) is .Some(i) && u.offers_rows(i) { u.offer_rows() }
+    u.viewer.all = p.all.clone()
+    u.viewer.note = p.note.clone()
+    u.show_picture(p.at)
+}
+
+fn Ui.close_viewer(mut u: Ui) {
+    u.release_view()
+    u.viewer.looking = false
+    u.app.close_modal()
+    if !u.viewer.from_gallery { return }
+    u.viewer.from_gallery = false
+    let n = u.share.gallery.all.len()
+    u.app.open_modal(aimux.state.Modal { kind: .Captures, count: n, selected: u.viewer.gallery_at })
+}
+
+// Keys ---------------------------------------------------------------------------------------------
+
+/// Runs an action of the viewer. Whether it was one.
+fn Ui.run_viewer(mut u: Ui, name: str, first: str, second: str) -> bool {
+    if name == "comment-picture" { u.comment_picture(); return true }
+    let here = u.app.modal.kind is .Picture
+    let n = std.num.parse_i64(first) ?? 1
+    match name {
+        "close-picture" => if here { if u.viewer.corner is .Some(_) { u.viewer.corner = .None } else { u.close_viewer() } },
+        "frame-picture-zone" => if here { u.viewer.corner = if u.viewer.corner is .Some(_) { .None } else { .Some(u.viewer.spot) } },
+        "restore-picture-mark" => if here { u.restore_mark() },
+        "move-picture-cursor" => if here { u.move_spot(first, std.num.max(1, std.num.parse_i64(second) ?? 1)) },
+        "mark-picture" => if here { u.mark_here() },
+        "delete-picture-mark" => if here { u.drop_mark() },
+        "next-picture-mark" => if here { u.go_to_mark(n) },
+        "show-picture" => if here && u.viewer.all.len() > 0 {
+            let to = u.viewer.at.to_i64() + n
+            if to >= 0 && to < u.viewer.all.len().to_i64() { u.viewer.note = ""; u.show_picture(to.to_u64()) }
+        },
+        "send-picture" => if here { u.send_viewed() },
+        "confirm-picture-note" => if here { u.keep_note() },
+        "cancel-picture-note" => if here { u.leave_note() },
+        _ => return false,
+    }
+    true
+}
+
+fn Ui.move_spot(mut u: Ui, way: str, by: i64) {
+    let (x, y) = u.viewer.spot
+    let r = u.viewer.room
+    match way {
+        "left" => x -= by,
+        "right" => x += by,
+        "up" => y -= by,
+        _ => y += by,
+    }
+    u.viewer.spot = (std.num.clamp(x, 0, std.num.max(0, r.w - 1)), std.num.clamp(y, 0, std.num.max(0, r.h - 1)))
+}
+
+/// The mark drawn over a cell of the picture, the last one put there first.
+priv fn Viewer.mark_at(v: Viewer, cell: (i64, i64)) -> Option<u64> {
+    let marks = v.marks_here()
+    let i = marks.len()
+    while i > 0 {
+        i -= 1
+        let (x, y) = cell_of(marks[i], v.room)
+        let half = mark_width(i + 1) / 2
+        if y == cell.1 && cell.0 >= x - half && cell.0 <= x + half { return .Some(i) }
+    }
+    // Else the smallest rectangle around it.
+    let best: Option<(u64, i64)> = .None
+    for i in 0..marks.len() {
+        if !marks[i].is_zone() { continue }
+        let z = zone_of(marks[i], v.room)
+        if z.has(cell.0, cell.1) && !(best is .Some(b) && b.1 < z.w * z.h) { best = .Some((i, z.w * z.h)) }
+    }
+    if best is .Some(b) { .Some(b.0) } else { .None }
+}
+
+/// Puts a mark where the cursor is, or takes up the one that is there, and types its remark.
+fn Ui.mark_here(mut u: Ui) {
+    if u.viewer.room.w == 0 || u.viewer.all.len() == 0 { return }
+    let marks = u.viewer.marks_here()
+    if u.viewer.corner.take() is .Some(from) && from != u.viewer.spot {
+        let z = between(from, u.viewer.spot)
+        let (w, h) = (u.viewer.room.w.to_f64(), u.viewer.room.h.to_f64())
+        marks.push(aimux.captures.Mark { x: z.x.to_f64() / w, y: z.y.to_f64() / h, w: z.w.to_f64() / w, h: z.h.to_f64() / h, text: "" })
+        u.viewer.set_marks(marks)
+        u.viewer.fresh = true
+        u.type_note(marks.len() - 1)
+        return
+    }
+    let at = u.viewer.mark_at(u.viewer.spot) ?? {
+        let (x, y) = share_of(u.viewer.spot, u.viewer.room)
+        marks.push(aimux.captures.Mark { x, y, text: "" })
+        u.viewer.set_marks(marks)
+        u.viewer.fresh = true
+        u.type_note(marks.len() - 1)
+        return
+    }
+    u.viewer.fresh = false
+    u.type_note(at)
+}
+
+fn Ui.type_note(mut u: Ui, at: u64) {
+    let marks = u.viewer.marks_here()
+    if at >= marks.len() { return }
+    u.viewer.typing = at
+    u.viewer.spot = cell_of(marks[at], u.viewer.room)
+    u.app.modal.fields = [aimux.state.field(marks[at].text)]
+    u.app.modal.stage = "note"
+}
+
+/// Keeps what was typed so far, as when another mark is clicked.
+fn Ui.keep_note(mut u: Ui) {
+    if u.app.modal.stage != "note" { return }
+    let marks = u.viewer.marks_here()
+    if u.viewer.typing < marks.len() { marks[u.viewer.typing].text = aimux.captures.spoken(u.app.modal.text()) }
+    u.viewer.set_marks(marks)
+    u.app.modal.stage = ""
+}
+
+priv fn Ui.leave_note(mut u: Ui) {
+    u.app.modal.stage = ""
+    if !u.viewer.fresh { return }
+    let marks = u.viewer.marks_here()
+    marks.try_remove(u.viewer.typing)
+    u.viewer.set_marks(marks)
+}
+
+priv fn Ui.drop_mark(mut u: Ui) {
+    let .Some(at) = u.viewer.mark_at(u.viewer.spot) else { return }
+    let marks = u.viewer.marks_here()
+    if marks.try_remove(at) is .Some(m) { u.viewer.dropped.push((u.viewer.path(), at, m)) }
+    u.viewer.set_marks(marks)
+}
+
+/// Brings back the mark of this picture that was removed last, with its remark.
+fn Ui.restore_mark(mut u: Ui) {
+    let path = u.viewer.path()
+    let i = u.viewer.dropped.len()
+    while i > 0 {
+        i -= 1
+        if u.viewer.dropped[i].0 != path { continue }
+        let .Some((_, at, m)) = u.viewer.dropped.try_remove(i) else { return }
+        let marks = u.viewer.marks_here()
+        marks.insert(std.num.min(at, marks.len()), m.clone()) ?? ()
+        u.viewer.set_marks(marks)
+        u.viewer.spot = cell_of(m, u.viewer.room)
+        return
+    }
+}
+
+priv fn Ui.go_to_mark(mut u: Ui, by: i64) {
+    let marks = u.viewer.marks_here()
+    let n = marks.len().to_i64()
+    if n == 0 { return }
+    let to = if u.viewer.mark_at(u.viewer.spot) is .Some(i) { (i.to_i64() + by + n) % n } else if by > 0 { 0 } else { n - 1 }
+    u.viewer.spot = cell_of(marks[to.to_u64()], u.viewer.room)
+}
+
+/// The button goes down on the picture, at a cell of the screen.
+fn Ui.press_picture(mut u: Ui, x: i64, y: i64) {
+    u.keep_note()
+    u.point_at(x, y)
+    u.viewer.corner = .Some(u.viewer.spot)
+}
+
+/// The pointer is there, or at the nearest cell of the picture.
+fn Ui.point_at(mut u: Ui, x: i64, y: i64) {
+    let r = u.viewer.room
+    u.viewer.spot = (std.num.clamp(x - r.x, 0, std.num.max(0, r.w - 1)), std.num.clamp(y - r.y, 0, std.num.max(0, r.h - 1)))
+}
+
+/// The button comes up: a rectangle was drawn, or this was a click, which marks a place or removes the mark there.
+fn Ui.lift_picture(mut u: Ui, x: i64, y: i64) {
+    if !(u.app.modal.kind is .Picture) || u.viewer.corner is .None { return }
+    u.point_at(x, y)
+    if u.viewer.corner == .Some(u.viewer.spot) && u.viewer.mark_at(u.viewer.spot) is .Some(_) {
+        u.viewer.corner = .None
+        u.drop_mark()
+        return
+    }
+    u.mark_here()
+}
+
+/// Sends the picture shown, and with it any other that has marks.
+fn Ui.send_viewed(mut u: Ui) {
+    if u.viewer.looking || u.viewer.all.len() == 0 { return }
+    u.keep_note()
+    if u.no_taker(if u.viewer.tab == "" { .None } else { .Some(u.viewer.tab.clone()) }) is .Some(why) { u.toast(.Warning, "Not attached: $why"); return }
+    let here = u.viewer.path()
+    let all: Vec<(str, Vec<aimux.captures.Mark>)> = []
+    for c in u.viewer.all {
+        let marks = u.viewer.marks_of(c.path)
+        if marks.len() > 0 || c.path == here { all.push((c.path.clone(), marks)) }
+    }
+    // The one shown needs no marks to be sent, but does not come along when others have them.
+    if all.len() > 1 && u.viewer.marks_here().len() == 0 { all.retain { a => a.0 != here } }
+    let tab = u.viewer.tab.clone()
+    for a in all { u.viewer.marks.retain { m => m.0 != a.0 } }
+    u.viewer.from_gallery = false
+    u.close_viewer()
+    u.start(.DrawMarks { tab, all })
+}
+
+// Drawing ------------------------------------------------------------------------------------------
+
+const REMARKS: i64 = 34
+
+fn Ui.draw_viewer(mut u: Ui) {
+    let p = u.palette()
+    let n = u.viewer.all.len()
+    let count = if n > 1 { "${u.viewer.at + 1}/$n" } else { "" }
+    let path = u.viewer.path()
+    let agent = u.viewer.at < n && u.viewer.all[u.viewer.at].tab != ""
+    let title = if n == 0 { "Picture" } else if agent { "${u.source_of(u.viewer.all[u.viewer.at])}, ${age(u.viewer.all[u.viewer.at].at / 1000, u.now)}" } else { aimux.captures.spoken(aimux.state.last_part(path)) }
+    let r = u.grid_panel(title, count)
+    if u.viewer.looking {
+        let _ = u.canvas.text(r.x, r.y, r.w, "${u.spinner()} Looking for the original…", p.warning, PLAIN)
+        return
+    }
+    if n == 0 { return }
+    let marks = u.viewer.marks_here()
+    // Remarks stand beside the picture, or under it in a narrow window.
+    let beside = r.w >= 90
+    let under = std.num.clamp(marks.len().to_i64(), 1, std.num.max(1, r.h / 3))
+    let room = if beside { area(r.x, r.y, r.w - REMARKS - 2, r.h - 2) } else { area(r.x, r.y, r.w, r.h - 3 - under) }
+    let list = if beside { area(r.x + r.w - REMARKS, r.y, REMARKS, r.h - 2) } else { area(r.x, r.y + r.h - 2 - under, r.w, under) }
+    if !u.pictures.answered {
+        let lines = wrap_text("This terminal draws no pictures. The picture can still be attached, or opened in another program.", room.w)
+        for i in 0..lines.len() { let _ = u.canvas.text(room.x, room.y + i.to_i64(), room.w, lines[i], p.muted, PLAIN) }
+    } else {
+        let key = "$VIEWED$path"
+        match u.held_picture(key, .Scaled { path: path.clone(), side: VIEW_SIDE }) {
+            .None => { let _ = u.canvas.text(room.x, room.y, room.w, "${u.spinner()} reading…", p.muted, PLAIN) }
+            .Some(.Err(why)) => { let _ = u.canvas.text(room.x, room.y, room.w, why, p.warning, PLAIN) }
+            .Some(.Ok((w, h))) => u.draw_marked(key, u.media.fit(area(room.x, room.y, std.num.min(room.w, 290), std.num.min(room.h, 290)), w, h, true), marks),
+        }
+    }
+    u.draw_remarks(list, marks, beside)
+    let told = if u.viewer.note != "" { u.viewer.note.clone() } else if agent { "" } else { aimux.captures.spoken(u.short_path(path)) }
+    let to = u.tab_label(u.viewer.tab)
+    u.grid_footer(r, told, if u.viewer.note != "" { p.warning } else { p.muted }, if to == "" { "Attach" } else { "Attach to $to" })
+}
+
+priv fn Ui.draw_marked(mut u: Ui, key: str, r: aimux.state.Rect, marks: Vec<aimux.captures.Mark>) {
+    let p = u.palette()
+    if u.viewer.room.w != r.w || u.viewer.room.h != r.h {
+        // The window changed size: the cursor stays on the same place of the picture.
+        let old = u.viewer.room
+        let (x, y): (f64, f64) = if old.w == 0 { (0.5, 0.5) } else { share_of(u.viewer.spot, old) }
+        u.viewer.spot = cell_of(aimux.captures.Mark { x, y, text: "" }, r)
+    }
+    u.viewer.room = r
+    u.draw_held(key, r)
+    u.canvas.spot(r, .ViewPicture)
+    let typing = u.app.modal.stage == "note"
+    let on = u.viewer.mark_at(u.viewer.spot)
+    for i in 0..marks.len() {
+        if !marks[i].is_zone() { continue }
+        u.draw_zone(r, zone_of(marks[i], r), if (if typing { u.viewer.typing == i } else { on == .Some(i) }) { p.warning } else { p.primary })
+    }
+    if u.viewer.corner is .Some(from) && from != u.viewer.spot { u.draw_zone(r, between(from, u.viewer.spot), p.warning) }
+    for i in 0..marks.len() {
+        let (x, y) = cell_of(marks[i], r)
+        let w = mark_width(i + 1)
+        let current = if typing { u.viewer.typing == i } else { on == .Some(i) }
+        // Drawn whole beside an edge.
+        let left = std.num.clamp(r.x + x - w / 2, r.x, std.num.max(r.x, r.x + r.w - w))
+        u.canvas.fill(area(left, r.y + y, w, 1), if current { p.warning } else { p.primary })
+        let _ = u.canvas.text(left, r.y + y, w, " ${i + 1} ", p.on_primary, BOLD)
+    }
+    if typing || on is .Some(_) && u.viewer.corner is .None { return }
+    let (x, y) = u.viewer.spot
+    u.canvas.fill(area(r.x + x, r.y + y, 1, 1), p.warning)
+    let _ = u.canvas.text(r.x + x, r.y + y, 1, "+", p.on_primary, BOLD)
+}
+
+/// The outline of a rectangle, on the cells at its edge.
+priv fn Ui.draw_zone(mut u: Ui, r: aimux.state.Rect, z: aimux.state.Rect, ink: aimux.theme.Ink) {
+    let p = u.palette()
+    let style = terminal.style_full(terminal.hex_color(ink.over(u.canvas.page)), terminal.hex_color(p.panel.over(u.canvas.page)), BOLD)
+    let (x, y) = (r.x + z.x, r.y + z.y)
+    let side = std.text.repeat("━", std.num.max(0, z.w - 2).to_u64())
+    let ends: Vec<(str, str)> = if z.h == 1 { [("╺", "╸")] } else { [("┏", "┓"), ("┗", "┛")] }
+    for i in 0..ends.len() {
+        let row = if i == 0 { y } else { y + z.h - 1 }
+        let (a, b) = ends[i]
+        let _ = u.canvas.styled(x, row, z.w, if z.w == 1 { "┃" } else { "$a$side$b" }, style)
+    }
+    for k in 1..z.h - 1 {
+        let _ = u.canvas.styled(x, y + k, 1, "┃", style)
+        let _ = u.canvas.styled(x + z.w - 1, y + k, 1, "┃", style)
+    }
+}
+
+priv fn Ui.draw_remarks(mut u: Ui, r: aimux.state.Rect, marks: Vec<aimux.captures.Mark>, beside: bool) {
+    let p = u.palette()
+    if marks.len() == 0 { let _ = u.canvas.text(r.x, r.y, r.w, "no remarks", p.muted, PLAIN); return }
+    let typing = u.app.modal.stage == "note"
+    let on: Option<u64> = if typing { .Some(u.viewer.typing) } else { u.viewer.mark_at(u.viewer.spot) }
+    // The one at hand is always in view.
+    let rows: Vec<(u64, Line)> = []
+    let first: u64 = 0
+    for i in 0..marks.len() {
+        if on == .Some(i) { first = rows.len() }
+        let ink = if on == .Some(i) { p.warning } else { p.primary }
+        let number = Bit { text: "${i + 1} ", ink, attr: BOLD }
+        if typing && u.viewer.typing == i {
+            let l = entry(p, u.app.modal.fields[0], "what about it?")
+            let bits: Vec<Bit> = [number]
+            for b in l.bits { bits.push(b.clone()) }
+            rows.push((i, Line { bits }))
+            continue
+        }
+        let lines: Vec<str> = if beside { wrap_text(if marks[i].text == "" { "look here" } else { marks[i].text }, r.w - 3) } else { [cut(marks[i].text, r.w - 3)] }
+        for k in 0..lines.len() { rows.push((i, Line { bits: [if k == 0 { number.clone() } else { bit("  ", p.muted) }, bit(lines[k], if marks[i].text == "" { p.muted } else { p.text })] })) }
+    }
+    let top = if first.to_i64() >= r.h { first + 1 - r.h.to_u64() } else { 0 }
+    for y in 0..r.h.to_u64() {
+        if top + y >= rows.len() { break }
+        let (i, l) = rows[top + y].clone()
+        u.canvas.line(r.x, r.y + y.to_i64(), r.w, l)
+        u.canvas.spot(area(r.x, r.y + y.to_i64(), r.w, 1), .ViewMark { index: i })
+    }
+}

@@ -1,0 +1,164 @@
+/// Claude Code's side of the hooks: the entries in its settings that call aimux, and the command they
+/// call. The command is this program, as `aimux aimux-agent-state`; entries of the TypeScript build,
+/// which name a script called that, are recognised by the same word and replaced.
+namespace aimux.hooks
+
+priv const COMMAND: str = "aimux-agent-state"
+
+/// The daemon is on this machine; a hook that takes longer than this is not worth holding Claude for.
+priv const SEND_NS: u64 = 2000000000
+
+priv const EVENTS: str = "UserPromptSubmit|PreToolUse|PostToolUse|Stop|SubagentStop|Notification"
+
+/// Where Claude Code keeps its settings.
+pub fn claude_home() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? ""
+    if set.trim().len() > 0 { set } else { "${std.sys.Env.var("HOME") ?? "."}/.claude" }
+}
+
+/// Puts the hooks in Claude's settings, once. `false`, with nothing written, when the file is not one
+/// that can be added to.
+pub fn install_claude_hooks() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let path = "${claude_home()}/settings.json"
+    let before = ""
+    if aimux.files.exists(path) { before = aimux.files.read(path) ?? { return false } }
+    let command = "'${aimux.proc.own_path().replace("'", "'\\''")}' $COMMAND"
+    let .Some(after) = with_hooks(before, command) else { return false }
+    if after == before { return true }
+    (try aimux.files.write(path, after)).is_ok()
+}
+
+/// The settings with our entry last under each event, and everything else as it was. `None` when
+/// `settings` is no JSON object.
+pub fn with_hooks(settings: str, command: str) -> Option<str> {
+    let root = aimux.json.obj()
+    if settings.trim().len() > 0 {
+        let .Ok(v) = try std.json.Value.parse(settings) else { return .None }
+        if !v.is_object() { return .None }
+        root = v.clone()
+    }
+    let before = aimux.json.get(root, "hooks")
+    let hooks = if before.is_object() { before.clone() } else { aimux.json.obj() }
+    for event in EVENTS.split("|") {
+        let groups: Vec<std.json.Value> = []
+        for group in aimux.json.items(aimux.json.get(hooks, event)) {
+            if !is_ours(group) { groups.push(group.clone()) }
+        }
+        groups.push(our_group(event, command))
+        aimux.json.set(mut hooks, event, aimux.json.list(move groups))
+    }
+    if hooks == before { return .Some(settings.clone()) }
+    aimux.json.set(mut root, "hooks", move hooks)
+    .Some(aimux.json.pretty(root))
+}
+
+priv fn is_ours(group: std.json.Value) -> bool {
+    for hook in aimux.json.items(aimux.json.get(group, "hooks")) {
+        if aimux.json.get(hook, "__aimux").as_bool() ?? false { return true }
+        if (aimux.json.get_text(hook, "command") ?? "").contains(COMMAND) { return true }
+    }
+    false
+}
+
+priv fn our_group(event: str, command: str) -> std.json.Value {
+    let hook = aimux.json.obj()
+    aimux.json.set(mut hook, "__aimux", aimux.json.boolean(true))
+    aimux.json.set_text(mut hook, "command", command)
+    aimux.json.set_text(mut hook, "type", "command")
+    let group = aimux.json.obj()
+    if event == "PreToolUse" || event == "PostToolUse" { aimux.json.set_text(mut group, "matcher", "*") }
+    aimux.json.set(mut group, "hooks", aimux.json.list([move hook]))
+    group
+}
+
+/// Passes one hook event from stdin on to the daemon, naming the tab we run in. Always succeeds, and
+/// says nothing but where pictures go: whatever goes wrong here is not Claude's problem. The daemon's address is read anew
+/// each time, as it changes when the daemon restarts.
+pub fn report_state() -> u8 needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let url = ""
+    if std.sys.Env.var("AIMUX_HOOK_URL_FILE") is .Some(path) { url = (aimux.files.read(path) ?? "").trim() }
+    if url.len() == 0 { url = std.sys.Env.var("AIMUX_HOOK_URL") ?? "" }
+    if !url.starts_with("http://127.0.0.1:") { return 0 }
+    let rest = url["http://127.0.0.1:".len()..url.len()].clone()
+    let slash = std.text.find(rest, "/") ?? { return 0 }
+    let port = std.num.parse_u64(rest[0..slash]) ?? 0
+    if port == 0 || port > 65535 { return 0 }
+    let input = std.sys.Stdio.read_all_bytes(16000000) ?? { return 0 }
+    let .Ok(event) = try std.json.Value.parse(input.to_str() ?? "") else { return 0 }
+    if !event.is_object() { return 0 }
+    aimux.json.set_text(mut event, "aimuxPaneId", std.sys.Env.var("AIMUX_PANE_ID") ?? "")
+    // The daemon has no use for what a tool answered, and a picture is megabytes of it.
+    let pictures = if aimux.json.get_text(event, "hook_event_name") == .Some("PostToolUse") { aimux.captures.pictures_in(aimux.json.get(event, "tool_response")) } else { [] }
+    if pictures.len() > 0 {
+        aimux.json.remove(mut event, "tool_response")
+        aimux.json.set(mut event, "aimuxPictures", aimux.json.int(pictures.len().to_i64()))
+        aimux.json.set(mut event, "aimuxThumbnails", aimux.json.boolean(draws_thumbnails()))
+    }
+    let body = event.encode()
+    let out = std.bytes.Bytes.new()
+    out.push_str("POST ${rest[slash..rest.len()]} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    out.push_str(body)
+    let answer = ""
+    try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: port.to_u16() }, .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        answer = deliver(std.os.into_raw(move fd), move out)?
+    } catch {
+        // Nobody listens.
+        std.sys.IoError { .. } => return 0,
+    }
+    if pictures.len() > 0 { keep_pictures(event, pictures, answer) }
+    0
+}
+
+/// Claude draws small versions of its own in its full screen, unless it was told not to.
+priv fn draws_thumbnails() -> bool needs { std.sys.Env } {
+    let said = std.text.ascii_lower_str(std.sys.Env.var("CLAUDE_CODE_IMAGE_THUMBNAILS") ?? "")
+    if said == "0" || said == "false" || said == "no" || said == "off" { return false }
+    said != "" || (std.sys.Env.var("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") ?? "") == ""
+}
+
+/// Does as the daemon says: where to put the pictures, and whether to have Claude leave room for them
+/// in the conversation. Without a daemon that knows of pictures nothing is written or printed.
+priv fn keep_pictures(event: std.json.Value, pictures: Vec<str>, answer: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, aimux.paths.Posix } {
+    let at = std.text.find(answer, "\r\n\r\n") ?? { return }
+    let words = answer[at + 4..answer.len()].clone().split("\n")
+    if words.len() < 3 || words[0] != "pictures" || !words[2].starts_with("/") { return }
+    let (dir, call) = (words[2].clone(), aimux.json.get_text(event, "tool_use_id") ?? "")
+    if call == "" { return }
+    let tab = aimux.json.get_text(event, "aimuxPaneId") ?? ""
+    aimux.captures.note_transcript(dir, tab, aimux.json.get_text(event, "transcript_path") ?? "")
+    let kept: Vec<u64> = []
+    for n in 0..pictures.len() {
+        let s = aimux.captures.Spotted { id: aimux.captures.picture_id(call, n), at: aimux.ids.now_ms(), data: pictures[n].clone() }
+        if aimux.captures.keep(dir, tab, s) is .Some(_) { kept.push(s.id) }
+    }
+    aimux.captures.prune_agent(dir, aimux.ids.now_ms())
+    if words[1] != "rows" || kept.len() == 0 { return }
+    let out = aimux.json.obj()
+    aimux.json.set(mut out, "suppressOutput", aimux.json.boolean(true))
+    aimux.json.set_text(mut out, "systemMessage", aimux.captures.rows_message(kept))
+    std.sys.Stdio.write_out("${out.encode()}\n") ?? ()
+}
+
+/// Sends the request and waits for the answer, so that events arrive in order.
+priv fn deliver(raw: i32, move out: std.bytes.Bytes) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    defer { std.sys.Net.close_quiet(move std.os.from_raw(raw)) }
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let interest = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: 1 }, interest.with(.Writable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let deadline = std.sys.Clock.now() + SEND_NS
+    let answer = std.bytes.Bytes.new()
+    loop {
+        let sending = out.len() > 0
+        if !aimux.ipc.write_some(raw, mut out) { return "" }
+        if sending && out.len() == 0 { std.sys.Poll.modify(mut poll, raw, std.sys.Token { raw: 1 }, interest)? }
+        // It closes the connection after it.
+        if aimux.ipc.read_some(raw, mut answer, 4096) is .Ended { return answer.to_str() ?? "" }
+        let now = std.sys.Clock.now()
+        if now >= deadline { return "" }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(deadline - now))?
+    }
+}

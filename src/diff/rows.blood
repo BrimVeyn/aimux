@@ -1,0 +1,277 @@
+/// The rows a diff is drawn as: side by side, one under the other, or a file as it is. The whole list
+/// is made at once, from numbers only, and a screen reads the slice it shows; making it again after a
+/// fold or a resize costs a few milliseconds on fifty thousand lines.
+namespace aimux.diff
+
+/// Unchanged lines kept on each side of a change, and the fewest worth hiding.
+pub const KEEP: u64 = 3
+pub const MIN_FOLD: u64 = 3
+/// How many lines one press of a fold's arrow shows.
+pub const FOLD_STEP: u64 = 5
+/// What a tab is drawn as.
+pub const TAB: str = "    "
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Shape { Split, Stacked, Whole }
+
+/// The columns the text has on each side; 0 before they are known, when every line takes one row.
+/// Only `left` counts when the sides are not next to each other.
+@derive(Copy, Eq, Show)
+pub struct Widths { pub left: u64 = 0, pub right: u64 = 0 }
+
+/// How far a fold is opened from its top and from its bottom.
+@derive(Copy, Eq, Show)
+pub struct Fold { pub top: u64 = 0, pub bottom: u64 = 0 }
+
+/// The opened folds of one diff, by hunk and part.
+@derive(Eq, Show)
+pub struct Folds { pub open: Map<str, Fold> = Map.new() }
+
+pub fn Folds.get(f: Folds, hunk: u64, part: u64) -> Fold { f.open.lookup_str("$hunk:$part") ?? Fold {} }
+
+pub fn Folds.is_empty(f: Folds) -> bool { f.open.is_empty() }
+
+pub fn Folds.set(mut f: Folds, hunk: u64, part: u64, fold: Fold) {
+    let key = "$hunk:$part"
+    if fold.top == 0 && fold.bottom == 0 { let _ = f.open.shift_remove(key) } else { f.open.insert(key, fold) }
+}
+
+/// Shows `delta` more lines at the top or the bottom of a fold, or fewer.
+pub fn Folds.adjust(mut f: Folds, hunk: u64, part: u64, top: bool, delta: i64) {
+    let now = f.get(hunk, part)
+    let side = std.num.max(0, (if top { now.top } else { now.bottom }).to_i64() + delta).to_u64()
+    f.set(hunk, part, if top { Fold { top: side, bottom: now.bottom } } else { Fold { top: now.top, bottom: side } })
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum RowKind { Header, Fold, Kept, Removed, Added, Pair }
+
+/// One row, or several when a line wraps. `old` and `new` are places in `Patch.old` and `Patch.new`,
+/// -1 where a side shows nothing.
+@derive(Eq, Show)
+pub struct Row {
+    pub kind: RowKind,
+    pub hunk: u64,
+    pub part: u64 = 0,
+    pub old: i64 = -1,
+    pub new: i64 = -1,
+    pub height: u64 = 1,
+    /// The screen row it starts at, from the top of the diff.
+    pub top: u64 = 0,
+    /// For a fold: the lines it hides, and those it has shown at its top and bottom.
+    pub hidden: u64 = 0,
+    pub shown_top: u64 = 0,
+    pub shown_bottom: u64 = 0,
+}
+
+/// The screen rows `text` takes when it is cut every `width` columns, as `cut_lines` cuts it.
+pub fn wrapped(text: str, width: u64) -> u64 {
+    if width == 0 { return 1 }
+    let tabs: u64 = 0
+    let plain = true
+    let bytes: [u8] = text
+    for b in bytes {
+        if b == '\t' { tabs += 1 }
+        if b >= 128 { plain = false }
+    }
+    if plain { return std.num.max(1, (std.text.str_width(text) + tabs * TAB.len() + width - 1) / width) }
+    let rows: u64 = 1
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let next = std.text.next_grapheme(text, i)
+        let cells = if text.byte(i) == '\t' { 1 } else { std.text.grapheme_width(text[i..next]) }
+        for _ in 0..(if text.byte(i) == '\t' { TAB.len() } else { 1 }) {
+            if at + cells > width && at > 0 {
+                rows += 1
+                at = 0
+            }
+            at += cells
+        }
+        i = next
+    }
+    rows
+}
+
+/// A diff laid out for some widths and folds.
+pub struct Layout {
+    pub shape: Shape = .Split,
+    pub widths: Widths = Widths {},
+    pub rows: Vec<Row> = [],
+    /// How many screen rows there are.
+    pub height: u64 = 0,
+}
+
+priv fn Layout.add(mut l: Layout, row: Row) {
+    let r = row
+    r.top = l.height
+    l.height += r.height
+    l.rows.push(r)
+}
+
+priv fn Layout.keep(mut l: Layout, p: Patch, h: u64, i: u64, from: u64, count: u64) {
+    let part = p.hunks[h].parts[i]
+    for k in from..from + count {
+        // Both sides show the same text, so the narrower one says how tall it is.
+        let text = p.new_line(part.new_at + k)
+        let height = wrapped(text, l.widths.left)
+        if l.shape == .Split && l.widths.right != l.widths.left { height = std.num.max(height, wrapped(text, l.widths.right)) }
+        l.add(Row { kind: .Kept, hunk: h, part: i, old: (part.old_at + k).to_i64(), new: (part.new_at + k).to_i64(), height })
+    }
+}
+
+priv fn Layout.change(mut l: Layout, p: Patch, h: u64, i: u64) {
+    let part = p.hunks[h].parts[i]
+    if l.shape == .Split {
+        for k in 0..std.num.max(part.removed, part.added) {
+            let row = Row { kind: .Pair, hunk: h, part: i }
+            if k < part.removed {
+                row.old = (part.old_at + k).to_i64()
+                row.height = wrapped(p.old_line(part.old_at + k), l.widths.left)
+            }
+            if k < part.added {
+                row.new = (part.new_at + k).to_i64()
+                row.height = std.num.max(row.height, wrapped(p.new_line(part.new_at + k), l.widths.right))
+            }
+            l.add(row)
+        }
+        return
+    }
+    for k in 0..part.removed {
+        l.add(Row { kind: .Removed, hunk: h, part: i, old: (part.old_at + k).to_i64(), height: wrapped(p.old_line(part.old_at + k), l.widths.left) })
+    }
+    for k in 0..part.added {
+        l.add(Row { kind: .Added, hunk: h, part: i, new: (part.new_at + k).to_i64(), height: wrapped(p.new_line(part.new_at + k), l.widths.left) })
+    }
+}
+
+/// The lines kept above and below what a part may hide. Zero in the middle when there is too little.
+priv fn foldable(h: Hunk, i: u64) -> (u64, u64, u64) {
+    let keep = h.parts[i].keep
+    // Parts alternate, so a change is on a side whenever a part is.
+    let above = if i > 0 { std.num.min(KEEP, keep) } else { 0 }
+    let below = if i + 1 < h.parts.len() { std.num.min(KEEP, keep - above) } else { 0 }
+    let middle = keep - above - below
+    (above, if middle < MIN_FOLD { 0 } else { middle }, below)
+}
+
+pub fn lay_out(p: Patch, shape: Shape, folds: Folds, widths: Widths) -> Layout {
+    let l = Layout { shape, widths, rows: Vec.with_capacity(std.num.min(p.old.len() + p.new.len(), 4096)) }
+    for h in 0..p.hunks.len() {
+        if shape != .Whole { l.add(Row { kind: .Header, hunk: h }) }
+        for i in 0..p.hunks[h].parts.len() {
+            let part = p.hunks[h].parts[i]
+            if part.is_change() {
+                if shape != .Whole { l.change(p, h, i) }
+                continue
+            }
+            let (above, middle, below) = foldable(p.hunks[h], i)
+            let fold = folds.get(h, i)
+            let top = std.num.min(fold.top, middle)
+            let bottom = std.num.min(fold.bottom, middle - top)
+            let hidden = middle - top - bottom
+            if shape == .Whole || hidden == 0 {
+                l.keep(p, h, i, 0, part.keep)
+                continue
+            }
+            l.keep(p, h, i, 0, above + top)
+            l.add(Row { kind: .Fold, hunk: h, part: i, hidden, shown_top: top, shown_bottom: bottom })
+            l.keep(p, h, i, above + top + hidden, bottom + below)
+        }
+    }
+    l
+}
+
+/// Opens every fold, or closes them all when they already are.
+pub fn Folds.toggle_all(mut f: Folds, p: Patch) {
+    let all: Vec<(u64, u64, u64)> = []
+    let open = true
+    for h in 0..p.hunks.len() {
+        for i in 0..p.hunks[h].parts.len() {
+            if p.hunks[h].parts[i].is_change() { continue }
+            let middle = foldable(p.hunks[h], i).1
+            if middle == 0 { continue }
+            let now = f.get(h, i)
+            open = open && now.top + now.bottom >= middle
+            all.push((h, i, middle))
+        }
+    }
+    if all.len() == 0 { return }
+    f.open = Map.new()
+    if open { return }
+    for a in all { f.set(a.0, a.1, Fold { top: a.2 }) }
+}
+
+/// The line numbers a row shows, 0 where it has none.
+pub fn Patch.numbers(p: Patch, row: Row) -> (u64, u64) {
+    let old = if row.old < 0 { 0 } else { p.hunks[row.hunk].old_start + row.old.to_u64() - p.hunks[row.hunk].old_at }
+    let new = if row.new < 0 { 0 } else { p.hunks[row.hunk].new_start + row.new.to_u64() - p.hunks[row.hunk].new_at }
+    (old, new)
+}
+
+/// The row at a screen row: the first one a view scrolled to `top` draws.
+pub fn Layout.row_at(l: Layout, top: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = l.rows.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if l.rows[mid].top <= top { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Where each change starts, in screen rows and in the order of `Patch.blocks`.
+pub fn Layout.block_tops(l: Layout) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let last: Option<(u64, u64)> = .None
+    for r in l.rows {
+        if r.kind != .Pair && r.kind != .Removed && r.kind != .Added { continue }
+        if last is .Some(at) { if at.0 == r.hunk && at.1 == r.part { continue } }
+        last = .Some((r.hunk, r.part))
+        out.push(r.top)
+    }
+    out
+}
+
+/// Two rows of what comes before are left above a change one lands on.
+pub const LEAD: u64 = 2
+
+/// Where to scroll to see the first change, `None` when there is none.
+pub fn Layout.first_change(l: Layout) -> Option<u64> {
+    for r in l.rows {
+        if r.kind == .Pair || r.kind == .Removed || r.kind == .Added { return .Some(std.u64.saturating_sub(r.top, LEAD)) }
+    }
+    .None
+}
+
+/// The change `delta` steps to from a view scrolled to `top`: its place in `Patch.blocks` and where to
+/// scroll. `None` past the last or before the first.
+pub fn Layout.step(l: Layout, top: u64, delta: i64) -> Option<(u64, u64)> {
+    let tops = l.block_tops()
+    if delta > 0 {
+        for i in 0..tops.len() {
+            let at = std.u64.saturating_sub(tops[i], LEAD)
+            if at > top { return .Some((i, at)) }
+        }
+        return .None
+    }
+    let i = tops.len()
+    while i > 0 {
+        i -= 1
+        let at = std.u64.saturating_sub(tops[i], LEAD)
+        if at < top { return .Some((i, at)) }
+    }
+    .None
+}
+
+/// The change a view scrolled to `top` is on. A view that has not moved since `step` keeps the one it
+/// landed on instead: near the end, a change cannot reach the top.
+pub fn Layout.current(l: Layout, top: u64) -> u64 {
+    let tops = l.block_tops()
+    let i = tops.len()
+    while i > 0 {
+        i -= 1
+        if std.u64.saturating_sub(tops[i], LEAD) <= top { return i }
+    }
+    0
+}

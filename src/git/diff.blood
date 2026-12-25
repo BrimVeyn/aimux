@@ -1,0 +1,155 @@
+/// The difference one file shows.
+namespace aimux.git
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum DiffKind { Modified, New, Deleted, Renamed, Binary, Image, Pdf, TooLarge }
+
+@derive(std.Json, Eq, Show)
+pub struct Diff {
+    pub path: str,
+    pub old_path: Option<str> = .None,
+    pub kind: DiffKind,
+    /// A unified diff with the whole file as context; empty for what is not text.
+    pub text: str = "",
+    /// Bytes on both sides, for what is not shown as text.
+    pub size_before: u64 = 0,
+    pub size_after: u64 = 0,
+    /// Both sides of an image or a PDF, in base64; read them with `bytes_before` and `bytes_after`.
+    pub before: Option<str> = .None,
+    pub after: Option<str> = .None,
+}
+
+priv fn decoded(s: Option<str>) -> Option<Vec<u8>> {
+    let .Some(text) = s else { return .None }
+    (try std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard))
+}
+
+pub fn Diff.bytes_before(d: Diff) -> Option<Vec<u8>> { decoded(d.before) }
+
+pub fn Diff.bytes_after(d: Diff) -> Option<Vec<u8>> { decoded(d.after) }
+
+/// The extension in lower case, empty when there is none.
+priv fn extension(path: str) -> str {
+    let name = std.path.file_name(path) ?? path.clone()
+    let dot = name.rfind(".") ?? { return "" }
+    std.text.ascii_lower_str(name[dot + 1..name.len()].clone())
+}
+
+pub fn is_pdf(path: str) -> bool { extension(path) == "pdf" }
+
+const IMAGES: [(str, str); 11] = [
+    ("avif", "image/avif"), ("bmp", "image/bmp"), ("gif", "image/gif"), ("ico", "image/x-icon"),
+    ("jpeg", "image/jpeg"), ("jpg", "image/jpeg"), ("png", "image/png"), ("svg", "image/svg+xml"),
+    ("tif", "image/tiff"), ("tiff", "image/tiff"), ("webp", "image/webp"),
+]
+
+/// The media type of an image file, `None` for any other.
+pub fn image_type(path: str) -> Option<str> {
+    let ext = extension(path)
+    for i in IMAGES { if i.0 == ext { return .Some(i.1.clone()) } }
+    .None
+}
+
+/// How the format of an image is called: `png`, `jpeg`.
+pub fn image_label(path: str) -> str {
+    let ext = extension(path)
+    if ext == "jpg" { "jpeg" } else if ext.len() == 0 { "image" } else { ext }
+}
+
+/// The most bytes of a file that are read to be shown.
+pub fn byte_limit(path: str) -> u64 { if is_pdf(path) { MAX_PDF_BYTES } else { MAX_DIFF_BYTES } }
+
+priv fn size_in(cwd: str, ref: str, path: str) -> u64 needs { std.sys.Process, std.sys.Env } {
+    std.num.parse_u64(ask(cwd, ["cat-file", "-s", "$ref:$path"]) ?? "0") ?? 0
+}
+
+/// The size of a regular file, links followed.
+priv fn size_on_disk(path: str) -> Option<u64> needs { std.sys.Fs } {
+    try {
+        let real = std.sys.Fs.resolve(path)?
+        let s = std.sys.Fs.stat(real)?
+        if s.kind is .File { .Some(s.len) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn read_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    (try std.sys.Fs.read_regular_bounded(path, MAX_PDF_BYTES))
+}
+
+priv fn encoded(bytes: Option<std.bytes.Bytes>) -> Option<str> {
+    let .Some(b) = bytes else { return .None }
+    .Some(std.enc.base64_str(b.view_of(), .Standard))
+}
+
+/// git says so by counting a binary file's lines as dashes.
+priv fn is_binary(cwd: str, ref: str, path: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let tracked = run(cwd, [LITERAL, "diff", ref.clone(), "--numstat", "--", path.clone()])
+    if tracked.ok() && tracked.stdout.trim().len() > 0 { return tracked.stdout.trim().starts_with("-\t-\t") }
+    // `git diff REF` does not mention a file git does not track: compare it with nothing.
+    run(cwd, ["diff", "--no-index", "--numstat", "/dev/null", "--", path.clone()]).stdout.trim().starts_with("-\t-\t")
+}
+
+/// The difference of one file between a commit and the working tree: HEAD, the commit `head_offset`
+/// before it, or `compare_ref` when that is not empty.
+pub fn diff(cwd: str, file: FileChange, head_offset: i64, compare_ref: str) -> Diff needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let kind: DiffKind = if file.renamed_from is .Some(_) {
+        .Renamed
+    } else if file.section == "untracked" || file.status == "?" || file.status == "A" && file.section != "unstaged" {
+        .New
+    } else if file.status == "D" { .Deleted } else { .Modified }
+    let ref = if compare_ref.len() > 0 { compare_ref.clone() } else if head_offset > 0 { "HEAD~$head_offset" } else { "HEAD" }
+    let old = file.renamed_from.clone() ?? file.path.clone()
+    let on_disk = "$cwd/${file.path}"
+    let d = Diff { path: file.path.clone(), old_path: file.renamed_from.clone(), kind }
+    // Both sides are measured before either is read.
+    if kind != .New { d.size_before = size_in(cwd, ref, old) }
+    if kind != .Deleted { d.size_after = size_on_disk(on_disk) ?? 0 }
+    let limit = byte_limit(file.path)
+    if d.size_before > limit || d.size_after > limit {
+        d.kind = .TooLarge
+        return d
+    }
+    if is_pdf(file.path) || image_type(file.path) is .Some(_) {
+        d.kind = if is_pdf(file.path) { .Pdf } else { .Image }
+        if d.size_before > 0 {
+            d.before = encoded(aimux.proc.run_bytes(["git", "-C", cwd.clone(), "cat-file", "blob", "$ref:$old"], limit))
+        }
+        if kind != .Deleted { d.after = encoded(read_bytes(on_disk)) }
+        return d
+    }
+    if is_binary(cwd, ref, file.path) {
+        d.kind = .Binary
+        return d
+    }
+    d.size_before = 0
+    d.size_after = 0
+    if kind == .New {
+        let tracked = run(cwd, [LITERAL, "diff", ref, "--no-color", "--no-textconv", "--", file.path.clone()])
+        d.text = if tracked.ok() && tracked.stdout.len() > 0 { tracked.stdout } else {
+            run(cwd, ["diff", "--no-index", "--no-color", "--no-textconv", "/dev/null", "--", file.path.clone()]).stdout
+        }
+        return d
+    }
+    let whole = run(cwd, [LITERAL, "diff", ref, "--unified=99999", "--no-color", "--no-textconv", "--", file.path.clone()])
+    if whole.ok() { d.text = whole.stdout }
+    d
+}
+
+/// FNV-1a of a diff's UTF-16 units, in hex: how reviewed marks and caches know a diff again.
+pub fn diff_hash(text: str) -> str {
+    let h: u64 = 0x811c9dc5
+    for c in text.chars() {
+        let cp: u32 = c
+        let n = cp.to_u64()
+        if n < 0x10000 {
+            h = fnv(h, n)
+        } else {
+            h = fnv(fnv(h, 0xd800 + ((n - 0x10000) >> 10)), 0xdc00 + ((n - 0x10000) & 0x3ff))
+        }
+    }
+    let out: str = ""
+    std.text.push_hex_u64(mut out, h, 0)
+    out
+}
+
+priv fn fnv(h: u64, unit: u64) -> u64 { ((h ^ unit) * 0x01000193) & 0xffffffff }

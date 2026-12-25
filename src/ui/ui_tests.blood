@@ -1,0 +1,240 @@
+namespace aimux.ui
+
+priv fn cells(text: str) -> i64 {
+    let n: u64 = 0
+    for c in text.chars() { n += std.text.char_width(c) }
+    n.to_i64()
+}
+
+test "folders and names match by their letters in order" {
+    assert is_like("/home/me/projects/aimux", "proj aim") && is_like("aimux", "amx") && is_like("x", "")
+    assert !is_like("aimux", "mia") && !is_like("aimux", "aimuxx")
+    // A capital asks for a capital.
+    assert is_like("README", "readme") && is_like("README", "READ") && !is_like("readme", "Read")
+}
+
+test "the clipboard program follows the system and the display" {
+    let mac = Desk { mac: true, wayland: true }
+    assert copiers(mac).len() == 1 && copiers(mac)[0][0] == "pbcopy"
+    assert copiers(Desk { wayland: true })[0][0] == "wl-copy" && copiers(Desk {})[0][0] == "xclip"
+    assert copiers(Desk { wsl: true, wayland: true })[0][0] == "clip.exe" && pasters(Desk { wsl: true })[0][0] == "powershell.exe"
+}
+
+test "text wraps between words and never past the width" {
+    // The space at the edge stays, for the cursor to stand on, and is not seen.
+    assert wrap_text("one two three", 7) == ["one two ", "three"]
+    for width in [2i64, 3, 8] {
+        for line in wrap_text("a somewhat longer sentence 日本語", width) {
+            assert cells(line.trim()) <= width
+        }
+    }
+}
+
+test "a scroll bar starts at the top and ends at the bottom" {
+    assert scroll_bar(5, 5, 0).len() == 0
+    let first = scroll_bar(10, 40, 0)
+    let last = scroll_bar(10, 40, 30)
+    assert first.len() == 10 && first[0] == "█" && first[9] == " "
+    assert last[0] == " " && last[9] == "█"
+}
+
+test "an editor gets the line only when there is one" {
+    let vim: Vec<str> = ["+{line}", "{file}"]
+    let code: Vec<str> = ["-g", "{file}:{line}"]
+    let idea: Vec<str> = ["--line", "{line}", "{file}"]
+    assert editor_args(vim, "a b", .Some("3")) == ["+3", "a b"] && editor_args(vim, "a", .None) == ["a"]
+    assert editor_args(code, "a", .Some("3")) == ["-g", "a:3"] && editor_args(code, "a", .None) == ["-g", "a"]
+    assert editor_args(idea, "a", .Some("3")) == ["--line", "3", "a"] && editor_args(idea, "a", .None) == ["a"]
+}
+
+test "each player is told the volume its own way" {
+    assert player_args("/usr/bin/afplay", "/s/a.wav", 35.0) == ["/usr/bin/afplay", "-v", "0.35", "/s/a.wav"]
+    assert player_args("/usr/bin/paplay", "/s/a.wav", 50.0).contains("--volume=32768")
+    assert player_args("/usr/bin/mpv", "/s/a.wav", 50.0).contains("--volume=50")
+    assert player_args("/usr/bin/aplay", "/s/a.wav", 50.0) == ["/usr/bin/aplay", "/s/a.wav"]
+}
+
+test "a commit message is read whatever comes around it" {
+    let (title, body) = read_commit("Sure:\nTITLE: fix the thing\nBODY:\n\none\ntwo\n") ?? ("", "")
+    assert title == "fix the thing"
+    assert body == "one\ntwo"
+    assert read_commit("BODY:\nno title") is .None
+    assert (read_commit("TITLE: alone") ?? ("", "x")).1 == ""
+}
+
+test "pages are listed in runs and compared one by one" {
+    assert runs_of([2, 3, 4, 7]) == "2–4, 7"
+    assert runs_of([]) == ""
+    assert differing(["a", "b"], ["a", "c", "d"]) == [2u64, 3]
+}
+
+test "sizes read like sizes" {
+    assert show_bytes(12) == "12 B"
+    assert show_bytes(1536) == "1.5 KB"
+}
+
+test "a tight tile gives up its name before its number" {
+    let t = aimux.usage.Tile { glyph: "▤", label: "Prompts", value: "20 281" }
+    assert tile_name(t, 19) == "Prompts "
+    assert tile_name(t, 12) == "P… "
+    assert tile_name(t, 9) == ""
+}
+
+test "a sprite says its state and its time per frame" {
+    assert sprite_name("working@150") == .Some(("working", .Some(150)))
+    assert sprite_name("idle@0") == .Some(("idle", .Some(150)))
+    assert sprite_name("done.gif") == .Some(("done", .None))
+    assert sprite_name("notes.txt") == .None && sprite_name("idle@") == .None && sprite_name("busy@20") == .None
+}
+
+test "code is known by its number and its file by the tool" {
+    assert code_line("  12  let a") == .Some((2, 6, false))
+    assert code_line("  12 -   let a") == .Some((2, 9, true))
+    assert code_line("  12 -1") == .Some((2, 5, false))
+    assert code_line("12 of them") == .Some((0, 3, false))
+    assert code_line("  12") == .None && code_line("plain") == .None
+    assert tool_file("⏺ Update(src/a.ts)") == .Some("src/a.ts")
+    assert tool_file("⏺ MultiEdit(b.py)") == .Some("b.py")
+    assert tool_file("Reread(a)") == .None && tool_file("Read()") == .None && tool_file("Read(a") == .None
+}
+
+test "an age is told in one unit, rounded" {
+    let now: i64 = 1788000000
+    let told: Vec<str> = [age(now - n, now * 1000) for n in [-5i64, 59, 60, 89, 5400, 86400, 2592000, 3000000, 40000000]]
+    assert told == ["now", "now", "1 min", "1 min", "2 h", "1 d", "30 d", "1 mo", "1 y"]
+}
+
+test "a click on a link goes to whoever it is for" {
+    // Nobody listens, or control is down: ours.
+    assert is_ours(false, false, false, false, true) && is_ours(true, false, false, true, false)
+    // An assistant's paths open; those of an editor or a file manager are its own.
+    assert is_ours(true, true, false, false, false) && !is_ours(true, false, false, false, false)
+    assert is_ours(true, false, true, false, false) && !is_ours(true, true, true, false, true)
+}
+
+test "a file is opened by words, never by a shell" {
+    let odd = "/a/$$(touch x); -R `y`.pdf"
+    assert opening_args(odd, .Document, true) == ["open", odd.clone()] && opening_args(odd, .Text, true) == ["open", "-t", odd.clone()]
+    assert opening_args(odd, .Reveal, true) == ["open", "-R", odd.clone()] && opening_args("/a/b", .Folder, true) == ["open", "-a", "Finder", "/a/b"]
+    assert opening_args("/a/x.sh", .Reveal, false) == ["xdg-open", "/a"] && opening_args(odd, .Document, false) == ["xdg-open", odd]
+}
+
+test "an address of a file is for this machine only" {
+    assert is_here("Mac.local", "mac") && is_here("mac", "Mac.local") && is_here("mac", "mac")
+    assert !is_here("mac.evil.com", "mac") && !is_here("mac.evil.com", "mac.local") && !is_here("x", "")
+}
+
+test "a picture's pixels are shared among its cells" {
+    assert pixel_range(100, 0, 5, 10) == (0, 50) && pixel_range(100, 5, 5, 10) == (50, 50)
+    assert pixel_range(2, 0, 1, 8) == (0, 1) && pixel_range(2, 7, 1, 8) == (1, 1)
+}
+
+/// The user's own settings are none of a test's business.
+priv fn nowhere() -> std.sys.EnvMap {
+    (try std.sys.EnvMap.from_in(.Exact, [("HOME", "/nonexistent"), ("XDG_RUNTIME_DIR", "/nonexistent")])).ok() ?? std.sys.EnvMap.empty_in(.Exact)
+}
+
+test "a picture of aimux's own is pinned to lines, found under a cell, and freed" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = load("0")
+        u.canvas = canvas(40, 12)
+        u.pictures.answered = true
+        let screen = aimux.ipc.Screen { viewport_y: 100 }
+        hold_picture(mut u, "shot", "QUJD", 80, 40)
+        pin_picture(mut u, "t", "shot", 98, 3, 4, 8)
+        // At row 2 and column 10 of the screen, so that two of its rows are above the pane.
+        u.pictures.begin()
+        u.draw_pictures("t", screen, area(10, 2, 20, 8))
+        let (before, after) = u.settle_pictures()
+        assert before.contains("f=100") && before.contains("QUJD") && before.contains("a=p,U=1") && before.contains("c=8,r=4") && after == ""
+        assert picture_at(u, 12, 2) is .None && picture_at(u, 13, 4) is .None && picture_at(u, 21, 3) is .None
+        assert picture_at(u, 13, 3) is .Some(f) && f.own == "shot" && f.data == "QUJD" && f.width == 80 && f.area == area(13, 2, 8, 2) && f.name == 0
+        // Drawn again, it is not sent again; the text went up by one line.
+        screen.viewport_y = 101
+        u.pictures.begin()
+        u.draw_pictures("t", screen, area(10, 2, 20, 8))
+        assert u.settle_pictures() == ("", "")
+        assert picture_at(u, 13, 2) is .Some(_) && picture_at(u, 13, 3) is .None
+        // Another tab does not have it.
+        u.pictures.begin()
+        u.draw_pictures("other", screen, area(10, 2, 20, 8))
+        assert picture_at(u, 13, 2) is .None
+        release_picture(mut u, "shot")
+        let (before, _) = u.settle_pictures()
+        assert before.contains("a=d,d=I,i=${FIRST_PANE_PICTURE + 1}")
+    } }
+}
+
+test "a placed picture gives way to what is drawn over it" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = load("0")
+        u.canvas = canvas(40, 12)
+        let plain = terminal.style_full(terminal.hex_color(0xffffff), terminal.hex_color(0), PLAIN)
+        let r = area(4, 2, 10, 6)
+        let _ = u.canvas.styled(5, 3, 3, "abc", plain)
+        let s = aimux.pictures.Shown { name: 1, row: 0, col: 0, rows: 6, cols: 10, width: 100, height: 60, part: .Pixels { x: 0, y: 0, w: 100, h: 60, z: 0 } }
+        let l = Spread { at: 0, area: r, whole: r, shown: s, text: u.canvas.veil(r) }
+        assert u.canvas.left_of(l) == [r]
+        // A window over its middle.
+        let _ = u.canvas.styled(7, 4, 4, "    ", plain)
+        let _ = u.canvas.styled(7, 5, 4, "    ", plain)
+        let left = u.canvas.left_of(l)
+        let cells: i64 = 0
+        for a in left { cells += a.w * a.h; assert overlap(a, area(7, 4, 4, 2)).w == 0 || overlap(a, area(7, 4, 4, 2)).h == 0 }
+        assert cells == 52 && left.len() == 4
+        let p = piece(l, 9, area(4, 6, 10, 2))
+        assert (p.x, p.y, p.w, p.h) == (0, 40, 100, 20)
+    } }
+}
+
+test "on a picture: a click marks, a drag frames, a click on either removes it, and that can be undone" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = load("0")
+        u.viewer.all = [aimux.captures.Capture { path: "/a.png", at: 0, own: true }]
+        u.app.open_modal(aimux.state.Modal { kind: .Picture, fields: [aimux.state.field("")] })
+        u.viewer.room = area(10, 5, 40, 20)
+        // A click, and its remark.
+        u.press_picture(15, 7)
+        u.lift_picture(15, 7)
+        assert u.app.modal.stage == "note" && u.viewer.marks_here().len() == 1
+        u.app.modal.fields = [aimux.state.field("too small")]
+        // A drag, from the lower right and out of the picture.
+        u.press_picture(40, 20)
+        u.point_at(30, 10)
+        u.lift_picture(30, 10)
+        let marks = u.viewer.marks_here()
+        assert marks.len() == 2 && marks[0].text == "too small" && !marks[0].is_zone() && marks[1].is_zone()
+        assert zone_of(marks[1], u.viewer.room) == area(20, 5, 11, 11)
+        u.keep_note()
+        // Inside the rectangle, then on the number.
+        u.press_picture(35, 15)
+        u.lift_picture(35, 15)
+        assert u.viewer.marks_here().len() == 1 && u.app.modal.stage == ""
+        u.press_picture(15, 7)
+        u.lift_picture(15, 7)
+        assert u.viewer.marks_here().len() == 0
+        u.restore_mark()
+        u.restore_mark()
+        assert u.viewer.marks_here() == marks
+        // By key: a corner, the other, and Escape lets go of a corner only.
+        u.viewer.spot = (0, 0)
+        let _ = u.run_viewer("frame-picture-zone", "", "")
+        let _ = u.run_viewer("close-picture", "", "")
+        assert u.app.modal.kind is .Picture && u.viewer.corner is .None
+        let _ = u.run_viewer("frame-picture-zone", "", "")
+        u.move_spot("right", 4)
+        u.mark_here()
+        assert zone_of(u.viewer.marks_here()[2], u.viewer.room) == area(0, 0, 5, 1)
+    } }
+}
+
+test "a dialog's shade darkens text and surfaces and takes pictures away" {
+    let c = canvas(10, 2)
+    c.page = 0x808080
+    c.fill(area(0, 0, 10, 2), aimux.theme.solid(0x404040))
+    let _ = c.styled(0, 0, 3, "abc", terminal.style_full(terminal.hex_color(0xffffff), terminal.hex_color(0x404040), PLAIN))
+    let _ = c.styled(4, 0, 1, "\u{10eeee}\u{305}\u{305}", terminal.style_full(terminal.hex_color(7), terminal.hex_color(0x404040), PLAIN))
+    c.shade(area(0, 0, 10, 1), aimux.theme.solid(0xffffff))
+    assert terminal.cell_style(c.grid, 0, 0).bg == terminal.hex_color(0x202020) && terminal.cell_style(c.grid, 0, 1).bg == terminal.hex_color(0x404040)
+    assert terminal.unpack_glyph(terminal.cell(c.grid, 0, 0).a) == 97 && terminal.unpack_glyph(terminal.cell(c.grid, 4, 0).a) == 32
+}

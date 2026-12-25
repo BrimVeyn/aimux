@@ -1,0 +1,175 @@
+/// Editing JSON values in place, keeping every member this build does not know.
+namespace aimux.json
+
+/// The keys and values of an object, for building one: `obj().text("id", id).done()` reads poorly
+/// next to `let v = obj(); set_text(mut v, "id", id)`, which is what callers write.
+pub fn obj() -> std.json.Value { std.json.object().finish() }
+
+pub fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+pub fn boolean(b: bool) -> std.json.Value { .Bool { value: b } }
+
+pub fn int(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+
+/// A number as JavaScript prints it: whole ones without a fraction.
+pub fn num(n: f64) -> std.json.Value {
+    if std.f64.floor(n) == n && n > -9007199254740992.0 && n < 9007199254740992.0 {
+        std.json.Value.from_i64(n.to_i64())
+    } else {
+        std.json.Value.from_f64(n)
+    }
+}
+
+pub fn text_or_null(s: Option<str>) -> std.json.Value {
+    if s is .Some(v) { text(v) } else { .Null }
+}
+
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value {
+    let Vec { items: inner } = move items
+    .List { items: move inner }
+}
+
+pub fn texts(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for s in items { out.push(text(s)) }
+    list(move out)
+}
+
+/// The members of an object, taken apart; none for anything else.
+pub fn into_members(move v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { out.push((keys[i].clone(), values[i].clone())) }
+    }
+    out
+}
+
+pub fn from_members(members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for m in members { o.push(m.0, m.1) }
+    o.finish()
+}
+
+/// Sets a member where it stands, or adds it at the end.
+pub fn set(mut v: std.json.Value, key: str, move value: std.json.Value) {
+    let old = std.mem.replace(mut v, .Null)
+    match move old {
+        .Object { keys, values } => {
+            let ks: Vec<str> = Vec { items: move keys }
+            let vs: Vec<std.json.Value> = Vec { items: move values }
+            let at = ks.len()
+            for i in 0..ks.len() {
+                if ks[i] == key { at = i }
+            }
+            if at < ks.len() {
+                vs[at] = move value
+            } else {
+                ks.push(key.clone())
+                vs.push(move value)
+            }
+            let Vec { items: ki } = move ks
+            let Vec { items: vi } = move vs
+            v = .Object { keys: move ki, values: move vi }
+        }
+        other => { v = from_members([(key.clone(), move value)]); let _ = other }
+    }
+}
+
+pub fn remove(mut v: std.json.Value, key: str) {
+    let old = std.mem.replace(mut v, .Null)
+    match move old {
+        .Object { keys, values } => {
+            let ks: Vec<str> = []
+            let vs: Vec<std.json.Value> = []
+            for i in 0..keys.len() {
+                if keys[i] == key { continue }
+                ks.push(keys[i].clone())
+                vs.push(values[i].clone())
+            }
+            let Vec { items: ki } = move ks
+            let Vec { items: vi } = move vs
+            v = .Object { keys: move ki, values: move vi }
+        }
+        other => { v = move other }
+    }
+}
+
+/// `undefined` in JavaScript terms: a `None` leaves no member behind.
+pub fn set_opt(mut v: std.json.Value, key: str, value: Option<std.json.Value>) {
+    match value {
+        .Some(x) => set(mut v, key, x.clone()),
+        .None => { if v.get_view(key) is .Some(_) { remove(mut v, key) } }
+    }
+}
+
+pub fn set_text(mut v: std.json.Value, key: str, value: str) { set(mut v, key, text(value)) }
+
+pub fn set_opt_text(mut v: std.json.Value, key: str, value: Option<str>) {
+    match value {
+        .Some(s) => set(mut v, key, text(s)),
+        .None => { if v.get_view(key) is .Some(_) { remove(mut v, key) } }
+    }
+}
+
+pub fn has(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(_) }
+
+pub fn get_text(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(x) { x.as_str() } else { .None }
+}
+
+/// The text itself, or nothing for any other value.
+pub fn shown_text(v: std.json.Value) -> str { v.as_str() ?? "" }
+
+pub fn get_bool(v: std.json.Value, key: str) -> Option<bool> {
+    if v.get_view(key) is .Some(x) { x.as_bool() } else { .None }
+}
+
+pub fn get_num(v: std.json.Value, key: str) -> Option<f64> {
+    if v.get_view(key) is .Some(x) && x.is_number() { x.as_f64() } else { .None }
+}
+
+/// The member itself, `Null` when there is none.
+pub fn get(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(x) { x.to_owned() } else { .Null }
+}
+
+/// The elements of a list; none for anything else.
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(x) { out.push(x.to_owned()) }
+    }
+    out
+}
+
+/// `JSON.stringify(v, null, 2)` and a final newline: how every catalog is written.
+pub fn pretty(v: std.json.Value) -> str {
+    let out = std.json.encode_pretty_with(v, std.json.PrettyOptions { max_output: 1073741824 })
+    out.push("\n")
+    out
+}
+
+/// Why JSON text is not a value, in one line.
+pub fn problem(b: std.json.Bad, src: str) -> str { b.format_in(std.bytes.of_str(src).view_of()) }
+
+/// Reads and parses a file. `Err` carries the reason in words.
+pub fn read_file(path: str) -> Result<std.json.Value, str> needs { std.sys.Fs } {
+    try {
+        let raw = std.sys.Fs.read_text(path)?
+        .Ok(std.json.Value.parse(raw)?)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(aimux.files.why(kind)),
+        std.Malformed { .. } => .Err("not UTF-8"),
+        std.json.Bad { .. } => .Err("not valid JSON"),
+    }
+}
+
+/// What a file holds now, for its next version to start from, so that members this build does not know
+/// stay. An empty object when there is none, or when it is not `usable`: it is then set aside, and
+/// must not be written over if that fails.
+pub fn base_of(path: str, usable: |std.json.Value| -> bool) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !aimux.files.exists(path) { return obj() }
+    if read_file(path) is .Ok(v) && v.is_object() && usable(v) { return v.clone() }
+    aimux.files.set_aside(path)?
+    obj()
+}

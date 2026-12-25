@@ -1,0 +1,165 @@
+/// The terminal panes.
+namespace aimux.ui
+
+pub fn Ui.draw_panes(mut u: Ui, r: aimux.state.Rect) {
+    if r.w <= 0 || r.h <= 0 { return }
+    let tree = u.app.shown_tree()
+    if tree is .Some(t) {
+        for (tab, at) in t.rects(r) { u.draw_pane(tab, at) }
+        for b in t.boundaries(r) { u.canvas.spot(seam(b), .Seam { edge: b.clone() }) }
+    } else {
+        u.draw_empty(r)
+    }
+    // The bar's edge can also be grabbed from this side.
+    if u.app.bars.left.columns() > 0 { u.canvas.spot(area(r.x, r.y, 1, r.h), .Edge { side: .Left }) }
+}
+
+/// The two columns or rows of padding on either side of a boundary.
+priv fn seam(b: aimux.state.Boundary) -> aimux.state.Rect {
+    if b.axis is .Vertical { area(b.at - 1, b.bounds.y, 2, b.bounds.h) } else { area(b.bounds.x, b.at - 1, b.bounds.w, 2) }
+}
+
+priv fn Ui.draw_empty(mut u: Ui, r: aimux.state.Rect) {
+    let p = u.palette()
+    let project = (u.project().map { move it => it.name.clone() }) ?? ""
+    let workspace = (u.app.active_workspace().map { move it => it.name.clone() }) ?? ""
+    let bits: Vec<Bit> = [bit(project, p.text)]
+    if workspace != "" && workspace != project {
+        bits.push(bit(" / ", p.muted))
+        bits.push(bit(workspace, p.text))
+    }
+    let y = r.y + (r.h - 4) / 2
+    let w = width_of(bits)
+    u.canvas.line(middle(r, w), y, w, Line { bits: move bits })
+    let _ = u.canvas.text(middle(r, 7), y + 1, 7, "No tabs", p.muted, PLAIN)
+    let button = area(middle(r, 16), r.y + (r.h - 3) / 2 + 3, 17, 1)
+    u.canvas.fill(button, p.primary)
+    let _ = u.canvas.text(button.x + 2, button.y, 13, "New assistant", p.on_primary, PLAIN)
+    u.canvas.spot(button, .NewTab)
+}
+
+/// A program's colour on the host. The 256 palette is the host's own.
+priv fn host_color(c: aimux.ipc.Color, unset: terminal.Color) -> terminal.Color {
+    match c {
+        .Default => unset,
+        .Rgb { r, g, b } => terminal.rgb(r, g, b),
+        .Indexed { index } => terminal.palette(index),
+    }
+}
+
+priv fn surface(ink: aimux.theme.Ink) -> terminal.Color { if ink.is_clear() { .Default } else { terminal.hex_color(ink.rgb()) } }
+
+priv fn Ui.draw_pane(mut u: Ui, tab: str, r: aimux.state.Rect) {
+    let p = u.palette()
+    let inner = r.inset(1, 1)
+    u.canvas.spot(r, .Pane { tab: tab.clone() })
+    u.panes.push(Drawn { tab: tab.clone(), area: inner })
+    let .Some(i) = u.app.tab_index(tab) else { return }
+    let here = u.app.active == .Some(tab.clone())
+    terminal.push_clip(mut u.canvas.grid, u.canvas.within(inner))
+    u.draw_screen(i, inner, here && u.app.focus is .Insert && !u.app.modal.is_open())
+    u.draw_links(tab, i, inner)
+    terminal.pop_clip(mut u.canvas.grid)
+
+    let problem = u.app.tabs[i].error.clone() ?? ""
+    if u.app.tabs[i].restart is .Some(choice) {
+        let title = u.app.tabs[i].title.clone()
+        let lines: Vec<Line> = [line(title, p.text)]
+        let width = std.num.min(48, inner.w)
+        for l in paragraph(if problem != "" { problem } else { "Session ended" }, p.muted, width - 4) { lines.push(l.clone()) }
+        lines.push(blank())
+        let restore: Spot = .Restart { tab: tab.clone(), choice: .Restore }
+        let close: Spot = .Restart { tab: tab.clone(), choice: .Close }
+        lines.push(choices(p, [("Restore", restore), ("Close", close)], if choice is .Restore { 0 } else { 1 }))
+        let keys = here && !u.app.modal.is_open() && u.app.focus is .Navigation | .Insert
+        u.draw_sheet(r, width, lines, if keys { "restart-prompt" } else { "" })
+        return
+    }
+    let lines: Vec<Line> = []
+    if u.app.tabs[i].status is .Disconnected {
+        lines.push(line(if u.app.tabs[i].asleep {
+            "Restored snapshot. Resumes when focused."
+        } else {
+            "Restored snapshot. Press Ctrl+r to restart this tab."
+        }, p.warning))
+    }
+    if problem != "" { for l in paragraph(problem, p.error, r.w) { lines.push(l.clone()) } }
+    for n in 0..lines.len() {
+        let y = r.y + r.h - lines.len().to_i64() + n.to_i64()
+        let w = std.num.min(r.w, width_of(lines[n].bits))
+        u.canvas.fill(area(r.x, y, w, 1), p.background)
+        u.canvas.line(r.x, y, w, lines[n])
+    }
+}
+
+/// The program's cells. `typing` puts the host's own cursor in this pane.
+pub fn Ui.draw_screen(mut u: Ui, i: u64, r: aimux.state.Rect, typing: bool) {
+    let p = u.palette()
+    let page = surface(p.background)
+    let text = terminal.hex_color(p.text.rgb())
+    let .Some(screen) = u.app.tabs[i].screen.clone() else {
+        let shown = if u.app.tabs[i].buffer.len() > 0 { u.app.tabs[i].buffer.clone() } else { "Waiting for project output..." }
+        let y = r.y
+        for l in shown.split("\n") {
+            if y >= r.y + r.h { break }
+            let _ = u.canvas.text(r.x, y, r.w, l, p.text, PLAIN)
+            y += 1
+        }
+        return
+    }
+    if u.recolors {
+        let tab = u.app.tabs[i].id.clone()
+        screen.lines = u.recolored(tab, screen.lines)
+    }
+    let row = screen.cursor_row ?? -1
+    let col = screen.cursor_col ?? -1
+    let hard = typing && u.app.tabs[i].status is .Running && screen.cursor_visible && row >= 0
+        && row < screen.lines.len().to_i64() && row < r.h && col >= 0 && col < r.w
+    if hard { terminal.set_cursor(mut u.canvas.grid, (r.x + col).to_u64(), (r.y + row).to_u64(), true) }
+
+    let chosen: Option<aimux.input.Span> = .None
+    if u.selection is .Some(s) && s.shown && s.tab == u.app.tabs[i].id { chosen = .Some(s.span) }
+    for n in 0..screen.lines.len() {
+        let y = r.y + n.to_i64()
+        if y >= r.y + r.h { break }
+        let x = r.x
+        for s in screen.lines[n].spans {
+            if x >= r.x + r.w { break }
+            let fg = host_color(s.fg, text)
+            let bg = host_color(s.bg, page)
+            if s.cursor && !hard {
+                let ink = if s.bg is .Default { terminal.hex_color(p.on_primary.rgb()) } else { bg }
+                bg = fg
+                fg = ink
+            }
+            let attr = PLAIN
+            if s.bold { attr = terminal.attr_with(attr, BOLD) }
+            if s.italic { attr = terminal.attr_with(attr, terminal.ATTR_ITALIC) }
+            if s.underline { attr = terminal.attr_with(attr, terminal.ATTR_UNDERLINE) }
+            x += u.canvas.styled(x, y, r.x + r.w - x, s.text, terminal.style_full(fg, bg, attr))
+        }
+        if chosen is .Some(span) {
+            if span.columns(screen.viewport_y + n.to_i64(), x - r.x) is .Some((from, to)) {
+                u.canvas.restyle(area(r.x + from, y, to - from, 1), terminal.style_fg_bg(surface(p.on_primary), surface(p.primary)))
+            }
+        }
+    }
+    if u.app.tabs[i].status is .Running { u.fill_rows(i, screen, r) }
+    if u.app.tabs[i].status is .Running { u.draw_pictures(u.app.tabs[i].id.clone(), screen, r) }
+}
+
+/// Redraws cells already there in one style.
+priv fn Canvas.restyle(mut c: Canvas, r: aimux.state.Rect, style: terminal.Style) {
+    let at = c.within(r)
+    for y in at.y..at.y + at.h {
+        for x in at.x..at.x + at.w {
+            let cell = terminal.cell(c.grid, x.to_u64(), y.to_u64())
+            let glyph = terminal.unpack_glyph(cell.a)
+            let a = terminal.pack_cell_a(glyph, style.attr, terminal.unpack_width(cell.a))
+            let _ = terminal.put_lanes(mut c.grid, y.to_u64(), x.to_u64(), [a], [terminal.pack_cell_b(style.fg, style.bg)])
+        }
+    }
+}
+
+/// Where something `w` wide starts to be centred.
+priv fn middle(r: aimux.state.Rect, w: i64) -> i64 { r.x + std.num.max(0, (r.w - w) / 2) }

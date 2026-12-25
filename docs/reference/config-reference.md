@@ -1,680 +1,442 @@
 ---
 title: Config Reference
-description: Exhaustive reference for the @brimveyn/aimux-config surface.
+description: Every key of aimux.toml, its type, its default and what it does.
 ---
 
-# `@brimveyn/aimux-config` Reference
+# Config Reference
 
-This is the exhaustive reference for the public configuration surface used by
-`aimux`.
+aimux reads one file you write by hand:
 
-## Entry Points
-
-Package name:
-
-```ts
-@brimveyn/aimux-config
+```text
+~/.config/aimux/<profile>/aimux.toml
 ```
 
-Primary exports:
+It is [TOML](https://toml.io). Every key is optional, and so is the file. It is read when aimux
+starts; after a change, start aimux again (and run `aimux restart-daemon` for `auto_rename`).
 
-- `defineConfig`
-- `actions`
-- `themes`, `THEMES`, `THEME_IDS`
-- `GroupBuilder`, `KeymapBuilder`, `ModeBindingBuilder`
-- `getDefaultKeymapConfig`
-- `resolveConfig`
-- public types for config, state, and tooling
+`aimux doctor` checks the file. It names the line of a wrong value, a misspelt key or an unknown
+action, and suggests the nearest one that exists. What is wrong keeps its default; the rest of the
+file still counts. Only a file that is not valid TOML is ignored as a whole.
 
-Additional export:
+Most keys also have a row in the [settings screen](../guide/settings.md), which writes to
+`aimux.json`. When both give a value, `aimux.toml` wins at every start. The one exception is the
+theme: what you last picked in the app wins over `theme.initial_id` and `theme.initial_mode`.
 
-```ts
-@brimveyn/aimux-config/backends
+## A whole file
+
+```toml
+snippet_trigger_char = ";"
+
+[theme]
+initial_id = "tokyonight"
+initial_mode = "dark"
+
+[project_bar]
+initial_visible = true
+
+[git_pane]
+initial_file_list_mode = "tree"
+initial_diff_mode_ratio = 0.3
+icons.enabled = false
+
+[status_bar]
+separator = "round"
+
+[status_bar.ai_usage]
+enabled = true
+tools = ["claude"]
+
+[auto_commit]
+enabled = true
+
+[auto_rename]
+branch_instructions = "Start with the ticket id: ABC-123/short-subject"
+
+[external_editor]
+command = "zed"
+
+[keymaps]
+leader = "<C-a>"
+
+[keymaps.navigation]
+"<C-g>" = "project-picker"
+"<leader>n" = { action = "new-tab", desc = "New tab" }
+"dd" = false
+
+[[snippets]]
+name = "Branch"
+trigger = "br"
+text = "I'm on the {{branch}} branch."
 ```
-
-## Top-level Config Object
-
-```ts
-defineConfig({
-  theme?: {
-    initialMode?: 'light' | 'dark'
-    paletteOverrides?: Partial<AimuxPalette>
-  }
-  keymaps?: (k: KeymapBuilderApi) => KeymapBuilderApi
-  backends?: Record<string, BackendConfig>
-  sidebar?: SidebarConfig
-  projectBar?: ProjectBarConfig
-  gitPane?: GitPaneConfig
-  hooks?: HooksConfig
-  snippets?: SnippetDef[]
-  snippetTriggerChar?: string
-  autoCommit?: Partial<AutoCommitConfig>
-  autoRename?: Partial<AutoRenameConfig>
-  multiRepo?: Partial<MultiRepoConfig>
-  statusBar?: StatusBarConfig
-})
-```
-
-## Support Matrix
-
-Most of these fields also have a row in the in-app settings screen (`<Leader>,`),
-which writes to `aimux.json`. This file is read at every launch and wins over it:
-a field declared here comes back on the next start, and the row says so. See
-`../guide/settings.md`.
-
-| Field                | Status             | Notes                                                                                                                   |
-| -------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `keymaps`            | Supported          | Fully resolved and registered by the app                                                                                |
-| `projectBar`         | Supported          | Startup overrides; if set, these values reapply on every launch and beat `aimux.json`                                   |
-| `gitPane`            | Supported          | Content prefs only; placement moved to the app-managed `bars` state                                                     |
-| `theme`              | Supported          | `theme.initialMode` is a startup override; persisted `aimux.json.themeId` still wins                                    |
-| `backends`           | Typed surface only | Resolved by the config package, but current runtime wiring is deferred                                                  |
-| `sidebar`            | Ignored            | Superseded by the app-managed `bars` state; kept so old config files still typecheck                                    |
-| `hooks`              | Typed surface only | Type exists; runtime use is not currently wired                                                                         |
-| `snippets`           | Supported          | Config-pinned snippets are merged into the runtime catalog at boot; read-only in the picker. See `../guide/snippets.md` |
-| `snippetTriggerChar` | Supported          | Single-character prefix for inline snippet triggers (default `:`). See `../guide/snippets.md`                           |
-| `autoCommit`         | Supported          | AI-written commit messages. Disabled by default; see `../guide/git-mode.md#auto-commit`                                 |
-| `autoRename`         | Supported          | Renames new assistant tabs from their first prompt. Enabled by default; see `../guide/projects.md#automatic-tab-names`  |
-| `multiRepo`          | Supported          | Aggregates nested sub-repos into one git panel. Enabled by default; see `../guide/git-mode.md#multi-repo-projects`      |
-| `statusBar`          | Supported          | Hosts the `aiUsage` sub-block (AI usage indicator) and the `separator` glyph style for the bottom status bar            |
-| `workspaceTemplates` | Removed            | Superseded by the per-project setup script. See `../guide/workspaces.md#setup-script`                                   |
-
-## `defineConfig`
-
-`defineConfig(config)` is the authoring helper for user config files.
-
-Use it in:
-
-- `~/.config/aimux/<profile>/aimux.config.ts`
-- `~/.config/aimux/<profile>/aimux.config.js`
-
-It is a typed pass-through helper, not a runtime loader by itself.
-
-## `keymaps`
-
-Status: `Supported`
-
-Type:
-
-```ts
-keymaps?: (k: KeymapBuilderApi) => KeymapBuilderApi
-```
-
-Use this field to customize keybindings.
-
-Builder methods:
-
-- `leader(key)`
-- `timeout(ms)`
-- `mode(id | ids[], configure)`
-
-Mode builder methods:
-
-- `map(keys, action, description?)`
-- `unmap(keys)`
-- `group(prefix, name, configure)`
-- `passthrough()`
-
-Important runtime facts:
-
-- shipped default leader is `<C-w>`
-- shipped default timeout is `300`
-- repeated `.mode()` calls merge
-- same-key user bindings override earlier ones
-- `unmap()` removes defaults by exact key string
-- array mode definitions apply to every listed mode
-
-See `../guide/keymaps.md` for notation and merge semantics.
-
-Plugin declarations accept `enabled`, `config`, and `keymaps`:
-
-```ts
-plugins: [
-  {
-    id: 'aimux-examples.pulse',
-    enabled: true,
-    config: { days: 30 },
-    keymaps: { open: '<leader>u', close: null },
-  },
-]
-```
-
-Each keymap key is the contribution's stable `id` (or its `action` when `id`
-is omitted). `null` explicitly unbinds it. The hand-written file outranks the
-registry written by the UI and CLI.
-
-## `projectBar`
-
-Status: `Supported`
-
-Type:
-
-```ts
-projectBar?: {
-  initialVisible?: boolean
-}
-```
-
-Runtime behavior:
-
-- consumed during app initialization
-- used as a higher-priority source than `aimux.json.projectBarVisible`
-- reapplied on every launch while this config entry remains set
-
-Example:
-
-```ts
-export default defineConfig({
-  projectBar: {
-    initialVisible: true,
-  },
-})
-```
-
-## `gitPane`
-
-Status: `Supported`
-
-Type:
-
-```ts
-interface GitPaneConfig {
-  initialDiffModeRatio?: number // 0..1, clamped to [0.2, 0.8]
-  initialFileListMode?: 'tree' | 'flat'
-  initialTreeCompaction?: boolean
-  path?: GitPanePathConfig
-  diffCount?: GitPaneDiffCountConfig
-  icons?: GitPaneIconsConfig
-  prefetchRadius?: number
-}
-
-type GitPanePathConfig = { enabled: false } | { enabled: true; pathFn?: (path: string) => string }
-
-type GitPaneDiffCountConfig = { enabled: boolean }
-
-type GitPaneIconsConfig = { enabled: boolean }
-```
-
-Runtime behavior:
-
-- Placement (`initialMode`, `initialPosition`, `initialRatio`, `initialVisible`)
-  moved to the bars layout — see [`bars`](#bars). Those fields are still
-  accepted so existing config files typecheck, but they are ignored.
-- `initialDiffModeRatio` controls the file-list width while you are in
-  full-screen git diff mode.
-- `initialFileListMode` controls whether the git file list renders as a folder
-  tree or as a flat list.
-- `initialTreeCompaction` controls whether tree mode collapses unary directory
-  chains at startup.
-- `path.enabled: false` hides the directory part of each file path, showing
-  only the basename. When `enabled: true`, an optional `pathFn` rewrites the
-  path before rendering (e.g. stripping a prefix).
-- `diffCount.enabled: false` hides the `+added / −removed` column.
-- `icons.enabled: false` drops the Nerd Font glyph beside each file and folder
-  (the folders get `▸`/`▾` back) — for a terminal font without them, where they
-  draw as boxes. Also a toggle in Settings › Git.
-- `prefetchRadius` is a regular config knob, not a persisted pane-state field.
-- The `initial*` fields are startup overrides. Current runtime pane state is
-  still persisted in `aimux.json`, but typed config values take precedence on
-  every launch when present.
-
-Example:
-
-```ts
-export default defineConfig({
-  gitPane: {
-    initialDiffModeRatio: 0.3,
-    initialFileListMode: 'tree',
-    initialTreeCompaction: true,
-    path: {
-      enabled: true,
-      pathFn: (p) => p.replace(/^src\//, ''),
-    },
-    diffCount: { enabled: false },
-  },
-})
-```
-
-Legacy migration: config files written before `gitPane` existed stored
-`gitPanelVisible` / `gitPanelRatio` at the root of `aimux.json`. Those keys
-are read once on load and folded into the derived bars layout on the next
-save.
 
 ## `theme`
 
-Type:
+| Key                                        | Type                  | Default |                                                                                                 |
+| ------------------------------------------ | --------------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `theme.initial_id`                         | string                | `aimux` | The theme to start with until you pick one in the app. See [Themes](../guide/themes.md).        |
+| `theme.initial_mode`                       | `"dark"` or `"light"` | none    | Start on the dark or the light side of the theme, until you switch in the app.                  |
+| `theme.beta.experimental_syntax_highlight` | boolean               | `false` | Color Claude's code blocks with the aimux theme. See [Themes](../guide/themes.md).              |
+| `theme.beta.experimental_activity_sprites` | boolean               | `false` | Draw agent activity as small animations. See [Settings](../guide/settings.md#activity-sprites). |
+
+## `project_bar`
+
+| Key                           | Type    | Default             |                                        |
+| ----------------------------- | ------- | ------------------- | -------------------------------------- |
+| `project_bar.initial_visible` | boolean | as you last left it | Show or hide the bar with the tabs at start. |
+
+## `git_pane`
+
+| Key                                | Type                 | Default             |                                                                                   |
+| ---------------------------------- | -------------------- | ------------------- | --------------------------------------------------------------------------------- |
+| `git_pane.initial_file_list_mode`  | `"tree"` or `"flat"` | as you last left it | How the file list is laid out at start.                                           |
+| `git_pane.initial_tree_compaction` | boolean              | as you last left it | Join folders that hold a single folder.                                           |
+| `git_pane.initial_diff_mode_ratio` | 0.05 to 0.95         | as you last left it | Share of the width the file list takes in git mode.                               |
+| `git_pane.path.enabled`            | boolean              | `true`              | Show the folder of each file, not only its name.                                  |
+| `git_pane.diff_count.enabled`      | boolean              | `true`              | Show the lines added and removed beside each file.                                |
+| `git_pane.icons.enabled`           | boolean              | `true`              | Nerd Font icons for files and folders. Turn off when your font lacks them.        |
+| `git_pane.prefetch_radius`         | 0 to 50              | `5`                 | How many diffs to load ahead on either side of the selected file. `0` loads none. |
+| `git_pane.log_count`               | 1 to 5000            | `200`               | How many commits the [git log](../guide/git-mode.md#git-log) reads.               |
+| `git_pane.log_merges`              | boolean              | `true`              | Whether merge commits are among them.                                             |
+| `git_pane.log_lines`               | 1 to 10000           | `500`               | The lines the log keeps of one commit's text and files.                           |
 
-```ts
-theme?: {
-  initialMode?: 'light' | 'dark'
-  paletteOverrides?: Partial<AimuxPalette>
-}
-```
+Where the git pane sits is not configured here: move it with the right-click menu, and aimux keeps
+the arrangement in `aimux.json`.
+
+## `captures`
 
-`theme.initialMode` picks the built-in light or dark family when there is no
-persisted `aimux.json.themeId`.
+Screenshots and recordings to show to an assistant; see [Sharing images](../guide/sharing-images.md).
 
-`theme.paletteOverrides` customizes the active palette at startup and applies to
-the resolved runtime theme regardless of whether the base theme came from
-persisted state or from `initialMode`.
+| Key                 | Type    | Default                     |                                                                                                                                                   |
+| ------------------- | ------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `captures.shortcut` | string  | `"Control+Option+S"`        | macOS: captures from any application, for the assistant last in front. `""` turns it off. On Linux, bind `aimux capture` in your desktop instead. |
+| `captures.offer`    | boolean | `true`                      | Offer a screenshot or a recording when the system saves one.                                                                                      |
+| `captures.folder`   | string  | where the system saves them | Where to look for them. All the pictures and recordings in a folder named here count.                                                             |
+| `captures.conversation` | boolean | `true`                      | Show the pictures of Claude's tools between the lines of its classic screen. Takes `integrations.claude_hooks`. |
 
-```ts
-import { defineConfig } from '@brimveyn/aimux-config'
+## `panes`
 
-export default defineConfig({
-  theme: {
-    initialMode: 'dark',
-    paletteOverrides: {
-      primary: '#7dd3fc',
-      warning: '#fbbf24',
-    },
-  },
-})
-```
+| Key              | Type    | Default |                                                                                                                                                                                |
+| ---------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `panes.pictures` | boolean | `true`  | Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, and not tmux. A Claude that is already running notices a change when it is restarted. |
 
-See [`../guide/themes.md`](../guide/themes.md) for runtime picker behavior and
-palette override guidance.
+## `status_bar`
+
+| Key                                      | Type                                                 | Default               |                                                                                           |
+| ---------------------------------------- | ---------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------- |
+| `status_bar.hints`                       | boolean                                              | `true`                | The second row, listing the keys of the current mode.                                     |
+| `status_bar.separator`                   | `"arrow"`, `"round"`, `"slant"`, `"flame"`, `"none"` | `"arrow"`             | The glyph between sections. All but `"none"` need a Nerd Font or a Powerline font.        |
+| `status_bar.ai_usage.enabled`            | boolean                                              | `false`               | The [AI usage indicator](../guide/ai-usage-indicator.md). Off, nothing is asked anywhere. |
+| `status_bar.ai_usage.tools`              | list of `"claude"`, `"codex"`                        | `["claude", "codex"]` | Which to ask and show.                                                                    |
+| `status_bar.ai_usage.poll_seconds`       | 180 to 3600                                          | `180`                 | Seconds between two requests. Claude's endpoint refuses anything faster.                  |
+| `status_bar.ai_usage.claude_plan`        | `"auto"`, `"pro"`, `"max5"`, `"max20"`               | `"auto"`              | Reserved: accepted, and without effect.                                                   |
+| `status_bar.ai_usage.codex_weekly_limit` | number                                               | none                  | Reserved: accepted, and without effect.                                                   |
 
-Precedence at startup: persisted `aimux.json.themeId` (if still known) →
-`theme.initialMode` → built-in dark fallback. `paletteOverrides` applies on top
-of the chosen base theme.
+## `auto_commit`
 
-## `backends`
+Generated commit messages; see [Git mode](../guide/git-mode.md#auto-commit).
 
-Status: `Typed surface only`
+| Key                              | Type            | Default                                               |                                                   |
+| -------------------------------- | --------------- | ----------------------------------------------------- | ------------------------------------------------- |
+| `auto_commit.enabled`            | boolean         | `false`                                               | Offer a generated message in the commit window.   |
+| `auto_commit.timeout_ms`         | 10000 to 300000 | `60000`                                               | How long the assistant may take, in milliseconds. |
+| `auto_commit.models.<assistant>` | string          | `claude-haiku-4-5` for claude, `gpt-5-mini` for codex | The model that writes it, by assistant id.        |
+
+## `auto_rename`
 
-Type:
+Names for tabs and workspaces, from your first prompt; see
+[Projects](../guide/projects.md#automatic-tab-names). The daemon reads these: run
+`aimux restart-daemon` after a change. Your tabs stay.
 
-```ts
-backends?: Record<string, BackendConfig>
-```
+| Key                               | Type          | Default                                               |                                                                                        |
+| --------------------------------- | ------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `auto_rename.enabled`             | boolean       | `true`                                                | Off, no prompt is sent anywhere to be named.                                           |
+| `auto_rename.settle_ms`           | 0 to 10000    | `2500`                                                | Quiet time before a name is asked for, so that several opening messages make one name. |
+| `auto_rename.min_prompt_words`    | 1 to 20       | `3`                                                   | Shorter prompts are answers to a dialog, and are ignored.                              |
+| `auto_rename.max_attempts`        | 1 to 10       | `3`                                                   | Failures before the name is made from the prompt's own words.                          |
+| `auto_rename.timeout_ms`          | 5000 to 60000 | `15000`                                               | How long the assistant may take, in milliseconds.                                      |
+| `auto_rename.branch_instructions` | string        | empty                                                 | Your own rules for generated branch names. See [Workspaces](../guide/workspaces.md).   |
+| `auto_rename.models.<assistant>`  | string        | `claude-haiku-4-5` for claude, `gpt-5-mini` for codex | The model that names, by assistant id.                                                 |
 
-`BackendConfig`:
+The first prompt goes to the tab's own assistant as one more model request. Turn this off if prompts
+must not leave the interactive session.
 
-```ts
-interface BackendConfig {
-  command: string
-  args?: string[]
-}
-```
+## `ready_to_test`
 
-Notes:
+| Key                     | Type    | Default |                                                                                    |
+| ----------------------- | ------- | ------- | ---------------------------------------------------------------------------------- |
+| `ready_to_test.enabled` | boolean | `true`  | Mark a tab whose last turn changed files. See [Ready to test](../guide/ready-to-test.md). |
 
-- the config package resolves this field
-- helper functions such as `claudeBackend()`, `codexBackend()`, and `kimiBackend()` are exported
-- the helper module explicitly documents runtime wiring as deferred
+## `multi_repo`
 
-Do not present this as a fully working runtime backend override surface today.
+Repositories nested in a project, shown as one; see
+[Git mode](../guide/git-mode.md#multi-repo-projects).
 
-## `bars`
+| Key                    | Type    | Default |                                                                    |
+| ---------------------- | ------- | ------- | ------------------------------------------------------------------ |
+| `multi_repo.enabled`   | boolean | `true`  | Look for them.                                                     |
+| `multi_repo.max_depth` | 1 to 5  | `1`     | How many levels below the project to look. `1` is its own folders. |
 
-Status: `Runtime state, not typed config`
+## `external_editor`
 
-The left and right bars — and which widgets sit in each — are app-managed state
-persisted in `aimux.json` under `bars`, not something you declare in
-`aimux.config.ts`:
+What opens a file from the git pane, the snippet picker and the setup widget.
 
-```ts
-interface PersistedBars {
-  left: PersistedBar
-  right: PersistedBar
-}
+| Key                        | Type                       | Default                   |                                                                                                                                                                                  |
+| -------------------------- | -------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `external_editor.command`  | string                     | `$VISUAL`, then `$EDITOR` | The program.                                                                                                                                                                     |
+| `external_editor.kind`     | `"auto"`, `"gui"`, `"tui"` | `"auto"`                  | Whether it opens a window of its own (`gui`) or needs a terminal (`tui`).                                                                                                        |
+| `external_editor.args`     | list of strings            | by program                | Its arguments. `{file}` and `{line}` are replaced.                                                                                                                               |
+| `external_editor.terminal` | list of strings            | none                      | The command that opens a window for a `tui` editor. `{cmd}` is replaced by the command to run in it, `{cwd}` by the folder. Without it, the editor borrows aimux's own terminal. |
 
-interface PersistedBar {
-  visible: boolean
-  width: number // cells, clamped to [18, 80]
-  widgets: { id: string; grow: number; visible: boolean }[] // ordered top → bottom
-}
-```
+## `integrations`
 
-Widget ids: `projects`, `git`. Move a widget between bars, reorder it, or
-hide it with the right-click menu on the widget. `<C-b>` toggles the left bar,
-`<Leader>B` the right one.
+| Key                         | Type    | Default |                                                                                                    |
+| --------------------------- | ------- | ------- | -------------------------------------------------------------------------------------------------- |
+| `integrations.claude_hooks` | boolean | `false` | Learn what Claude Code is doing from its hooks. See [Claude Code](../guide/claude-integration.md). |
 
-Config files written before bars existed are upgraded automatically from the
-old `sidebar` + `gitPane.mode`/`position` fields on first load.
+## `page_captures`
 
-## `hooks`
+A web page at several sizes; see [Sharing images](../guide/sharing-images.md#a-web-page-at-three-sizes).
 
-Status: `Typed surface only`
+| Key                     | Type   | Default                          |                                                             |
+| ----------------------- | ------ | -------------------------------- | ----------------------------------------------------------- |
+| `page_captures.sizes`   | string | `"390x844, 820x1180, 1440x900"`  | Width x height of each picture, six at most.                |
+| `page_captures.browser` | string | empty                            | The browser that takes them. Empty finds Chrome or its kin. |
 
-Type:
+## `web_picker`
 
-```ts
-interface HooksConfig {
-  onSessionCreate?: (session: { name: string; projectPath?: string }) => void | Promise<void>
-}
-```
-
-This is currently a typed API surface, not a documented runtime feature.
-
-## `snippets`
+| Key                  | Type    | Default |                                                                                                     |
+| -------------------- | ------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `web_picker.enabled` | boolean | `false` | Let the paired browser extension in. See [Web element picker](../guide/web-picker.md). |
 
-Status: `Supported`
+## `snippet_trigger_char` and `snippets`
 
-Type:
+`snippet_trigger_char` is one character, `":"` by default. Each `[[snippets]]` is a snippet you can
+use but not edit in the app; see [Snippets](../guide/snippets.md).
 
-```ts
-interface SnippetDef {
-  name: string
-  trigger?: string
-  text: string
-  vars?: Record<string, SnippetVar>
-}
-
-interface SnippetShellVar {
-  sh: string
-  timeout?: number // ms, default 5000
-  trim?: boolean // default true
-}
-
-type SnippetVar = SnippetShellVar
-```
-
-Runtime behavior:
-
-- snippets are loaded from `aimux-snippets.json` (user-edited, JSON catalog)
-- snippets declared in `aimux.config.ts` are merged into the runtime catalog
-  with id prefix `config:` and treated as read-only in the picker
-- `vars` are only honored on `config:` snippets — any `vars` field on a
-  user-catalog snippet is stripped on load (security: only the typed config
-  may declare shell execution)
-- a snippet whose `trigger` matches an inline-typed sequence expands the
-  `text` with `{{name}}` variable substitution and `$|` cursor placement
-
-See `../guide/snippets.md` for the full reference.
-
-## `snippetTriggerChar`
-
-Status: `Supported`
-
-Type:
-
-```ts
-/** Single-character prefix that opens an inline trigger. Default: `:`. */
-snippetTriggerChar?: string
-```
-
-A non-single-character value falls back to `:` at resolution time. See
-`../guide/snippets.md`.
-
-## `autoCommit`
-
-Status: `Supported`
-
-Type:
-
-```ts
-autoCommit?: {
-  enabled?: boolean                          // default: false
-  timeoutMs?: number                         // default: 60_000
-  models?: Partial<Record<string, string>>   // per-provider model override
-}
-```
-
-Controls the AI-assisted commit message flow surfaced in the commit modal
-(`c` in git mode). When `enabled: false` (the default), the `[ Auto-commit ]`
-button is hidden, `Ctrl+A` surfaces a status message pointing here, and no
-background request is ever made. When `enabled: true`:
-
-- A background driver watches the working tree and pre-generates a commit
-  message (Claude Haiku by default) whenever the tree stays stable for ~2 s.
-- The `[ Auto-commit ]` button and `Ctrl+A` inside the modal consume the
-  cached suggestion if ready, or show a loading overlay until it arrives.
-- Manual staging is respected: with files already staged, the generated
-  message (and the actual commit) only cover the staged set; with nothing
-  staged, `git add -A` is run before committing.
-
-Supported providers: `claude`, `codex`, `opencode`, `grok`, `kimi`. The active tab's
-assistant determines which CLI is invoked.
-
-Example:
-
-```ts
-export default defineConfig({
-  autoCommit: {
-    enabled: true,
-    models: {
-      claude: 'claude-haiku-4-5',
-      codex: 'gpt-5-mini',
-    },
-    timeoutMs: 60_000,
-  },
-})
-```
-
-See [`../guide/git-mode.md#auto-commit`](../guide/git-mode.md#auto-commit)
-for the full user-facing walkthrough.
-
-## `autoRename`
-
-Status: `Supported`
-
-```ts
-autoRename?: {
-  enabled?: boolean                          // default: true
-  timeoutMs?: number                         // default: 15_000
-  models?: Partial<Record<string, string>>   // per-provider model override
-  settleMs?: number                          // default: 2_500
-  maxAttempts?: number                       // default: 3
-  minPromptWords?: number                    // default: 3
-}
-```
-
-After the first prompt that actually describes work, aimux runs that same
-assistant's headless CLI in the background and replaces the default tab label
-with a concise title. Explicit `--title` values and manual renames are never
-overwritten.
-
-- `settleMs` — quiet period before generating. Prompts submitted inside the
-  window are folded into the same request, so a rapid "read X" / "now do Y"
-  opening produces one title covering both. `0` generates on the first prompt.
-- `minPromptWords` — prompts below this length are treated as dialog answers
-  and ignored, as are slash commands, `!` shell escapes and confirmations like
-  `y` or `1`. Ignoring a prompt costs nothing: the tab stays armed.
-- `maxAttempts` — how many generations may fail before aimux gives up on the
-  CLI and derives a title from the prompt text locally. Failures in between
-  (non-zero exit, timeout, unusable output) leave the tab armed, so the next
-  prompt tries again. A provider whose CLI is not installed skips straight to
-  the local title.
-
-The first prompt is sent to the configured provider as an additional model
-request. Disable this feature if prompts must not leave the interactive
-assistant process. Supported providers are `claude`, `codex`, `opencode`,
-`grok`, and `kimi`; plain terminals and custom providers are ignored.
-
-```ts
-export default defineConfig({
-  autoRename: {
-    enabled: true,
-    models: {
-      claude: 'claude-haiku-4-5',
-      codex: 'gpt-5-mini',
-    },
-  },
-})
-```
-
-The daemon reads this setting at startup. Run `aimux restart-daemon` after
-changing it; live PTYs remain owned by the terminal-manager.
-
-## `multiRepo`
-
-Status: `Supported`
-
-Type:
-
-```ts
-multiRepo?: {
-  enabled?: boolean // default: true
-  maxDepth?: number // default: 1 (direct children only)
-}
-```
-
-When a session's `projectPath` contains nested git repositories, aimux scans
-for them once per session and merges their status into a single aggregated
-git panel. In flat list mode each file is tagged with a short disambiguating
-prefix (1, 2, or more letters — extended only where names collide) so you can
-tell at a glance which sub-repo a file belongs to; in tree mode the regular
-path hierarchy is preserved. Within each section (staged / unstaged /
-untracked), files are grouped by repo before being sorted by path.
-
-- `enabled: true` (default) turns discovery on.
-- `maxDepth: 1` scans the direct children of `projectPath`. Set `2` to also
-  descend one level further for deeply nested layouts.
-- Discovery results are cached per `(projectPath, maxDepth)` — the scan runs
-  once per session.
-- Sub-repo commands (stage / unstage / discard / diff) are routed to each
-  file's originating repository automatically.
-- If `projectPath` is itself a git repo, its files appear first (no prefix)
-  and sub-repo files follow.
-
-Example:
-
-```ts
-export default defineConfig({
-  multiRepo: {
-    enabled: true,
-    maxDepth: 1,
-  },
-})
-```
-
-Set `enabled: false` to fall back to single-repo behaviour (no discovery, no
-prefix).
-
-## `statusBar`
-
-Status: `Supported`
-
-Type:
-
-```ts
-interface StatusBarConfig {
-  aiUsage?: AIUsageToolConfig
-  hints?: boolean // default true
-  separator?: 'arrow' | 'round' | 'slant' | 'flame' | 'none' // default 'arrow'
-}
-
-interface AIUsageToolConfig {
-  enabled?: boolean // default false; same switch as plugins: [{ id: 'aimux.ai-usage', enabled }]
-  tools?: Array<'claude' | 'codex'> // default ['claude', 'codex']
-  pollSeconds?: number // default 180; clamped to a minimum of 180 (Claude's endpoint rate-limits faster callers)
-  claudePlan?: 'auto' | 'pro' | 'max5' | 'max20' // default 'auto'; reserved
-  codexWeeklyLimit?: number // reserved
-}
-```
-
-Runtime behavior:
-
-- the indicator is the `aimux.ai-usage` plugin, and it ships off: until it is
-  switched on — here, in the Plugins drawer, or with `aimux plugin enable
-  aimux.ai-usage` — nothing is spawned, no keychain is read and no request is made
-- the indicator lives on the right side of the status bar and supports click to
-  open a details popover
-- Claude data comes from `api.anthropic.com/api/oauth/usage` using the
-  OAuth token stored in the macOS Keychain (`Claude Code-credentials`)
-- Codex data comes from `chatgpt.com/backend-api/wham/usage` using the OAuth
-  token stored in `~/.codex/auth.json`
-- all colors are pulled from the active theme palette; no hardcoded colors
-
-### `hints`
-
-The second row under the bar, listing the keybindings of the current mode. Set
-`false` to drop it — the bar becomes one line tall and the terminal gets the
-other one back. Also togglable from the settings screen (Status bar →
-Keybinding hints).
-
-### `separator`
-
-Powerline-style glyph rendered between the status bar sections (mode badge,
-session/path tile, AI usage tile, version tile). All non-`none` options require
-a nerd-font / powerline-capable font.
-
-| Value   | Right glyph | Left glyph | Codepoints                                           |
-| ------- | :---------: | :--------: | ---------------------------------------------------- |
-| `arrow` |             |            | U+E0B0 / U+E0B2                                      |
-| `round` |             |            | U+E0B4 / U+E0B6                                      |
-| `slant` |             |            | U+E0BC / U+E0BA                                      |
-| `flame` |             |            | U+E0C0 / U+E0C2                                      |
-| `none`  |      —      |     —      | (no glyph; sections snap via background colour only) |
-
-Resolved once at app startup and persisted for the session.
-
-See [`../guide/ai-usage-indicator.md`](../guide/ai-usage-indicator.md) for the
-full AI usage guide, field reference, and platform requirements.
-
-Example:
-
-```ts
-export default defineConfig({
-  statusBar: {
-    separator: 'round',
-    aiUsage: {
-      enabled: true,
-      pollSeconds: 180,
-      tools: ['claude', 'codex'],
-    },
-  },
-})
-```
-
-## `workspaceTemplates` — removed
-
-Workspace templates spawned a fixed set of tabs and split panes at workspace
-creation, each pane optionally prefilled with a command. They are gone.
-
-Their provisioning half — `send: 'bun install'` fired on a timer, with no exit
-code and no per-project scoping — is now a per-project **setup script**, which
-runs with the workspace as its working directory and reports its exit code. See
-`../guide/workspaces.md#setup-script`.
-
-Their layout half has no replacement: open the tabs and splits you want, or ask
-an assistant to.
-
-A config that still declares `workspaceTemplates` (or the older
-`worktreeTemplates`) does nothing. `aimux doctor` reports it, because an unknown
-key otherwise parses silently.
+| Key                            | Type    | Default  |                                                                   |
+| ------------------------------ | ------- | -------- | ----------------------------------------------------------------- |
+| `snippets.name`                | string  | required | What the picker calls it.                                         |
+| `snippets.text`                | string  | required | What it inserts, with `{{variables}}` and a `$\|` for the cursor. |
+| `snippets.trigger`             | string  | none     | Typed after the trigger character, it expands in place.           |
+| `snippets.vars.<name>.sh`      | string  | required | A shell command whose output replaces `{{name}}`.                 |
+| `snippets.vars.<name>.timeout` | number  | `5000`   | How long it may run, in milliseconds, 30000 at most.              |
+| `snippets.vars.<name>.trim`    | boolean | `true`   | Remove white space at the end of its output.                      |
+
+## `keymaps`
+
+| Key               | Type              | Default   |                                                                             |
+| ----------------- | ----------------- | --------- | --------------------------------------------------------------------------- |
+| `keymaps.leader`  | one key           | `"<C-w>"` | What `<leader>` stands for.                                                 |
+| `keymaps.timeout` | number above 0    | `300`     | How long the next key of a sequence may take, in milliseconds.              |
+| `keymaps.<mode>`  | table of bindings |           | Keys to actions, over the shipped ones. See [Keymaps](../guide/keymaps.md). |
+
+A binding is an action, `false`, or a table:
+
+| Member   | Type    |                                                                         |
+| -------- | ------- | ----------------------------------------------------------------------- |
+| `action` | string  | Required. The action and its arguments: `"resize-sidebar -2"`.          |
+| `desc`   | string  | What the help says. Without it, what it says of that action by default. |
+| `group`  | string  | The name of the group the help lists it under.                          |
+| `repeat` | boolean | The key works again without the leader for as long as the timeout runs. |
+
+## Accepted, and without effect yet
+
+These are read and checked, and nothing uses them:
+
+- `backends.<id>.command` and `backends.<id>.args`. To change what starts an assistant, edit its
+  command in the new-tab window (`Ctrl+E`) or on the settings screen.
+- `sidebar.widgets` and `sidebar.width`. The bars are arranged in the app and kept in `aimux.json`.
 
 ## Actions
 
-`actions` exports the built-in action catalog used by keymaps.
+An action is a name, followed by its arguments when it takes any. `?` marks an argument that may be
+left out.
 
-Common groups:
-
-- tabs: `nextTab`, `prevTab`, `newTab`, `renameTab`, `closeTab`, `restartTab`
-- projects: `projectPicker`, `switchProjectByIndex(n)` and project modal actions
-- snippets: `snippetPicker`, snippet filter and editor actions
-- themes: `themePicker`, `previewTheme`, `confirmTheme`, `restoreTheme`
-- panes: `splitVertical`, `splitHorizontal`, `focusPane`, `resizePane`, `closePane`
-- UI: `toggleSidebar`, `resizeSidebar`, `toggleProjectBar`, `toggleGitPane`,
-  `resizeGitPane(delta)`, `setGitPaneMode(mode)`, `setGitPanePosition(position)`
-- modes: `enterInsert`, `leaveTerminalInput`, `closeModal`, `helpModal`
-- git: `enterGitMode`, `exitGitMode`, stage/unstage/delete, commit, push
-
-You can also provide your own `ActionFn` for dynamic runtime behavior.
-
-## Themes API
-
-Exports:
-
-- `themes.define(name, baseThemeId, overrides)` — palette shortcut. Patch VSCode
-  color keys on top of `baseThemeId`. Returns a `NamedThemeDefinition`.
-- `themes.full(theme)` — pass-through for a raw `NamedTheme` (shiki theme JSON
-  with `name`, `displayName`, `type`, `colors`, `settings`, …).
-- `themes.extend(baseThemeId, overrides)` — unnamed variant of `define`
-  (lower-level).
-- `AIMUX_COLOR_KEYS` — the VSCode color keys aimux's UI reads.
-- `THEME_IDS` — all shipped theme ids (shiki + house).
-- `THEMES` — record mapping id to a full `Theme` object.
-
-See [`../guide/themes.md`](../guide/themes.md) for the full list of shipped
-themes and picker usage.
-
-## Tooling Types
-
-The package exports many additional types such as `ResolvedConfig`, `AppState`,
-`ModeContext`, and `ResolvedKeymapConfig`.
-
-Those exports are useful for tooling and integration, but not all of them should
-be interpreted as stable end-user runtime promises.
+| Action                                   | Arguments                          | What the help calls it             |
+| ---------------------------------------- | ---------------------------------- | ---------------------------------- |
+| `activate-settings-row`                  |                                    | Change, or type a value, Change    |
+| `adjust-settings-row`                    | `integer`                          | Increase, Decrease                 |
+| `approve-turn`                           |                                    | Approve                            |
+| `attach-capture`                         |                                    | Attach new capture                 |
+| `back-to-project-picker`                 |                                    | Cancel                             |
+| `back-to-snippet-picker`                 |                                    | Cancel                             |
+| `cancel-edit-custom-command`             |                                    | Cancel                             |
+| `cancel-git-file-filter`                 |                                    | Cancel                             |
+| `cancel-new-tab-modal`                   |                                    | Cancel                             |
+| `cancel-picture-note`                    |                                    | Cancel                             |
+| `capture-device`                         |                                    | Capture a simulator                |
+| `capture-page`                           |                                    | Capture a page at three sizes      |
+| `close-captures`                         |                                    | Close, Cancel                      |
+| `close-modal`                            |                                    | Close, Cancel, Hide                |
+| `close-overlay-modal`                    |                                    | Close                              |
+| `close-pane`                             |                                    | Close pane                         |
+| `close-picture`                          |                                    | Close                              |
+| `close-settings-modal`                   |                                    | Close, Cancel                      |
+| `close-tab`                              |                                    | Close tab, Close                   |
+| `collapse-git-selection`                 |                                    | Collapse folder                    |
+| `comment-picture`                        |                                    | Look at picture, Look closer       |
+| `comment-turn`                           |                                    | Comment to the prompt              |
+| `commit-git-file-filter`                 |                                    | Apply filter                       |
+| `confirm-create-project`                 |                                    | Confirm                            |
+| `confirm-create-workspace`               |                                    | Create                             |
+| `confirm-picture-note`                   |                                    | Done                               |
+| `confirm-project-rename`                 |                                    | Confirm                            |
+| `confirm-rename-tab`                     |                                    | Confirm                            |
+| `confirm-rename-workspace`               |                                    | Confirm                            |
+| `confirm-restart-option`                 |                                    | Confirm                            |
+| `confirm-selected-project`               |                                    | Open                               |
+| `confirm-setting-text`                   |                                    | Confirm                            |
+| `confirm-settings-search`                |                                    | Go to setting                      |
+| `confirm-split`                          |                                    | Confirm                            |
+| `confirm-theme`                          |                                    | Confirm                            |
+| `confirm-update-selection`               |                                    | Confirm                            |
+| `confirm-workspace-delete-modal`         |                                    | Delete workspace                   |
+| `confirm-workspace-move`                 |                                    | Move                               |
+| `confirm-workspace-move-retry`           |                                    | Confirm                            |
+| `copy-capture-path`                      |                                    | Copy path                          |
+| `copy-git-hunk`                          |                                    | Copy change with its location      |
+| `create-project-escape`                  |                                    | Cancel                             |
+| `create-workspace-escape`                |                                    | Back/Cancel                        |
+| `create-workspace-modal`                 |                                    | Create workspace                   |
+| `create-workspace-newline`               |                                    | Newline                            |
+| `ctrl-z-sidebar`                         |                                    | Focus sidebar                      |
+| `delete-picture-mark`                    |                                    | Remove mark                        |
+| `delete-selected-project`                |                                    |                                    |
+| `delete-selected-snippet`                |                                    |                                    |
+| `edit-recording-note`                    |                                    | Add a text                         |
+| `edit-selected-assistant`                |                                    | Edit                               |
+| `edit-selected-snippet`                  |                                    |                                    |
+| `enter-git-log`                          |                                    | Git log                            |
+| `enter-git-mode`                         |                                    | Enter git mode                     |
+| `enter-insert`                           |                                    | Focus terminal                     |
+| `enter-settings`                         |                                    | Settings                           |
+| `enter-stats`                            |                                    |                                    |
+| `escape-git-mode`                        |                                    | Clear filter, then exit git        |
+| `exit-git-log`                           |                                    | Close                              |
+| `exit-git-mode`                          |                                    |                                    |
+| `exit-settings`                          |                                    | Close settings                     |
+| `exit-stats`                             |                                    | Close stats                        |
+| `expand-git-selection`                   |                                    | Expand folder                      |
+| `filter-captures`                        |                                    | Whose                              |
+| `focus-pane`                             | `left\|right\|up\|down`            | Focus left, Focus down, Focus up   |
+| `follow-link`                            |                                    | Follow link                        |
+| `frame-picture-zone`                     |                                    | Frame an area                      |
+| `git-commit-auto-accept`                 |                                    | Stage all + commit                 |
+| `git-commit-cancel`                      |                                    | Cancel                             |
+| `git-commit-enter-confirm`               |                                    | Auto-commit (stage all)            |
+| `git-commit-leave-confirm`               |                                    | Cancel auto-commit                 |
+| `git-commit-leave-generating`            |                                    | Cancel generation                  |
+| `git-commit-open`                        |                                    | Commit                             |
+| `git-commit-return-key`                  |                                    | Newline / confirm                  |
+| `git-commit-submit`                      |                                    | Commit                             |
+| `git-destructive-selected`               |                                    | Unstage/delete                     |
+| `git-push`                               |                                    | Push                               |
+| `git-stage-all`                          |                                    | Stage all                          |
+| `git-stage-selected`                     |                                    | Stage                              |
+| `git-toggle-fold-all`                    |                                    | Expand/collapse all folds          |
+| `git-unstage-all`                        |                                    | Unstage all                        |
+| `help-modal`                             | `?mode`                            | Help                               |
+| `jump-git-hunk`                          | `integer`                          | Next change, Previous change       |
+| `jump-settings-section`                  | `integer`                          | Next section, Prev section         |
+| `launch-selected-assistant`              |                                    | Launch                             |
+| `leave-recording-note`                   |                                    | Back to the frames                 |
+| `leave-terminal-input`                   |                                    | Leave insert                       |
+| `mark-picture`                           |                                    | Remark here                        |
+| `move-capture`                           | `left\|right\|up\|down`            | Next, Prev                         |
+| `move-modal-selection`                   | `integer`                          | Next, Prev                         |
+| `move-modal-selection-or-line`           | `integer`                          |                                    |
+| `move-picture-cursor`                    | `left\|right\|up\|down` `?integer` | Move, Move further                 |
+| `move-settings-selection`                | `integer`                          | Next, Prev                         |
+| `move-stats-page`                        | `integer`                          | Next page, Prev page               |
+| `move-tab`                               | `integer`                          |                                    |
+| `new-tab`                                |                                    | New tab                            |
+| `next-picture-mark`                      | `integer`                          | Next mark                          |
+| `next-sidebar-item`                      |                                    | Next project/workspace             |
+| `next-tab`                               |                                    | Next tab                           |
+| `open-capture-file`                      |                                    | Open                               |
+| `open-captures`                          |                                    | Captures                           |
+| `open-create-project-modal`              |                                    |                                    |
+| `open-flash-jump`                        |                                    | Flash jump                         |
+| `open-git-file-filter`                   |                                    | Search files                       |
+| `open-git-log-commit`                    |                                    | Diff in git mode                   |
+| `open-rename-selected-project`           |                                    |                                    |
+| `open-selected-git-file-in-editor`       |                                    | Open in editor                     |
+| `open-selected-snippet-source-in-editor` |                                    | Open source file                   |
+| `open-server`                            |                                    | Open the workspace's server        |
+| `open-settings-search`                   |                                    | Search settings                    |
+| `open-snippet-editor`                    |                                    |                                    |
+| `open-turn-diff`                         |                                    | Diff                               |
+| `open-workspace-move`                    |                                    | Move workspace                     |
+| `paste-selected-snippet`                 |                                    |                                    |
+| `paste-snippet-to-group`                 |                                    |                                    |
+| `prev-sidebar-item`                      |                                    | Prev project/workspace             |
+| `prev-tab`                               |                                    | Prev tab                           |
+| `preview-theme`                          | `integer`                          | Next, Prev                         |
+| `project-picker`                         |                                    | Project picker                     |
+| `project-picker-escape`                  |                                    | Cancel                             |
+| `quit`                                   |                                    | Quit                               |
+| `record-device`                          |                                    | Record a simulator, or stop        |
+| `reload-git-log`                         |                                    | Read again                         |
+| `rename-tab`                             |                                    | Rename tab                         |
+| `reorder-project`                        | `integer`                          | Move project down, Move project up |
+| `reorder-tab`                            | `integer`                          | Move tab right, Move tab left      |
+| `reset-settings-row`                     |                                    | Reset to default                   |
+| `resize-bar`                             | `left\|right` `integer`            |                                    |
+| `resize-git-diff-pane`                   | `number`                           | File bar narrower, File bar wider  |
+| `resize-git-pane`                        | `number`                           | Git pane smaller, Git pane larger  |
+| `resize-pane`                            | `integer` `horizontal\|vertical`   | Shrink ←, Grow →, Shrink ↑         |
+| `resize-sidebar`                         | `integer`                          | Sidebar narrower, Sidebar wider    |
+| `resize-widget`                          | `text` `number`                    |                                    |
+| `restart-tab`                            |                                    | Restart tab, Restore               |
+| `restore-picture-mark`                   |                                    | Undo remove                        |
+| `restore-theme`                          |                                    | Cancel                             |
+| `review-turn`                            |                                    | Review the last turn               |
+| `save-custom-command`                    |                                    | Save                               |
+| `save-snippet-editor`                    |                                    | Save                               |
+| `scroll-git-diff`                        | `integer`                          | Page down, Page up, Scroll down    |
+| `scroll-git-log-files`                   | `integer`                          | Scroll files down, Scroll files up |
+| `scroll-stats`                           | `integer`                          | Scroll down, Scroll up, Page down  |
+| `select-directory`                       |                                    |                                    |
+| `select-git-file`                        | `integer`                          | Next entry, Prev entry             |
+| `select-git-file-only`                   | `integer`                          | Next file, Prev file               |
+| `select-git-log-commit`                  | `integer`                          | Next commit, Previous commit       |
+| `select-restart-option`                  | `restore\|close`                   |                                    |
+| `send-captures`                          |                                    | Attach                             |
+| `send-git-hunk-to-agent`                 |                                    | Add change to the agent's prompt   |
+| `send-picture`                           |                                    | Attach                             |
+| `shift-git-head-offset`                  | `integer`                          | Newer commit, Older commit         |
+| `show-picture`                           | `integer`                          | Next picture, Prev picture         |
+| `snippet-editor-newline`                 |                                    | Newline                            |
+| `snippet-filter-paste`                   |                                    | Send                               |
+| `snippet-filter-paste-to-group`          |                                    | Send to group                      |
+| `snippet-picker`                         |                                    | Snippet picker                     |
+| `split-horizontal`                       |                                    | Split horizontal                   |
+| `split-vertical`                         |                                    | Split vertical                     |
+| `swap-pane`                              | `left\|right\|up\|down`            |                                    |
+| `switch-create-workspace-field`          |                                    | Next field                         |
+| `switch-field`                           |                                    | Next field                         |
+| `switch-project-by-index`                | `integer`                          |                                    |
+| `switch-tab-by-index`                    | `integer`                          | Tab 1, Tab 2, Tab 3                |
+| `take-capture`                           |                                    | Capture the screen                 |
+| `take-page`                              |                                    | Capture                            |
+| `theme-picker`                           |                                    | Theme picker                       |
+| `toggle-bar`                             | `left\|right`                      | Toggle right bar                   |
+| `toggle-capture`                         |                                    | Choose, Keep/drop                  |
+| `toggle-git-diff-view`                   |                                    | Toggle split/stacked               |
+| `toggle-git-file-list-mode`              |                                    | Toggle flat/tree                   |
+| `toggle-git-hide-reviewed`               |                                    | Hide reviewed files                |
+| `toggle-git-markdown-view`               |                                    | Toggle rendered/source Markdown    |
+| `toggle-git-pane`                        |                                    | Toggle git pane                    |
+| `toggle-git-pane-tab`                    |                                    | Git pane diff/github               |
+| `toggle-git-review-base`                 |                                    | Review vs base                     |
+| `toggle-git-reviewed`                    |                                    | Mark file reviewed                 |
+| `toggle-mode`                            |                                    | Toggle light/dark                  |
+| `toggle-project-bar`                     |                                    | Toggle project bar                 |
+| `toggle-selected-git-folder`             |                                    | Toggle folder                      |
+| `toggle-sidebar`                         |                                    | Toggle sidebar                     |
+| `toggle-sidebar-from-input`              |                                    | Toggle sidebar                     |
+| `toggle-stats`                           |                                    | Stats                              |
+| `toggle-transparent`                     |                                    | Toggle transparent                 |
+| `toggle-tree-compaction`                 |                                    | Toggle tree compaction             |
+| `toggle-widget`                          | `text`                             |                                    |
+| `toggle-workspace-move-delete`           |                                    | Toggle delete source               |

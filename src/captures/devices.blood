@@ -1,0 +1,165 @@
+/// The screens of booted iOS simulators and of Android devices and emulators, with the tools of Xcode
+/// and of the Android SDK. Nothing here boots or changes a device.
+namespace aimux.captures
+
+@derive(Copy, Eq, Show)
+pub enum Maker { Ios, Android }
+
+@derive(Eq, Show)
+pub struct Device {
+    pub maker: Maker,
+    /// The simulator's identifier, or the serial number `adb` knows it by.
+    pub id: str,
+    pub name: str,
+}
+
+/// How long a recording may last: beyond that its frames say too little.
+pub const RECORD_SECONDS: i64 = 60
+
+/// `adb`, which the SDK does not put in `PATH`.
+pub fn adb() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which("adb", .BinaryOnly) is .Some(path) { return .Some(path.clone()) }
+    let home = std.sys.Env.var("HOME") ?? ""
+    for sdk in [std.sys.Env.var("ANDROID_HOME") ?? "", std.sys.Env.var("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk"] {
+        let path = "$sdk/platform-tools/adb"
+        if sdk != "" && aimux.files.exists(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// The booted simulators in the answer of `simctl list devices booted -j`.
+pub fn read_simulators(json: str) -> Vec<Device> {
+    let out: Vec<Device> = []
+    let v = std.json.Value.parse(json) ?? { return out }
+    for (_, list) in aimux.json.into_members(aimux.json.get(v, "devices")) {
+        for d in aimux.json.items(list) {
+            if aimux.json.get_text(d, "state") != .Some("Booted") { continue }
+            let id = aimux.json.get_text(d, "udid") ?? ""
+            if is_id(id) { out.push(Device { maker: .Ios, id, name: spoken(aimux.json.get_text(d, "name") ?? "Simulator") }) }
+        }
+    }
+    out
+}
+
+/// The devices in the answer of `adb devices -l`, and those that do not let us in yet.
+pub fn read_androids(text: str) -> (Vec<Device>, Vec<str>) {
+    let out: Vec<Device> = []
+    let shut: Vec<str> = []
+    for l in text.split("\n") {
+        let words = l.split(" ").filter { w => w.trim() != "" }
+        if words.len() < 2 || !is_id(words[0]) { continue }
+        let name = words[0].clone()
+        for w in words { if w.starts_with("model:") { name = spoken(w["model:".len()..w.len()].clone().replace("_", " ")).trim().clone() } }
+        if words[1] == "device" { out.push(Device { maker: .Android, id: words[0].clone(), name }) }
+        if words[1] == "unauthorized" { shut.push(words[0].clone()) }
+    }
+    (out, shut)
+}
+
+/// Whether it can stand in a command.
+priv fn is_id(id: str) -> bool {
+    if id == "" || id.starts_with("-") { return false }
+    for c in id.chars() { if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == ':' || c == '_') { return false } }
+    true
+}
+
+/// What can be captured now, or why there is nothing.
+pub fn devices() -> Result<Vec<Device>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out: Vec<Device> = []
+    // Without developer tools `xcrun` offers to install them, in a window.
+    if std.os.macos() && aimux.proc.run(["xcode-select", "-p"], "").ok() {
+        let said = aimux.proc.run_spec(aimux.proc.Spec { argv: ["xcrun", "simctl", "list", "devices", "booted", "-j"], timeout_ms: 15000 })
+        if said.ok() { out = read_simulators(said.stdout) }
+    }
+    let shut: Vec<str> = []
+    if adb() is .Some(tool) {
+        let said = aimux.proc.run_spec(aimux.proc.Spec { argv: [tool.clone(), "devices", "-l"], timeout_ms: 15000 })
+        let (found, waiting) = read_androids(said.stdout)
+        for d in found { out.push(d.clone()) }
+        shut = waiting
+    }
+    if out.len() > 0 { return .Ok(out) }
+    .Err(if shut.len() > 0 { "${shut[0]} waits for you to allow USB debugging on its screen" } else { "No simulator or Android device is running" })
+}
+
+/// Takes a picture of its screen.
+pub fn take_device(d: Device) -> Taken needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix } {
+    let path = new_path(if d.maker is .Ios { "simulator" } else { "android" }, ".png")
+    let argv: Vec<str> = match d.maker {
+        .Ios => ["xcrun", "simctl", "io", d.id.clone(), "screenshot", "--type=png", path.clone()],
+        // The picture is bytes, which only a file takes as they are.
+        .Android => ["/bin/sh", "-c", "exec \"$$1\" -s \"$$2\" exec-out screencap -p > \"$$3\"", "sh", adb() ?? "adb", d.id.clone(), path.clone()],
+    }
+    let said = aimux.proc.run_spec(aimux.proc.Spec { argv, timeout_ms: 20000 })
+    let bytes = std.sys.Fs.read(path) ?? []
+    let from = png_start(bytes.view_of())
+    if from is .None {
+        std.sys.Fs.remove(path) ?? ()
+        return .Refused { why: "${d.name}: ${if said.ok() { "it gave no picture" } else { spoken(said.reason()) }}" }
+    }
+    // Some devices with two screens say so before the picture.
+    if from is .Some(at) && at > 0 { let rest: Vec<u8> = [b for b in bytes.view_of()[at..bytes.len()]]; std.sys.Fs.write(path, rest) ?? () }
+    aimux.paths.chmod(path, 384)
+    prune(aimux.ids.now_ms())
+    .Got { path }
+}
+
+fn png_start(bytes: [u8]) -> Option<u64> {
+    let mark: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    if bytes.len < 8 { return .None }
+    for i in 0..std.num.min(bytes.len - 7, 2048) { if bytes[i..i + 8] == mark.view_of() { return .Some(i) } }
+    .None
+}
+
+/// Records until the file `$1` is there, the time is over or aimux has gone. `set -m` gives the tool a group
+/// of its own and lets it hear the interrupt that has it finish the file.
+const RECORD: str = """
+    stop=$$1 out=$$2 most=$$3 maker=$$4 id=$$5 adb=$$6 here=$$PPID
+    # Closing the terminal ends aimux, not this: it still has the recorder to stop.
+    trap '' HUP
+    set -m
+    if [ "$$maker" = ios ]; then
+        xcrun simctl io "$$id" recordVideo --codec=h264 --force "$$out" >/dev/null 2>"$$stop.said" &
+    else
+        there=/sdcard/aimux-$$$$.mp4
+        "$$adb" -s "$$id" shell "echo \\$$\\$$; exec screenrecord --time-limit $$most $$there" >"$$stop.pid" 2>"$$stop.said" &
+    fi
+    job=$$!
+    n=0
+    while [ $$n -lt $$((most * 5)) ] && [ ! -e "$$stop" ] && kill -0 $$job 2>/dev/null && kill -0 "$$here" 2>/dev/null; do sleep 0.2; n=$$((n + 1)); done
+    if [ "$$maker" = ios ]; then
+        kill -INT -$$job 2>/dev/null
+        # The file is whole only once the tool has ended.
+        n=0; while kill -0 $$job 2>/dev/null && [ $$n -lt 75 ]; do sleep 0.2; n=$$((n + 1)); done
+        kill -KILL -$$job 2>/dev/null
+        wait $$job 2>/dev/null
+    else
+        pid=$$(head -n 1 "$$stop.pid" | tr -cd 0-9)
+        [ -z "$$pid" ] || "$$adb" -s "$$id" shell "kill -2 $$pid" >/dev/null 2>&1
+        n=0; while kill -0 $$job 2>/dev/null && [ $$n -lt 75 ]; do sleep 0.2; n=$$((n + 1)); done
+        kill -KILL -$$job 2>/dev/null
+        wait $$job 2>/dev/null
+        "$$adb" -s "$$id" pull "$$there" "$$out" >/dev/null 2>>"$$stop.said"
+        "$$adb" -s "$$id" shell rm -f "$$there" >/dev/null 2>&1
+    fi
+    cat "$$stop.said" >&2
+    rm -f "$$stop.said" "$$stop.pid"
+    [ -s "$$out" ]
+    """
+
+/// Records its screen until a file called `stop` is there.
+pub fn record_device(d: Device, stop: str) -> Taken needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix } {
+    let path = new_path(if d.maker is .Ios { "simulator" } else { "android" }, ".mp4")
+    let said = aimux.proc.run_spec(aimux.proc.Spec {
+        argv: ["/bin/sh", "-c", RECORD, "sh", stop.clone(), path.clone(), "$RECORD_SECONDS", if d.maker is .Ios { "ios" } else { "android" }, d.id.clone(), adb() ?? "adb"],
+        timeout_ms: (RECORD_SECONDS.to_u64() + 60) * 1000,
+    })
+    std.sys.Fs.remove(stop) ?? ()
+    if !said.ok() {
+        std.sys.Fs.remove(path) ?? ()
+        return .Refused { why: "${d.name}: ${if said.stderr.trim() == "" { "it gave no recording" } else { spoken(said.reason()) }}" }
+    }
+    aimux.paths.chmod(path, 384)
+    prune(aimux.ids.now_ms())
+    .Got { path }
+}

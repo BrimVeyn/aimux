@@ -9,14 +9,10 @@ description: Bottom-bar indicator showing live Claude Code and Codex session usa
 Codex) as a widget in the bottom status bar, clickable for the detail per
 provider.
 
-It is a plugin aimux ships (`aimux.ai-usage`), and it ships **off**: until you
-switch it on, nothing is spawned, no keychain is read, no network call happens
-and nothing is rendered.
-
-Being loaded is the whole switch. There is no separate settings row for it —
-there was one for a release, beside the plugin's own, and a feature with two
-switches is a feature you can turn on and watch do nothing. See
-[Plugins](plugins.md).
+It ships **off**: until you switch it on, nothing is spawned, no keychain is read,
+no network call happens and nothing is rendered. **AI usage**, under Status bar in the
+[settings](settings.md), is the switch, and so is `status_bar.ai_usage.enabled` in
+`aimux.toml`.
 
 ## What It Shows
 
@@ -68,54 +64,26 @@ line, and the other one keeps working.
 
 ## Enabling It
 
-The quickest way is the settings screen: **Plugins → AI usage**. The same
-switch from the CLI:
+In `aimux.toml`:
 
-```sh
-aimux plugin enable aimux.ai-usage
+```toml
+[status_bar.ai_usage]
+enabled = true
+poll_seconds = 180
+tools = ["claude", "codex"]
 ```
 
-Or from `aimux.config.ts`, under the key the feature had before it was a plugin
-— which is where the rest of its settings live anyway:
-
-```ts
-import { defineConfig } from '@brimveyn/aimux-config'
-
-export default defineConfig({
-  statusBar: {
-    aiUsage: {
-      enabled: true,
-      pollSeconds: 180,
-      tools: ['claude', 'codex'],
-    },
-  },
-})
-```
-
-`plugins: [{ id: 'aimux.ai-usage', enabled: true }]` says exactly the same
-thing. Either line, being in `aimux.config.ts`, outranks the switch on the
-screen and comes back on every restart.
-
-To show only one tool, pass a single-entry `tools` array:
-
-```ts
-statusBar: {
-  aiUsage: {
-    enabled: true,
-    tools: ['claude'],
-  },
-}
-```
+To show only one tool, name only that one: `tools = ["claude"]`.
 
 ## Fields
 
-| Field              | Type                                   | Default               | Notes                                                                                                                                                              |
-| ------------------ | -------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`          | `boolean`                              | `false`               | Whether the plugin loads. The same switch as `plugins: [{ id: 'aimux.ai-usage', enabled }]` and as the Plugins drawer; when off, nothing runs.                     |
-| `tools`            | `Array<'claude' \| 'codex'>`           | `['claude', 'codex']` | Which tools to poll and render.                                                                                                                                    |
-| `pollSeconds`      | `number`                               | `180`                 | Polling interval. Clamped to a minimum of 180 — Claude's OAuth endpoint rate-limits anything faster, and the symptom is an indicator that silently stops updating. |
-| `claudePlan`       | `'auto' \| 'pro' \| 'max5' \| 'max20'` | `'auto'`              | Reserved for future use; the current Claude adapter ignores this because the OAuth endpoint returns the true percentage directly.                                  |
-| `codexWeeklyLimit` | `number`                               | —                     | Reserved for future use; the current Codex adapter uses the OAuth endpoint.                                                                                        |
+| Field                | Default               | Notes                                                                                                 |
+| -------------------- | --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `enabled`            | `false`               | Off, nothing is started, no credential is read and no request is made.                                |
+| `tools`              | `["claude", "codex"]` | Which tools to ask and show.                                                                          |
+| `poll_seconds`       | `180`                 | Seconds between two requests, 180 at least: Claude's endpoint refuses more, and the numbers go stale. |
+| `claude_plan`        | `"auto"`              | Reserved. The endpoint gives the true percentage.                                                     |
+| `codex_weekly_limit` | none                  | Reserved.                                                                                             |
 
 ## How It Works
 
@@ -125,28 +93,26 @@ you see inside each CLI.
 
 ### Claude Code
 
-1. The adapter reads the OAuth bearer token from the macOS Keychain entry
-   `Claude Code-credentials` via `/usr/bin/security find-generic-password`.
+1. It reads the OAuth token Claude Code keeps: on macOS from the Keychain entry
+   `Claude Code-credentials`, through `security find-generic-password`; elsewhere
+   from `~/.claude/.credentials.json`.
 2. It calls `GET https://api.anthropic.com/api/oauth/usage` with:
    - `Authorization: Bearer <accessToken>`
    - `anthropic-beta: oauth-2025-04-20`
 3. The response's `five_hour.utilization` and `five_hour.resets_at` are used
    directly.
-4. Credentials are cached in memory until their `expiresAt`, so the keychain is
-   only touched once per `aimux` session.
 
 Requirements:
 
-- macOS (Keychain access is required for the token read).
 - A logged-in Claude Code install (run `claude` once to sign in).
-- The very first keychain read pops a macOS dialog asking if `security` may
+- On macOS, the very first keychain read pops a macOS dialog asking if `security` may
   read the item. Click **Always Allow**. The ACL is persisted and survives
   reboots, so you should not see it again unless you re-login to Claude, or a
   macOS update replaces `/usr/bin/security` and invalidates its signature.
 
 ### Codex
 
-1. The adapter reads `tokens.access_token` and `tokens.account_id` from
+1. It reads `tokens.access_token` and `tokens.account_id` from
    `~/.codex/auth.json`.
 2. It calls `GET https://chatgpt.com/backend-api/wham/usage` with:
    - `Authorization: Bearer <access_token>`
@@ -166,12 +132,10 @@ Requirements:
 - If the keychain read fails, or `~/.codex/auth.json` is missing, the affected
   tool falls back to its glyph alone in the widget and says what went wrong in
   the modal; the other tool keeps working.
-- On `401 / 403` from either endpoint, the cached credentials are evicted and
-  the modal reads `oauth expired — run <cli> to re-auth`.
+- On `401 / 403` from either endpoint, the modal reads `oauth expired — run <cli> to re-auth`.
 - A poll that fails after a good one keeps the last number rather than blanking
   it, so a blip does not read as a reset quota.
 - All network requests use a 15 s timeout and abort cleanly.
-- No data is written to disk by the indicator.
 
 ## Theming
 
@@ -183,7 +147,6 @@ colors.
 
 ## Removing the Feature
 
-Switch the plugin off — **Plugins → AI usage** on the settings screen,
-`aimux plugin disable aimux.ai-usage`, or `statusBar.aiUsage.enabled: false` in
-`aimux.config.ts`. The tile leaves the status bar, the polling service is torn
-down, and no further network or keychain access occurs.
+Set `status_bar.ai_usage.enabled = false` in `aimux.toml`, or remove it, and start
+aimux again. The tile leaves the status bar, and no further network or keychain
+access occurs.
