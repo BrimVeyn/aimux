@@ -82,7 +82,7 @@ text = "I'm on the {{branch}} branch."
 
 | Key                           | Type    | Default             |                                        |
 | ----------------------------- | ------- | ------------------- | -------------------------------------- |
-| `project_bar.initial_visible` | boolean | as you last left it | Show or hide the project bar at start. |
+| `project_bar.initial_visible` | boolean | as you last left it | Show or hide the bar with the tabs at start. |
 
 ## `git_pane`
 
@@ -157,14 +157,14 @@ Names for tabs and workspaces, from your first prompt; see
 | `auto_rename.branch_instructions` | string        | empty                                                 | Your own rules for generated branch names. See [Workspaces](../guide/workspaces.md).   |
 | `auto_rename.models.<assistant>`  | string        | `claude-haiku-4-5` for claude, `gpt-5-mini` for codex | The model that names, by assistant id.                                                 |
 
+The first prompt goes to the tab's own assistant as one more model request. Turn this off if prompts
+must not leave the interactive session.
+
 ## `ready_to_test`
 
 | Key                     | Type    | Default |                                                                                    |
 | ----------------------- | ------- | ------- | ---------------------------------------------------------------------------------- |
 | `ready_to_test.enabled` | boolean | `true`  | Mark a tab whose last turn changed files. See [Ready to test](../guide/ready-to-test.md). |
-
-The first prompt goes to the tab's own assistant as one more model request. Turn this off if prompts
-must not leave the interactive session.
 
 ## `multi_repo`
 
@@ -219,7 +219,7 @@ use but not edit in the app; see [Snippets](../guide/snippets.md).
 | `snippets.text`                | string  | required | What it inserts, with `{{variables}}` and a `$\|` for the cursor. |
 | `snippets.trigger`             | string  | none     | Typed after the trigger character, it expands in place.           |
 | `snippets.vars.<name>.sh`      | string  | required | A shell command whose output replaces `{{name}}`.                 |
-| `snippets.vars.<name>.timeout` | number  | `5000`   | How long it may run, in milliseconds.                             |
+| `snippets.vars.<name>.timeout` | number  | `5000`   | How long it may run, in milliseconds, 30000 at most.              |
 | `snippets.vars.<name>.trim`    | boolean | `true`   | Remove white space at the end of its output.                      |
 
 ## `keymaps`

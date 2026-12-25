@@ -5,17 +5,17 @@ description: Long-term AI usage statistics built from the assistants' own transc
 
 # Usage History
 
-The **History** page of the AI usage modal shows how much you have actually used
-Claude Code and Codex over time: a contributions-style heatmap of daily activity,
-plus token, model, and git-branch breakdowns.
+The stats screen shows how much you have used Claude Code and Codex over time, and aimux itself. Open it
+with `Leader+u`, or with **Stats** under the projects list.
 
-Open it with `<Leader>u`, then press `l` to switch from **Live** to **History**
-(`h` goes back, `Esc` closes).
+| Key       | Does                                                                         |
+| --------- | ---------------------------------------------------------------------------- |
+| `h` / `l` | The page before, and the next: **Usage**, **Projects**, **aimux**            |
+| `j` / `k` | Scroll                                                                       |
+| `Esc`     | Close                                                                        |
 
-This is the historical counterpart to the live quota bars documented in
-`ai-usage-indicator.md`. The two share a modal but nothing else: the indicator
-polls an OAuth endpoint for your current window, this page reads what the
-assistants left on disk.
+A click on a day of the calendar shows that day alone. The [quotas](ai-usage-indicator.md) on the first page are
+live, from the providers; everything else is read from what the assistants and aimux left on disk.
 
 ## Why aimux Keeps Its Own Copy
 
@@ -35,14 +35,15 @@ tokens for the last month or so and prompt activity for as far back as
 
 ## What It Shows
 
-| Row        | Source                             | Coverage                                     |
-| ---------- | ---------------------------------- | -------------------------------------------- |
-| Heatmap    | `~/.claude/history.jsonl`          | full prompt history, no gaps                 |
-| `Prompts`  | same                               | total, busiest day, average over active days |
-| `Tokens`   | `~/.claude/projects/**/*.jsonl`    | only the days whose transcripts survive      |
-| `Models`   | same                               | tokens per model, busiest first              |
-| `Branches` | same, via each entry's `gitBranch` | tokens per git branch                        |
-| `Codex`    | `~/.codex/sessions/**/*.jsonl`     | active days and total tokens                 |
+| What                     | Source                             | Coverage                                    |
+| ------------------------ | ---------------------------------- | ------------------------------------------- |
+| Calendar, `Prompts`      | `~/.claude/history.jsonl`          | full prompt history, no gaps                |
+| `Tokens`, `Models`       | `~/.claude/projects/**/*.jsonl`    | only the days whose transcripts survive     |
+| `Branches`               | same, via each entry's `gitBranch` | tokens per git branch                       |
+| Codex                    | `~/.codex/sessions/**/*.jsonl`     | active days and total tokens                |
+| The **aimux** page       | aimux's own counts                 | since aimux began to count                  |
+
+Costs are estimates, from the public price of each model.
 
 Heatmap cells count **prompts**, never tokens. The two sources have different
 retention, and mixing them would make cells from different periods measure
@@ -70,8 +71,8 @@ nothing at all, so a crash mid-parse leaves the previous contents intact.
 
 ## How It Works
 
-1. On launch, aimux checks `lastRollupAt` in that file. If it is more than 20
-   hours old, it spawns `aimux usage-rollup` as a **detached process**. The
+1. On launch, aimux looks when that file was written. If it is more than 20
+   hours ago, it spawns `aimux usage-rollup` as a **detached process**. The
    parse walks hundreds of megabytes of JSONL, which would visibly stall the
    render loop if it ran in the UI process.
 2. The rollup streams every transcript line by line, keeps the entries carrying
@@ -105,7 +106,7 @@ totals smaller than what is stored, and they are discarded.
 - A history file written by a **newer** aimux is displayed but never rewritten,
   so a dev build sharing your `$HOME` cannot silently drop fields it does not
   know about.
-- Every failure path leaves `lastRollupAt` untouched, so the next launch retries.
+- Every failure path leaves the file untouched, so the next launch retries.
 
 ## Known Limitation
 
@@ -120,7 +121,7 @@ AIMUX_NO_USAGE_ROLLUP=1
 ```
 
 Set it in your shell profile and no rollup is ever spawned. Nothing is deleted —
-the History page keeps rendering whatever was already collected. Remove the
+the stats screen keeps showing whatever was already collected. Remove the
 existing data with:
 
 ```bash

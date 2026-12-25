@@ -34,6 +34,8 @@ Active profile directory:
 | `aimux-snippets.json` | snippets written in the app            |
 | `sounds/`             | your own notification sounds           |
 | `sprites/`            | your own activity sprites              |
+| `themes/`             | your own [themes](../guide/themes.md#your-own-theme) |
+| `auto-commit-prompt.md` | your own [auto-commit prompt](../guide/git-mode.md#your-own-prompt) |
 
 Any audio file dropped in `sounds/` (`.wav`, `.m4a`, `.mp3`, `.aiff`, `.ogg`,
 `.flac`) is offered alongside the shipped ones under **Settings → Notifications
@@ -63,6 +65,7 @@ Keyed by project id rather than name, so renaming a project keeps its data. See
 | `~/.local/bin/aimux`          | the program: interface, daemon and CLI |
 | `~/.local/share/aimux/skills` | the skills `aimux skill list` shows    |
 | `~/.local/share/aimux/sounds` | the shipped notification sounds        |
+| `~/.local/share/aimux/sprites` | the shipped activity sprites          |
 | `~/.local/share/aimux/extension` | the [browser extension](../guide/web-picker.md) |
 
 `aimux update` replaces them. With another `AIMUX_PREFIX` at installation they are
@@ -90,8 +93,10 @@ Otherwise:
 Workspaces aimux creates itself live under:
 
 ```text
-<XDG_DATA_HOME or ~/.local/share>/aimux/worktrees/r-<repo-hash>/<slug>
+<XDG_DATA_HOME or ~/.local/share>/aimux/worktrees/<project>/<color>
 ```
+
+Each is named after a color, such as `henna`, that no other workspace of the project has.
 
 Set `AIMUX_WORKTREE_ROOT` to put them somewhere else. The root is deliberately
 not under `/tmp`: it holds uncommitted work, and a reboot clears `/tmp`.

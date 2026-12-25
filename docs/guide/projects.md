@@ -21,7 +21,7 @@ Each project can have:
 
 - a name
 - an optional `projectPath`
-- an order in the project list
+- an order in the projects list
 - a persisted project snapshot
 - a set of [workspaces](workspaces.md) for running agents on parallel branches
 
@@ -30,77 +30,52 @@ last known terminal viewport / scroll anchor for each tab.
 
 ## Startup Flow
 
-`aimux` is project-first.
-
-On startup, the app loads the project catalog for the active profile and
-enters the project picker flow. Existing projects appear there immediately,
-and the same flow also handles first-run project creation.
-
-The default navigation shortcut for the picker is:
-
-- `Ctrl+G`
+aimux opens the project you had open last. With none yet, it opens the project picker.
 
 ## Project Picker
 
-The project picker lets you:
+`Ctrl+G` opens it. Type to filter by name or path.
 
-- open a project
-- create a new project
-- rename the selected project
-- delete the selected project
-- filter the project list
+| Key                            | Does                                |
+| ------------------------------ | ----------------------------------- |
+| `↓` / `↑`, `Ctrl+N` / `Ctrl+P` | Move                                |
+| `Enter`                        | Open the project, or create a new one on the last line |
+| `Esc`                          | Close                               |
 
-Default keys inside the project picker:
-
-- `j` / `k` - move selection
-- `Enter` - open selected project
-- `n` - create project
-- `r` - rename selected project
-- `d` - delete selected project
-- `/` - start filtering
-- `Esc` - close or return, depending on context
+`[del]` on the selected line, with the mouse, deletes the project from aimux; the folder stays. To rename one,
+right-click it in the projects list. The actions `open-rename-selected-project` and
+`delete-selected-project` do the same from the picker, once you [give them keys](keymaps.md) in
+`modal.project-picker.filtering`.
 
 ## Creating a Project
 
-The create project modal supports both a name and an optional project path.
+Type part of a path, and aimux lists the repositories, worktrees and folders of repositories under your home
+directory, four levels deep. A path that starts with `/` can be typed whole.
 
-Important behavior:
+- `↓` / `↑` choose; `Enter` takes the folder and goes to the name, which it proposes
+- `Enter` in the name creates the project; `Tab` goes from one field to the other
 
-- `Tab` switches between the directory field and the name field
-- `Enter` confirms the current action
-- if a directory is selected, `aimux` can use the directory basename as the
-  project name seed
+A folder is optional.
 
-Project-bound projects are useful when you want every new tab in that project to
-start in the same repository or project.
+## The projects list
 
-## Project Directory Picker
+It stands in the left bar, with the [workspaces](workspaces.md) of each project under it.
 
-The runtime can search for repositories and workspaces from `$HOME` using `fzf`.
+- `j` / `k` move between workspaces, `J` / `K` move the project down and up
+- a click opens; dragging a project moves it; `+` creates a workspace in it
+- a right click renames or deletes
 
-That directory picker is part of the create-project workflow: the folder you
-choose becomes the project's repository.
+`Ctrl+B` hides the bar.
 
-## Project Bar
+## The tab bar
 
-The project bar shows projects as numbered chips.
+The tabs of the workspace on screen, above the terminal. `[project_bar]` in `aimux.toml` and the action
+`toggle-project-bar` are about this bar: they kept their name.
 
-It supports:
-
-- click to switch
-- drag to reorder
-- busy indicators for background activity
-- top or bottom placement
-- visibility toggling
-
-Default leader shortcuts available from both `navigation` and `terminal-input`
-mode:
-
-- `Leader+b` - toggle the project bar
-- `Leader+1` through `Leader+9` - switch to project index 1 through 9
-
-The shipped leader is `Ctrl+W`, so these are `Ctrl+W b`, `Ctrl+W 1`, and so on
-unless you override the leader.
+- `h` / `l` go to the previous and next tab, `H` / `L` move the tab
+- `Leader+1` through `Leader+9` go to a tab by its number
+- `Leader+b` shows or hides the bar
+- a click opens, a drag moves, a right click renames, closes or moves
 
 ## Persistence Model
 
@@ -114,28 +89,17 @@ Each project can store a `projectSnapshot`, which includes:
 
 - active tab
 - tabs and their metadata
-- per-tab terminal viewport and scroll position intent
-- layout tree or layout trees
-- split group information
-- sidebar visibility and width
+- the last screen of each tab
+- the splits
+- visibility and width of the left bar
 
 ## Restore Behavior
 
-When a project is restored:
+Closing aimux ends nothing: when you open it again, or come back to a project, the tabs whose programs still run
+are as you left them.
 
-- tabs are recreated from the persisted snapshot
-- running or starting tabs are restored as `disconnected`
-- focus mode resets to `navigation`
-- each tab restores its saved scroll position as closely as possible
-- saved sidebar width and visibility are restored safely
-- grouped tabs are restored as contiguous blocks in tab order
-
-When switching away from a live project and coming back later, `aimux` also
-tries to restore the previous scroll anchor for each tab instead of
-unconditionally following the bottom of the terminal.
-
-This is intentional: a persisted project is not assumed to still have a live
-terminal attachment until the backend reattaches it.
+A tab whose program is gone, after a reboot for instance, shows its last screen and starts again when you open
+it. Claude resumes its conversation; the others start anew.
 
 ## Automatic Tab Names
 
@@ -150,9 +114,8 @@ armed for the next prompt. Once a usable prompt arrives, aimux waits out a short
 settle window (`auto_rename.settle_ms`, 2.5s by default) so a burst of opening
 messages produces a single title covering all of them.
 
-For Claude tabs the prompt comes from Claude Code's `UserPromptSubmit` hook, so
-what gets titled is exactly what was submitted. Other providers fall back to
-reconstructing the prompt from what you typed.
+With the [Claude Code hooks](claude-integration.md) on, a Claude tab is named after exactly what was
+submitted. Otherwise the prompt is put together from what you typed.
 
 A failed generation is not the end: the tab stays armed and retries on the next
 prompt, up to `auto_rename.max_attempts`. After that — or immediately if the
@@ -165,18 +128,6 @@ disable the feature through `auto_rename` in `aimux.toml`. Because the
 prompt is submitted as an additional model request, review the privacy and
 model settings in the [config reference](../reference/config-reference.md#auto_rename).
 
-## Legacy Project Migration
-
-If the new project catalog does not exist but `aimux.json` still contains a
-legacy `projectSnapshot`, the runtime migrates that snapshot into a synthetic
-project named `Last project`.
-
-## Deleting and Reordering
-
-Project deletion and ordering are runtime-managed behaviors. The app
-normalizes project `order` values when loading the catalog so ordering stays
-stable.
-
 ## Restart Behavior
 
 ### `aimux restart-daemon`
@@ -188,9 +139,8 @@ without killing live tabs.
 
 ### `aimux restart-terminal-manager`
 
-Restarts the long-lived terminal manager and kills live projects.
-
-This is the heavy reset path.
+Restarts the long-lived terminal manager and ends every program in every tab. The tabs start again
+when you open them.
 
 ## Related Docs
 
