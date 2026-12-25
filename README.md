@@ -32,6 +32,9 @@ by side, each task on a git worktree of its own, with review, commit and screens
 - A gallery of captures (`Ctrl+W g`), and recordings turned into the frames that matter.
 - Comment on a picture: click where something is wrong, type, and the assistant gets the picture with numbered
   marks and your remarks.
+
+  <img src="docs/images/marked-picture.png" alt="A page with a numbered frame and a numbered mark on it" width="560">
+
 - The pictures Claude's own tools return, inline in the conversation.
 - A [simulator or an Android device](docs/guide/sharing-images.md#simulators-and-android) (`Ctrl+W d`), or a
   [web page at three sizes](docs/guide/sharing-images.md#a-web-page-at-three-sizes) (`Ctrl+W p`).

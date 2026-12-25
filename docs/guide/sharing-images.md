@@ -185,6 +185,8 @@ The assistant gets a copy with the numbers and frames drawn on it, and the remar
 several pictures they go together. The picture itself is never changed, and as always nothing is sent until
 you press `Enter` in the prompt. A picture goes back to the assistant it came from.
 
+![What the assistant gets: a page with a numbered frame and a numbered mark on it](../images/marked-picture.png)
+
 ## Recordings
 
 Assistants do not watch videos, so a recording is turned into frames: the first, the last, and the

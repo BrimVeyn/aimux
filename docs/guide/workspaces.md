@@ -28,6 +28,8 @@ Each project tracks three kinds of workspace:
 
 ## Creating a workspace
 
+![The New workspace dialog, with a task typed in it](../images/new-workspace.png)
+
 Press `Ctrl+P` to open the **New workspace** modal. It asks one question —
 _What do you want to work on?_ — and derives the rest from your answer:
 
