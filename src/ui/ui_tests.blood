@@ -186,3 +186,55 @@ test "a placed picture gives way to what is drawn over it" {
         assert (p.x, p.y, p.w, p.h) == (0, 40, 100, 20)
     } }
 }
+
+test "on a picture: a click marks, a drag frames, a click on either removes it, and that can be undone" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = load("0")
+        u.viewer.all = [aimux.captures.Capture { path: "/a.png", at: 0, own: true }]
+        u.app.open_modal(aimux.state.Modal { kind: .Picture, fields: [aimux.state.field("")] })
+        u.viewer.room = area(10, 5, 40, 20)
+        // A click, and its remark.
+        u.press_picture(15, 7)
+        u.lift_picture(15, 7)
+        assert u.app.modal.stage == "note" && u.viewer.marks_here().len() == 1
+        u.app.modal.fields = [aimux.state.field("too small")]
+        // A drag, from the lower right and out of the picture.
+        u.press_picture(40, 20)
+        u.point_at(30, 10)
+        u.lift_picture(30, 10)
+        let marks = u.viewer.marks_here()
+        assert marks.len() == 2 && marks[0].text == "too small" && !marks[0].is_zone() && marks[1].is_zone()
+        assert zone_of(marks[1], u.viewer.room) == area(20, 5, 11, 11)
+        u.keep_note()
+        // Inside the rectangle, then on the number.
+        u.press_picture(35, 15)
+        u.lift_picture(35, 15)
+        assert u.viewer.marks_here().len() == 1 && u.app.modal.stage == ""
+        u.press_picture(15, 7)
+        u.lift_picture(15, 7)
+        assert u.viewer.marks_here().len() == 0
+        u.restore_mark()
+        u.restore_mark()
+        assert u.viewer.marks_here() == marks
+        // By key: a corner, the other, and Escape lets go of a corner only.
+        u.viewer.spot = (0, 0)
+        let _ = u.run_viewer("frame-picture-zone", "", "")
+        let _ = u.run_viewer("close-picture", "", "")
+        assert u.app.modal.kind is .Picture && u.viewer.corner is .None
+        let _ = u.run_viewer("frame-picture-zone", "", "")
+        u.move_spot("right", 4)
+        u.mark_here()
+        assert zone_of(u.viewer.marks_here()[2], u.viewer.room) == area(0, 0, 5, 1)
+    } }
+}
+
+test "a dialog's shade darkens text and surfaces and takes pictures away" {
+    let c = canvas(10, 2)
+    c.page = 0x808080
+    c.fill(area(0, 0, 10, 2), aimux.theme.solid(0x404040))
+    let _ = c.styled(0, 0, 3, "abc", terminal.style_full(terminal.hex_color(0xffffff), terminal.hex_color(0x404040), PLAIN))
+    let _ = c.styled(4, 0, 1, "\u{10eeee}\u{305}\u{305}", terminal.style_full(terminal.hex_color(7), terminal.hex_color(0x404040), PLAIN))
+    c.shade(area(0, 0, 10, 1), aimux.theme.solid(0xffffff))
+    assert terminal.cell_style(c.grid, 0, 0).bg == terminal.hex_color(0x202020) && terminal.cell_style(c.grid, 0, 1).bg == terminal.hex_color(0x404040)
+    assert terminal.unpack_glyph(terminal.cell(c.grid, 0, 0).a) == 97 && terminal.unpack_glyph(terminal.cell(c.grid, 4, 0).a) == 32
+}

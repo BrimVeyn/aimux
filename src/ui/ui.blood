@@ -70,6 +70,8 @@ pub enum Drag {
     Link { tab: str, down: aimux.input.Mouse },
     /// A press on a picture, which opens it if the button comes up there.
     Picture { tab: str, down: aimux.input.Mouse, listening: bool },
+    /// On the picture in the viewer, from where it was pressed: a click, or a rectangle.
+    Zone,
 }
 
 pub struct Selection {

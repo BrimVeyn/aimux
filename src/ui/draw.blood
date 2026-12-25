@@ -99,6 +99,9 @@ pub struct Canvas {
     pub page: u32 = 0,
 }
 
+/// How much darker what lies behind a dialog gets.
+const SHADE: f64 = 0.5
+
 pub fn canvas(cols: u64, rows: u64) -> Canvas { Canvas { grid: terminal.new_grid(cols, rows) } }
 
 pub fn Canvas.cols(c: Canvas) -> i64 { c.grid.cols.to_i64() }
@@ -155,6 +158,38 @@ pub fn Canvas.tint(mut c: Canvas, r: aimux.state.Rect, mix: (i64) -> u32) {
             style.bg = terminal.hex_color(mix(x.to_i64() - r.x))
             let _ = terminal.put_lanes(mut c.grid, y.to_u64(), x.to_u64(), [cell.a], [terminal.pack_cell_b(style.fg, style.bg)])
         }
+    }
+}
+
+/// Puts what is drawn so far in the shade of a dialog: text and surfaces lose half their light, and pictures,
+/// which cannot, are taken away until it closes.
+pub fn Canvas.shade(mut c: Canvas, r: aimux.state.Rect, text: aimux.theme.Ink) {
+    let at = c.within(r)
+    for y in at.y..at.y + at.h {
+        for x in at.x..at.x + at.w {
+            let cell = terminal.cell(c.grid, x.to_u64(), y.to_u64())
+            let style = terminal.unpack_style(cell.a, cell.b)
+            let behind = under(style.bg, c.page)
+            let ink = match style.fg { .Rgb { .. } => under(style.fg, c.page), _ => text.over(behind) }
+            let bg = terminal.hex_color(mix(behind, 0, SHADE))
+            let glyph = terminal.unpack_glyph(cell.a)
+            let picture = glyph == VEIL || terminal.is_pooled_glyph(glyph) && terminal.pool_str(c.grid.pool, terminal.pooled_glyph_index(glyph)).starts_with("\u{10eeee}")
+            // A picture's ink is its number, so it goes with the glyph.
+            let a = if picture { terminal.pack_cell_a(32, PLAIN, 1) } else { cell.a }
+            let _ = terminal.put_lanes(mut c.grid, y.to_u64(), x.to_u64(), [a], [terminal.pack_cell_b(terminal.hex_color(mix(mix(ink, behind, SHADE), 0, SHADE)), bg)])
+        }
+    }
+}
+
+/// The edge of a dialog, on the cells of its padding.
+pub fn Canvas.frame(mut c: Canvas, r: aimux.state.Rect, ink: aimux.theme.Ink) {
+    if r.w < 2 || r.h < 2 { return }
+    let side = std.text.repeat("─", (r.w - 2).to_u64())
+    let _ = c.text(r.x, r.y, r.w, "╭$side╮", ink, PLAIN)
+    let _ = c.text(r.x, r.y + r.h - 1, r.w, "╰$side╯", ink, PLAIN)
+    for y in r.y + 1..r.y + r.h - 1 {
+        let _ = c.text(r.x, y, 1, "│", ink, PLAIN)
+        let _ = c.text(r.x + r.w - 1, y, 1, "│", ink, PLAIN)
     }
 }
 

@@ -320,6 +320,7 @@ left out.
 | `filter-captures`                        |                                    | Whose                              |
 | `focus-pane`                             | `left\|right\|up\|down`            | Focus left, Focus down, Focus up   |
 | `follow-link`                            |                                    | Follow link                        |
+| `frame-picture-zone`                     |                                    | Frame an area                      |
 | `git-commit-auto-accept`                 |                                    | Stage all + commit                 |
 | `git-commit-cancel`                      |                                    | Cancel                             |
 | `git-commit-enter-confirm`               |                                    | Auto-commit (stage all)            |
@@ -387,6 +388,7 @@ left out.
 | `resize-sidebar`                         | `integer`                          | Sidebar narrower, Sidebar wider    |
 | `resize-widget`                          | `text` `number`                    |                                    |
 | `restart-tab`                            |                                    | Restart tab, Restore               |
+| `restore-picture-mark`                   |                                    | Undo remove                        |
 | `restore-theme`                          |                                    | Cancel                             |
 | `review-turn`                            |                                    | Review the last turn               |
 | `save-custom-command`                    |                                    | Save                               |

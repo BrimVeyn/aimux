@@ -165,20 +165,23 @@ than 300 MB.
 ## Comment on a picture
 
 Open any picture, the assistant's or yours: click it, press `Leader+v`, or `v` among the captures. Click where
-something is to be said, or move there and press `Space`, and type the remark. Each gets a number.
+something is to be said, or drag to frame an area, and type the remark. Each gets a number. Click a number, or
+inside a frame, to remove it; `u` brings it back. To change a remark, click it in the list.
 
 | Key                     | Does                                                        |
 | ----------------------- | ----------------------------------------------------------- |
 | `h` `j` `k` `l`, arrows | Move; with `Shift` the letters go further                   |
 | `Space` or `i`          | Put a mark and type its remark, or change the one here      |
 | `Tab` `Shift+Tab`       | Go to the next mark, or the one before                      |
+| `v`                     | Begin a frame here; move, then `Space` ends it              |
 | `x`                     | Remove the mark                                             |
+| `u`                     | Bring back the last one removed                             |
 | `n` `p`                 | The next picture, or the one before                         |
 | `Enter`                 | Attach                                                      |
 | `o` `y`                 | Open the picture in the system's application, copy its path |
-| `Esc`                   | Close; the marks are there when you come back               |
+| `Esc`                   | Give up the frame, else close; the marks are there when you come back               |
 
-The assistant gets a copy with the numbers drawn on it, and the remarks by their numbers. If you marked
+The assistant gets a copy with the numbers and frames drawn on it, and the remarks by their numbers. If you marked
 several pictures they go together. The picture itself is never changed, and as always nothing is sent until
 you press `Enter` in the prompt. A picture goes back to the assistant it came from.
 

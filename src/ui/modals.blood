@@ -77,6 +77,8 @@ pub fn Ui.draw_modal(mut u: Ui) {
         .UpdateAvailable => (MEDIUM, u.update_lines()),
         .BreakingUpdate => (MEDIUM, u.breaking_lines()),
     }
+    // A theme is chosen by looking at what is behind.
+    if !(u.app.modal.kind is .ThemePicker) { u.canvas.shade(area(0, 0, screen.w, u.places().status.y), u.palette().text) }
     u.draw_sheet(screen, width, lines, u.mode())
 }
 

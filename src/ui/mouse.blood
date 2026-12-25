@@ -138,7 +138,7 @@ priv fn Ui.press_modal(mut u: Ui, m: aimux.input.Mouse, spot: Spot) needs { Loca
         .AutoCommit => u.press_auto_commit(),
         .SendCaptures => u.send_captures(),
         .RecordingNote => u.app.modal.stage = "note",
-        .ViewPicture => u.press_picture(m.x, m.y),
+        .ViewPicture => { u.press_picture(m.x, m.y); u.drag = .Zone }
         .ViewMark { index } => { u.keep_note(); u.viewer.fresh = false; u.type_note(index) }
         .EditOption { index } => match kind {
             .NewTab => u.edit_command(index),
@@ -311,6 +311,7 @@ priv fn Ui.pull(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
             u.drag = .Project { id, drop }
         }
         .Select { .. } => u.extend_selection(),
+        .Zone => u.point_at(m.x, m.y),
         .Picture { tab, down, listening } => {
             if m.x == down.x && m.y == down.y { return }
             // A drag after all: the program's, or a selection.
@@ -364,6 +365,7 @@ priv fn Ui.release(mut u: Ui, m: aimux.input.Mouse) {
         }
         .Program { .. } => u.to_program(m),
         .Picture { .. } => if picture_at(u, m.x, m.y) is .Some(f) { u.open_found(f) },
+        .Zone => u.lift_picture(m.x, m.y),
         .Link { down, .. } => if !down.ctrl { u.links.first = .Some(down) },
         .Select { .. } => {
             let text = if u.selection is .Some(s) && s.shown { s.rows.text(s.span) } else { "" }

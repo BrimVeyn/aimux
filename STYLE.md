@@ -21,7 +21,7 @@ on a screen is a grid of boxes, and the eye spends its first pass finding the
 content inside the boxes rather than reading it. A background change costs no
 cells, cannot collide with the content, and is read without being noticed.
 
-**So: no rules, no frames, no borders.** Regions are told apart by the surface
+**So: no rules, no frames, no borders** (dialogs excepted, see 5). Regions are told apart by the surface
 they are painted on. Sections within a region are told apart by a blank row.
 
 This has consequences that are easy to get wrong, which is what the rest of this
@@ -93,7 +93,13 @@ Two cases, and they are the only ones:
 1. **The border colour is the information.** A severity outline, a focus ring
    that says which pane has keyboard focus. Here the border is content, not
    decoration.
-2. Nothing else. In particular, a _filled_ control does not also get a frame —
+2. **A dialog, over whatever it opened on.** What floats over the whole screen
+   can land on its own colour, and then has no edge at all. So everything behind
+   it is put in the shade (`Canvas.shade`), pictures are taken away until it
+   closes, and it has a thin frame (`Canvas.frame`) drawn on the cells of its
+   padding: no cell is spent. The theme picker casts no shade, as a theme is
+   chosen by looking at what is behind.
+3. Nothing else. In particular, a _filled_ control does not also get a frame —
    the fill already said it is a control, and the frame costs two rows to repeat
    it. Buttons are filled, never outlined.
 

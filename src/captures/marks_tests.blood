@@ -24,3 +24,17 @@ test "remarks go under their numbers" {
     assert about_marks([[one.clone()], [], [two]]) == "Image 1, by the numbers drawn on it: (1) too wide. Image 3, by the numbers drawn on it: (1) look here."
     assert about_marks([[]]) == ""
 }
+
+test "a rectangle is framed, its inside left alone, its number on the corner" {
+    let p = image.Image { w: 600, h: 400, pixels: Vec.filled(960000, 0u8) }
+    let out = draw_marks(p, [Mark { x: 0.25, y: 0.25, w: 0.5, h: 0.5, text: "" }])
+    for (x, y) in [(300u64, 100u64), (300, 300), (450, 200), (150, 200)] { assert out.pixels[(y * 600 + x) * 4] == FILL[0] }
+    assert out.pixels[(200u64 * 600 + 300) * 4] == 0 && out.pixels[(50u64 * 600 + 300) * 4] == 0
+    // Whole at the edges, whatever the size.
+    let all = draw_marks(image.Image { w: 40, h: 20, pixels: Vec.filled(3200, 0u8) }, [Mark { x: 0.0, y: 0.0, w: 1.0, h: 1.0, text: "" }])
+    assert all.w == 40 && all.pixels.len() == 3200
+}
+
+test "a framed area is called one" {
+    assert about_marks([[Mark { x: 0.1, y: 0.1, w: 0.2, h: 0.2, text: "too wide" }]]) == "My remarks, by the numbers drawn on the image: (1, the framed area) too wide."
+}

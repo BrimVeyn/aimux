@@ -2,7 +2,7 @@
 namespace aimux.keymaps
 
 /// Mode, keys, action, description, and whether it repeats while the leader is not pressed again.
-pub const DEFAULTS: [(str, str, str, str, bool); 381] = [
+pub const DEFAULTS: [(str, str, str, str, bool); 383] = [
     ("navigation", "<C-c>", "quit", "Quit", false),
     ("navigation", "<C-n>", "new-tab", "New tab", false),
     ("navigation", "<C-p>", "create-workspace-modal", "Create workspace", false),
@@ -361,7 +361,9 @@ pub const DEFAULTS: [(str, str, str, str, bool); 381] = [
     ("modal.picture", "<CR>", "send-picture", "Attach", false),
     ("modal.picture", "<Space>", "mark-picture", "Remark here", false),
     ("modal.picture", "i", "mark-picture", "", false),
+    ("modal.picture", "v", "frame-picture-zone", "Frame an area", false),
     ("modal.picture", "x", "delete-picture-mark", "Remove mark", false),
+    ("modal.picture", "u", "restore-picture-mark", "Undo remove", false),
     ("modal.picture", "<Tab>", "next-picture-mark 1", "Next mark", false),
     ("modal.picture", "<S-Tab>", "next-picture-mark -1", "", false),
     ("modal.picture", "n", "show-picture 1", "Next picture", false),
@@ -415,7 +417,7 @@ pub const PASSTHROUGH: [str; 23] = [
 
 /// Every action a key can be bound to, and the arguments it takes: `integer`, `number`, `text`, `mode`,
 /// or the words to choose from. A `?` makes one optional.
-pub const ACTIONS: [(str, str); 184] = [
+pub const ACTIONS: [(str, str); 186] = [
     ("activate-settings-row", ""),
     ("adjust-settings-row", "integer"),
     ("approve-turn", ""),
@@ -482,6 +484,7 @@ pub const ACTIONS: [(str, str); 184] = [
     ("filter-captures", ""),
     ("focus-pane", "left|right|up|down"),
     ("follow-link", ""),
+    ("frame-picture-zone", ""),
     ("git-commit-auto-accept", ""),
     ("git-commit-cancel", ""),
     ("git-commit-enter-confirm", ""),
@@ -549,6 +552,7 @@ pub const ACTIONS: [(str, str); 184] = [
     ("resize-sidebar", "integer"),
     ("resize-widget", "text number"),
     ("restart-tab", ""),
+    ("restore-picture-mark", ""),
     ("restore-theme", ""),
     ("review-turn", ""),
     ("save-custom-command", ""),

@@ -11,8 +11,12 @@ pub struct Viewer {
     /// The cell pointed at, counted from the picture's corner, and the picture's cells as last drawn.
     pub spot: (i64, i64) = CORNER,
     pub room: aimux.state.Rect = NO_ROOM,
+    /// The other corner of the rectangle being framed.
+    pub corner: Option<(i64, i64)> = .None,
     /// By path, and kept when the window closes: it opens again where it was left.
     pub marks: Vec<(str, Vec<aimux.captures.Mark>)> = [],
+    /// Marks removed: the picture, the place among its marks, and the mark.
+    pub dropped: Vec<(str, u64, aimux.captures.Mark)> = [],
     /// The mark whose text is typed, and whether it was made for that.
     pub typing: u64 = 0,
     pub fresh: bool = false,
@@ -35,8 +39,29 @@ const VIEW_SIDE: u64 = 2000
 /// The number of a mark on the picture is ` 1 `, about a pointer's reach.
 priv fn mark_width(n: u64) -> i64 { "$n".len().to_i64() + 2 }
 
+/// Where the cursor goes for a mark. Of a rectangle that is its number, on the corner.
 fn cell_of(m: aimux.captures.Mark, r: aimux.state.Rect) -> (i64, i64) {
+    if m.is_zone() {
+        let z = zone_of(m, r)
+        return (std.num.min(z.x + 1, z.x + z.w - 1), z.y)
+    }
     (std.num.clamp((m.x * r.w.to_f64()).to_i64(), 0, r.w - 1), std.num.clamp((m.y * r.h.to_f64()).to_i64(), 0, r.h - 1))
+}
+
+/// The cells of a rectangle, counted from the picture's corner.
+fn zone_of(m: aimux.captures.Mark, r: aimux.state.Rect) -> aimux.state.Rect {
+    let x = std.num.clamp(std.f64.round(m.x * r.w.to_f64()).to_i64(), 0, std.num.max(0, r.w - 1))
+    let y = std.num.clamp(std.f64.round(m.y * r.h.to_f64()).to_i64(), 0, std.num.max(0, r.h - 1))
+    let w = std.num.clamp(std.f64.round(m.w * r.w.to_f64()).to_i64(), 1, std.num.max(1, r.w - x))
+    let h = std.num.clamp(std.f64.round(m.h * r.h.to_f64()).to_i64(), 1, std.num.max(1, r.h - y))
+    area(x, y, w, h)
+}
+
+/// The cells between two corners, both included.
+fn between(a: (i64, i64), b: (i64, i64)) -> aimux.state.Rect {
+    let x = std.num.min(a.0, b.0)
+    let y = std.num.min(a.1, b.1)
+    area(x, y, std.num.max(a.0, b.0) - x + 1, std.num.max(a.1, b.1) - y + 1)
 }
 
 /// The middle of a cell, as a share of the picture.
@@ -58,6 +83,7 @@ priv fn Ui.show_picture(mut u: Ui, at: u64) {
     u.release_view()
     u.viewer.at = at
     u.app.modal.stage = ""
+    u.viewer.corner = .None
     u.viewer.spot = (u.viewer.room.w / 2, u.viewer.room.h / 2)
 }
 
@@ -68,7 +94,7 @@ priv fn Ui.release_view(mut u: Ui) {
 
 priv fn Viewer.path(v: Viewer) -> str { if v.at < v.all.len() { v.all[v.at].path.clone() } else { "" } }
 
-priv fn Viewer.marks_here(v: Viewer) -> Vec<aimux.captures.Mark> { v.marks_of(v.path()) }
+fn Viewer.marks_here(v: Viewer) -> Vec<aimux.captures.Mark> { v.marks_of(v.path()) }
 
 priv fn Viewer.marks_of(v: Viewer, path: str) -> Vec<aimux.captures.Mark> {
     for m in v.marks { if m.0 == path { return m.1.clone() } }
@@ -243,7 +269,9 @@ fn Ui.run_viewer(mut u: Ui, name: str, first: str, second: str) -> bool {
     let here = u.app.modal.kind is .Picture
     let n = std.num.parse_i64(first) ?? 1
     match name {
-        "close-picture" => if here { u.close_viewer() },
+        "close-picture" => if here { if u.viewer.corner is .Some(_) { u.viewer.corner = .None } else { u.close_viewer() } },
+        "frame-picture-zone" => if here { u.viewer.corner = if u.viewer.corner is .Some(_) { .None } else { .Some(u.viewer.spot) } },
+        "restore-picture-mark" => if here { u.restore_mark() },
         "move-picture-cursor" => if here { u.move_spot(first, std.num.max(1, std.num.parse_i64(second) ?? 1)) },
         "mark-picture" => if here { u.mark_here() },
         "delete-picture-mark" => if here { u.drop_mark() },
@@ -260,7 +288,7 @@ fn Ui.run_viewer(mut u: Ui, name: str, first: str, second: str) -> bool {
     true
 }
 
-priv fn Ui.move_spot(mut u: Ui, way: str, by: i64) {
+fn Ui.move_spot(mut u: Ui, way: str, by: i64) {
     let (x, y) = u.viewer.spot
     let r = u.viewer.room
     match way {
@@ -282,13 +310,29 @@ priv fn Viewer.mark_at(v: Viewer, cell: (i64, i64)) -> Option<u64> {
         let half = mark_width(i + 1) / 2
         if y == cell.1 && cell.0 >= x - half && cell.0 <= x + half { return .Some(i) }
     }
-    .None
+    // Else the smallest rectangle around it.
+    let best: Option<(u64, i64)> = .None
+    for i in 0..marks.len() {
+        if !marks[i].is_zone() { continue }
+        let z = zone_of(marks[i], v.room)
+        if z.has(cell.0, cell.1) && !(best is .Some(b) && b.1 < z.w * z.h) { best = .Some((i, z.w * z.h)) }
+    }
+    if best is .Some(b) { .Some(b.0) } else { .None }
 }
 
 /// Puts a mark where the cursor is, or takes up the one that is there, and types its remark.
 fn Ui.mark_here(mut u: Ui) {
     if u.viewer.room.w == 0 || u.viewer.all.len() == 0 { return }
     let marks = u.viewer.marks_here()
+    if u.viewer.corner.take() is .Some(from) && from != u.viewer.spot {
+        let z = between(from, u.viewer.spot)
+        let (w, h) = (u.viewer.room.w.to_f64(), u.viewer.room.h.to_f64())
+        marks.push(aimux.captures.Mark { x: z.x.to_f64() / w, y: z.y.to_f64() / h, w: z.w.to_f64() / w, h: z.h.to_f64() / h, text: "" })
+        u.viewer.set_marks(marks)
+        u.viewer.fresh = true
+        u.type_note(marks.len() - 1)
+        return
+    }
     let at = u.viewer.mark_at(u.viewer.spot) ?? {
         let (x, y) = share_of(u.viewer.spot, u.viewer.room)
         marks.push(aimux.captures.Mark { x, y, text: "" })
@@ -330,8 +374,24 @@ priv fn Ui.leave_note(mut u: Ui) {
 priv fn Ui.drop_mark(mut u: Ui) {
     let .Some(at) = u.viewer.mark_at(u.viewer.spot) else { return }
     let marks = u.viewer.marks_here()
-    marks.try_remove(at)
+    if marks.try_remove(at) is .Some(m) { u.viewer.dropped.push((u.viewer.path(), at, m)) }
     u.viewer.set_marks(marks)
+}
+
+/// Brings back the mark of this picture that was removed last, with its remark.
+fn Ui.restore_mark(mut u: Ui) {
+    let path = u.viewer.path()
+    let i = u.viewer.dropped.len()
+    while i > 0 {
+        i -= 1
+        if u.viewer.dropped[i].0 != path { continue }
+        let .Some((_, at, m)) = u.viewer.dropped.try_remove(i) else { return }
+        let marks = u.viewer.marks_here()
+        marks.insert(std.num.min(at, marks.len()), m.clone()) ?? ()
+        u.viewer.set_marks(marks)
+        u.viewer.spot = cell_of(m, u.viewer.room)
+        return
+    }
 }
 
 priv fn Ui.go_to_mark(mut u: Ui, by: i64) {
@@ -342,10 +402,28 @@ priv fn Ui.go_to_mark(mut u: Ui, by: i64) {
     u.viewer.spot = cell_of(marks[to.to_u64()], u.viewer.room)
 }
 
-/// A click on the picture, at a cell of the screen.
+/// The button goes down on the picture, at a cell of the screen.
 fn Ui.press_picture(mut u: Ui, x: i64, y: i64) {
     u.keep_note()
-    u.viewer.spot = (x - u.viewer.room.x, y - u.viewer.room.y)
+    u.point_at(x, y)
+    u.viewer.corner = .Some(u.viewer.spot)
+}
+
+/// The pointer is there, or at the nearest cell of the picture.
+fn Ui.point_at(mut u: Ui, x: i64, y: i64) {
+    let r = u.viewer.room
+    u.viewer.spot = (std.num.clamp(x - r.x, 0, std.num.max(0, r.w - 1)), std.num.clamp(y - r.y, 0, std.num.max(0, r.h - 1)))
+}
+
+/// The button comes up: a rectangle was drawn, or this was a click, which marks a place or removes the mark there.
+fn Ui.lift_picture(mut u: Ui, x: i64, y: i64) {
+    if !(u.app.modal.kind is .Picture) || u.viewer.corner is .None { return }
+    u.point_at(x, y)
+    if u.viewer.corner == .Some(u.viewer.spot) && u.viewer.mark_at(u.viewer.spot) is .Some(_) {
+        u.viewer.corner = .None
+        u.drop_mark()
+        return
+    }
     u.mark_here()
 }
 
@@ -423,6 +501,11 @@ priv fn Ui.draw_marked(mut u: Ui, key: str, r: aimux.state.Rect, marks: Vec<aimu
     let typing = u.app.modal.stage == "note"
     let on = u.viewer.mark_at(u.viewer.spot)
     for i in 0..marks.len() {
+        if !marks[i].is_zone() { continue }
+        u.draw_zone(r, zone_of(marks[i], r), if (if typing { u.viewer.typing == i } else { on == .Some(i) }) { p.warning } else { p.primary })
+    }
+    if u.viewer.corner is .Some(from) && from != u.viewer.spot { u.draw_zone(r, between(from, u.viewer.spot), p.warning) }
+    for i in 0..marks.len() {
         let (x, y) = cell_of(marks[i], r)
         let w = mark_width(i + 1)
         let current = if typing { u.viewer.typing == i } else { on == .Some(i) }
@@ -430,12 +513,29 @@ priv fn Ui.draw_marked(mut u: Ui, key: str, r: aimux.state.Rect, marks: Vec<aimu
         let left = std.num.clamp(r.x + x - w / 2, r.x, std.num.max(r.x, r.x + r.w - w))
         u.canvas.fill(area(left, r.y + y, w, 1), if current { p.warning } else { p.primary })
         let _ = u.canvas.text(left, r.y + y, w, " ${i + 1} ", p.on_primary, BOLD)
-        u.canvas.spot(area(left, r.y + y, w, 1), .ViewMark { index: i })
     }
-    if typing || on is .Some(_) { return }
+    if typing || on is .Some(_) && u.viewer.corner is .None { return }
     let (x, y) = u.viewer.spot
     u.canvas.fill(area(r.x + x, r.y + y, 1, 1), p.warning)
     let _ = u.canvas.text(r.x + x, r.y + y, 1, "+", p.on_primary, BOLD)
+}
+
+/// The outline of a rectangle, on the cells at its edge.
+priv fn Ui.draw_zone(mut u: Ui, r: aimux.state.Rect, z: aimux.state.Rect, ink: aimux.theme.Ink) {
+    let p = u.palette()
+    let style = terminal.style_full(terminal.hex_color(ink.over(u.canvas.page)), terminal.hex_color(p.panel.over(u.canvas.page)), BOLD)
+    let (x, y) = (r.x + z.x, r.y + z.y)
+    let side = std.text.repeat("━", std.num.max(0, z.w - 2).to_u64())
+    let ends: Vec<(str, str)> = if z.h == 1 { [("╺", "╸")] } else { [("┏", "┓"), ("┗", "┛")] }
+    for i in 0..ends.len() {
+        let row = if i == 0 { y } else { y + z.h - 1 }
+        let (a, b) = ends[i]
+        let _ = u.canvas.styled(x, row, z.w, if z.w == 1 { "┃" } else { "$a$side$b" }, style)
+    }
+    for k in 1..z.h - 1 {
+        let _ = u.canvas.styled(x, y + k, 1, "┃", style)
+        let _ = u.canvas.styled(x + z.w - 1, y + k, 1, "┃", style)
+    }
 }
 
 priv fn Ui.draw_remarks(mut u: Ui, r: aimux.state.Rect, marks: Vec<aimux.captures.Mark>, beside: bool) {

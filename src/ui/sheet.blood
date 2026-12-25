@@ -195,6 +195,7 @@ pub fn Ui.draw_sheet(mut u: Ui, bounds: aimux.state.Rect, width: i64, lines: Vec
     let x = bounds.x + (bounds.w - w) / 2
     let y = bounds.y + (std.num.max(0, bounds.h - h) + 1) / 2
     u.canvas.fill(area(x, y, w, h), p.panel)
+    u.canvas.frame(area(x, y, w, h), p.border_active)
     for i in 0..lines.len() { u.canvas.line(x + 2, y + 1 + i.to_i64(), w - 4, lines[i]) }
     if keys != "" { u.draw_keys(bounds, keys) }
 }

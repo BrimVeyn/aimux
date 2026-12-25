@@ -238,7 +238,10 @@ fn Ui.grid_panel(mut u: Ui, title: str, right: str) -> aimux.state.Rect {
     let w = if screen.w < 70 { screen.w } else { screen.w * 9 / 10 }
     let h = if screen.h < 24 { screen.h - 2 } else { screen.h * 85 / 100 }
     let r = area((screen.w - w) / 2, std.num.max(0, (screen.h - 2 - h + 1) / 2), w, h)
+    // The status bar says what the keys do.
+    u.canvas.shade(area(0, 0, screen.w, u.places().status.y), p.text)
     u.canvas.fill(r, p.panel)
+    u.canvas.frame(r, p.border_active)
     let inner = r.inset(2, 1)
     u.canvas.line(inner.x, inner.y, inner.w, Line { bits: [bit(cut(title, inner.w - std.text.str_width(right).to_i64() - 1), p.text)], right: [bit(right, p.muted)] })
     area(inner.x, inner.y + 2, inner.w, inner.h - 2)

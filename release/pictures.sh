@@ -144,11 +144,12 @@ for label in placed 'text below leaves it' 'scrolled by lines' 'back in the scro
 is 'cut by the top' 'LLLLYYYY@30x1'
 is 'scrolled out' ''
 is 'and down again' ''
-is 'under a window' 'RRRRGGGG@30x1 LLLLYYYY@30x2'
+# A dialog puts what is behind it in the shade, and pictures away.
+is 'under a window' ''
 is 'sidebar hidden' 'RRRRGGGG@2x2 LLLLYYYY@2x2'
 is 'the other tab' ''
 is 'its own picture under the same id' 'MMMMMMMM@30x4'
-is 'asking what to split with' 'RRRRGGGG@30x2'
+is 'asking what to split with' ''
 is split "$both"
 is 'theme put back' "$both"
 is 'under a toast' 'RRRRGGGG@30x1 RRRRGGGG@30 MMMMMMMM@66x1 LLLLYYYY@30 MMMMMMMM@66x2'
