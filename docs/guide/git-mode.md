@@ -97,8 +97,11 @@ Actions on the selected file:
 | Key   | Action                                           |
 | ----- | ------------------------------------------------ |
 | `a`   | Stage                                            |
+| `A`   | Stage everything                                 |
 | `d`   | Unstage / delete (two-press for destructive ops) |
+| `D`   | Unstage everything                               |
 | `c`   | Open the commit modal                            |
+| `o`   | Open the file in your editor                     |
 | `p`   | Push                                             |
 | `b`   | Toggle review vs base (workspaces)               |
 | `m`   | Move this workspace's changes into another       |
@@ -112,8 +115,9 @@ Actions on the selected file:
 | `y`   | Copy the change with its location                |
 | `Y`   | Add the change to the agent's prompt             |
 | `t`   | Toggle flat / tree list                          |
-| `]`   | Older commit (HEAD~N → N+1)                      |
-| `[`   | Newer commit (HEAD~N → N-1)                      |
+| `T`   | Join folders that hold a single folder, or not   |
+| `[`   | Older commit (HEAD~N → N+1)                      |
+| `]`   | Newer commit (HEAD~N → N-1)                      |
 | `?`   | Help (scoped to git mode)                        |
 | `/`   | Filter the file list                             |
 | `Esc` | Clear the file filter, then exit git mode        |
@@ -177,7 +181,7 @@ data loss.
 
 ## Walking History
 
-`]` and `[` shift a `HEAD~N` offset. At `N=0` (default) the panel shows the
+`[` and `]` shift a `HEAD~N` offset, to older and to newer commits. At `N=0` (default) the panel shows the
 usual Staged / Changes / Untracked split against `HEAD`. At `N>0` the panel
 collapses into a single **HEAD~N** section listing every file that differs
 between `HEAD~N` and the working tree; the diff view and binary
@@ -189,9 +193,8 @@ While the offset is non-zero:
 - `a` / `d` / `c` / `p` are disabled and surface a one-line message; the
   status-bar footer drops them from its hint list so you see only the keys
   that actually do something.
-- The current offset is shown above the panel (`HEAD~N · [ newer · ] older`)
-  and next to the session label in the status bar.
-- Pressing `]` past the oldest available commit clamps the offset and shows
+- The current offset is shown above the panel and in the status bar.
+- Pressing `[` past the oldest available commit clamps the offset and shows
   `no older commit — clamped to HEAD~N`.
 
 Leaving git mode (`Esc`) resets the offset back to `0`.
@@ -214,7 +217,7 @@ selected one says and the files it touched, each with git's own `+`/`-` bar.
 The mouse works too: pointing at a commit selects it, and the wheel scrolls the side it is over.
 
 There is no diff here, because git mode is the screen for one. `Enter` parks it on the commit before
-the selected one, as `]` would: on the newest commit that shows exactly its changes, further back
+the selected one, as `[` would: on the newest commit that shows exactly its changes, further back
 everything since. A commit that came in with a merge opens at that merge.
 
 The log is read when you open it and when you press `r`. **Commits in the log**, **Merge commits in the
@@ -277,14 +280,14 @@ mode listed.
 - `title` — subject line
 - `body` — optional longer description
 
-`Tab` switches fields. Submitting the form runs `git commit`; `Esc`
-cancels and returns to git mode.
+`Tab` switches fields, and `Enter` goes from the title to the body, where it is a new line. `Ctrl+Enter`
+commits what is staged; `Esc` returns to git mode.
 
 `p` pushes the current branch.
 
 ## Multi-repo Projects
 
-When a session's `projectPath` contains nested git repositories — for
+When a project's folder contains nested git repositories — for
 example a project folder holding several sibling repos — aimux discovers
 them automatically and aggregates their status into a single git panel.
 
@@ -305,7 +308,7 @@ them automatically and aggregates their status into a single git panel.
   M w src/app.tsx            ← from `web/`
   ```
 
-  If the session's top-level directory is itself a repo, its files have no
+  If the project's own folder is itself a repo, its files have no
   prefix and appear first.
 
 - **Tree** mode keeps the normal path hierarchy — the sub-repo folders
@@ -317,7 +320,7 @@ them automatically and aggregates their status into a single git panel.
   for the selected file — no manual `cd` required.
 - The branch label above the panel reflects the root repo's branch (or the
   first discovered sub-repo when the root isn't a repo).
-- Walking history with `]` / `[` targets the root/fallback repo: `HEAD~N`
+- Walking history with `[` / `]` targets the root/fallback repo: `HEAD~N`
   across disparate repos doesn't compose cleanly, so history view reverts
   to a single-repo view while the offset is non-zero.
 
@@ -339,7 +342,7 @@ max_depth = 1
   (`node_modules`, `target`, `dist`, `build`) are skipped.
 
 Set `enabled = false` to fall back to the single-repo behaviour: only
-`projectPath` itself is polled, no prefix is shown, no discovery runs.
+the project's own folder is looked at, no prefix is shown, no discovery runs.
 
 ## Auto-commit
 
@@ -408,14 +411,14 @@ config, no background requests run, and the regular commit flow
 
 ### Supported providers
 
-Only assistants with a headless-CLI mode are supported:
+`claude` and `codex`. The assistant of the active tab writes the message; with another one in front,
+auto-commit says that it cannot.
 
-- `claude` (Claude Code CLI)
-- `codex` (Codex CLI)
-- `opencode`
+### Your own prompt
 
-The active tab's assistant determines which CLI is called; if the
-assistant has no headless form, auto-commit stays silent.
+`auto-commit-prompt.md` in the profile directory replaces the prompt aimux sends. `{recentCommits}`,
+`{branch}`, `{sessionTail}` and `{diff}` in it are filled in. The answer has to begin with `TITLE:` and may
+go on with `BODY:`.
 
 ## Status Bar
 

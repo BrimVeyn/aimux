@@ -23,8 +23,8 @@ Each project tracks three kinds of workspace:
   `~/.local/share/aimux/worktrees`, see
   [runtime paths](../reference/runtime-paths.md)). These are
   the ones aimux fully manages: it can create, move, and delete them.
-- **external** — workspaces you created outside aimux that it discovered via
-  `git worktree list`. aimux shows and uses them but won't delete them from disk.
+- **external** — worktrees you created outside aimux, which it found with
+  `git worktree list`. aimux shows and uses them, and leaves their branch alone if you remove them.
 
 ## Creating a workspace
 
@@ -32,7 +32,8 @@ Press `Ctrl+P` to open the **New workspace** modal. It asks one question —
 _What do you want to work on?_ — and derives the rest from your answer:
 
 1. Describe the work. The base defaults to the repository's default branch
-   (`origin/HEAD`, falling back to `main` or `master`); `Tab` switches to it if
+   (`origin/HEAD`, falling back to `main` or `master`, or the one set for the project under
+   **Settings → Workspaces**); `Tab` switches to it if
    you want to fork from somewhere else.
 2. Press `Enter`. The workspace is created straight away.
 3. The assistant picker opens on the new workspace. `Terminal` is not offered
@@ -97,9 +98,9 @@ The **primary** workspace is the repository checkout, and it hosts tabs like
 any other. `Ctrl+N` there opens an assistant in the repo directory itself.
 
 That is deliberate, because a worktree is not free. `git worktree add` checks
-out the _tracked_ files and nothing else: no `.env`, no `node_modules`, no
-`.venv`, no build cache, no local database. A setup step can regenerate some of
-that and can never regenerate a secret. On plenty of repos the isolation buys
+out the _tracked_ files and nothing else: no `node_modules`, no `.venv`, no build
+cache, no local database. aimux copies `.env` over, and the other files you name under
+**Settings → Git → Seed new workspaces with**; a setup step can regenerate some of the rest. On plenty of repos the isolation buys
 less than it costs, and those repos should not have to pay for it.
 
 So `Ctrl+P` is an offer, not a toll gate: it is the short path to an isolated
@@ -160,7 +161,7 @@ workspace — `running…`, `✓ setup ok`, or `✗ exit N` — with the live ou
 underneath, plus **Run** / **Re-run** and **↗**.
 
 That last one matters. The setup PTY is a real tab, but a hidden one: it is not
-in the tab bar, `Ctrl+Tab` skips it, and it is never restored from a snapshot.
+in the tab bar, `h` and `l` skip it, and it is never restored from a snapshot.
 **↗** promotes it into a normal tab in the main pane, because reading a stack
 trace in a bar thirty columns wide is not reading. A promoted tab keeps its last
 frame when the script exits instead of closing like an ordinary tab would —
@@ -204,9 +205,8 @@ Notifications**, where `off` turns it off.
 
 The project heading stays out of it: it could only ever say "somewhere below",
 and the rows underneath say which one. It falls back to `?` / spinner for its
-whole project in the one case where the rows cannot speak — a daemon still
-running a protocol older than the app, which does not send the tab's workspace.
-Restart it with `aimux restart-daemon`.
+whole project in the one case where the rows cannot speak: a daemon older than the
+interface. Restart it with `aimux restart-daemon`.
 
 The tab that rang carries the same `●` in the tab bar, next to its name, so the
 sound points at one tab rather than just happening; it clears when you open that
@@ -264,10 +264,11 @@ Safety:
 
 ## Removing a workspace
 
-In the workspace picker (new-assistant modal), press `Ctrl+D` to delete the
-highlighted workspace. aimux only removes **aimux-temp** workspaces from disk;
-external workspaces are just dropped from the list, and the primary is protected.
-Deleting a workspace closes the tabs running in it.
+Right-click the workspace in the projects list and choose **Remove workspace**. It asks first.
+
+Removing deletes the folder **with everything not committed in it**, for a worktree you made yourself as
+well, and closes the tabs running there. The branch goes too when aimux created the workspace. The primary
+cannot be removed.
 
 Moving with **delete source** is the other way a workspace gets removed — once
 its work has landed in the target.

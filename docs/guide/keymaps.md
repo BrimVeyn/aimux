@@ -45,7 +45,8 @@ The most important modes are:
 - `git-mode`
 - `git-log`
 - `settings`
-- `restart-prompt` (over a pane whose session failed)
+- `stats`
+- `restart-prompt` (over a pane whose program failed)
 
 Windows that open over the interface have modes of their own:
 
@@ -61,8 +62,6 @@ Windows that open over the interface have modes of their own:
 - `modal.git-file-filter`, `modal.git-commit`, `modal.git-commit.confirm`,
   `modal.git-commit.generating`
 - `modal.update-available`
-
-`stats` and `restart-prompt` are modes too.
 
 ## Binding Keys
 
@@ -141,8 +140,10 @@ help views.
 - `i` - focus terminal
 - `r` - rename tab
 - `dd` - close tab
-- `S` - flash jump
+- `S` - flash jump: every project, workspace and tab gets a label to type
 - `f` - follow a link: every link in the active pane gets a label to type
+- `t` - review what the last [turn](ready-to-test.md) changed
+- `w` - open the workspace's [server](servers.md)
 - `Ctrl+N` - new tab (in the active workspace, the repo checkout included)
 - `Ctrl+P` - create workspace (asks what you want to work on, then names it)
 - `Ctrl+R` - restart tab
@@ -170,7 +171,7 @@ help views.
 
 ### Shared between `navigation` and `terminal-input`
 
-- `Leader+b` - toggle project bar
+- `Leader+b` - toggle the tab bar
 - `Leader+B` - toggle right bar
 - `Leader+,` - open the settings screen
 - `Leader+o` - open the git log
@@ -180,6 +181,7 @@ help views.
 - `Leader+p` - capture a web page at three sizes
 - `Leader+a` - attach the screenshot or recording that was just saved
 - `Leader+g` - open the captures
+- `Leader+v` - look at a picture an assistant's tool answered
 - `Leader+1` through `Leader+9` - switch tabs by index
 
 ### `git-mode`
@@ -195,7 +197,7 @@ Enter with `Ctrl+D` from `navigation`. Leading action keys:
 - `x` / `H` - mark the selected file reviewed / hide reviewed files
 - `J` / `K` - next / previous change in the diff
 - `y` / `Y` - copy the change with its location / add it to the agent's prompt
-- `]` / `[` - walk to an older / newer commit baseline (HEAD~N)
+- `[` / `]` - walk to an older / newer commit baseline (HEAD~N)
 - `?` - help (scoped to git-mode, rendered as an overlay)
 
 Navigation and diff scroll keys (`j`/`k`, `Ctrl+N`/`Ctrl+P`, `h`/`l`, arrows,
@@ -242,18 +244,8 @@ It lists every keybinding with a description, grouped by the mode it applies
 to. The view reflects the resolved keymap, so user overrides and removals are
 visible there.
 
-Inside the modal:
-
-- `j` / `k`, arrow `Up` / `Down`, or `Ctrl+N` / `Ctrl+P` move the selection
-  (selection wraps around at the top and bottom).
-- `/` opens a filter field; type to narrow the list by description, mode, keys,
-  or group. In filter mode, `Ctrl+N` / `Ctrl+P` and arrow keys still navigate,
-  `Esc` returns to the list, and all other keys edit the filter buffer.
-- `Esc` closes the modal.
-
-The list is capped at 60% of the terminal height and scrolls only when the
-selection leaves the visible window — navigation across mode groups stays
-in place visually.
+Type to narrow the list by description, mode or keys. `Up` / `Down` and `Ctrl+N` / `Ctrl+P` move, and `Esc`
+closes.
 
 Pressing `?` inside `git-mode` opens a scoped variant of the same modal that
 only lists git-mode bindings. It renders as an overlay above the git view
@@ -273,11 +265,7 @@ filter; the special keys below are intercepted:
 
 See `snippets.md` for the full picker UX.
 
-### Universal selection alternates
+### In every list
 
-Every picker / modal that supports a selection (new tab, project picker,
-snippet picker, theme picker, split picker, update-available, help, and their
-filter sub-modes) accepts **all** of the following as equivalent prev / next
-shortcuts: `j` / `k` (where the mode isn't already bound), arrow `Up` /
-`Down`, and `Ctrl+N` / `Ctrl+P`. Use whichever fits your flow — including
-inside filter fields that otherwise pass keystrokes through to the buffer.
+Pickers and lists take the arrows and `Ctrl+N` / `Ctrl+P`. Those without a text field, such as the target of a
+workspace move, take `j` / `k` too.

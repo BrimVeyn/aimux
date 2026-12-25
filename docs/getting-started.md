@@ -11,7 +11,10 @@ description: Installing aimux, configuring it, and your first project.
   Ubuntu 22.04, Fedora 35 and later)
 - `git`
 - at least one assistant on your `PATH`, such as `claude` or `codex`
-- optional: `gh`, for pull requests; `fzf`, for the directory search of the project picker
+- for pictures: [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/), and no tmux around aimux
+- a [Nerd Font](https://www.nerdfonts.com) for the icons
+- optional: `gh`, for pull requests; `ffmpeg`, for recordings; `poppler`, for changed PDFs; Chrome, to capture web
+  pages; Xcode or `adb`, to capture simulators and Android devices
 
 ## 1. Install
 
@@ -19,7 +22,7 @@ description: Installing aimux, configuring it, and your first project.
 curl -fsSL https://github.com/BrimVeyn/aimux/releases/latest/download/install.sh | sh
 ```
 
-This puts the program in `~/.local/bin` and its skills and sounds in `~/.local/share/aimux`, after
+This puts the program in `~/.local/bin` and its skills, sounds, sprites and browser extension in `~/.local/share/aimux`, after
 checking the download against the SHA-256 of the release. It needs no root. `AIMUX_PREFIX` installs
 under another directory, `AIMUX_VERSION=2.0.0` a given version.
 
@@ -56,19 +59,17 @@ of its own: see [Profiles](concepts/profiles.md).
 aimux
 ```
 
-The first launch also installs shell completion. With no project yet, you start in the project picker.
+The first launch also installs shell completion. With no project yet, you start in the project picker;
+later, in the project you had open last.
 
 ## 4. Create Your First Project
 
-The project picker is the main entrypoint for project management.
-
-Typical first-run flow:
-
-1. Open `aimux`
-2. Create a project from the picker
-3. Optionally attach a project directory
-4. Open a tab for `claude`, `codex`, `opencode`, `grok`, `kimi`, or `terminal`
-5. Use `i` to focus the terminal and `Ctrl+Z` to return to navigation mode
+1. In the picker, press `Enter` on **Create new project**.
+2. Type part of the name of a repository. aimux looks for them under your home directory. `Enter` takes the one
+   selected and proposes its name; `Enter` again creates the project.
+3. Press `Ctrl+N` and choose what to start: Claude, Codex, OpenCode, Grok, Kimi, Antigravity or a terminal.
+4. You are typing in it now. `Ctrl+Z` goes back to navigation, and `i` into the terminal again.
+5. `Ctrl+P` starts a second task beside it, in a [workspace](guide/workspaces.md) of its own.
 
 See [Projects](guide/projects.md) for the full project model.
 
@@ -80,12 +81,14 @@ Important defaults:
 - `i` enters terminal-input mode
 - `Ctrl+G` opens the project picker
 - `Ctrl+N` opens the new-tab modal
+- `Ctrl+P` creates a workspace
 - `Ctrl+S` opens the snippet picker — see [Snippets](guide/snippets.md)
   for inline triggers (`:sig<space>`), built-in variables, and shell-backed
   variables
 - `Ctrl+T` opens the theme picker
 - `Ctrl+D` enters git mode — see [Git mode](guide/git-mode.md)
-- the shipped leader key is `Ctrl+W`
+- the leader key is `Ctrl+W`: `Ctrl+W s` captures an area of the screen for the assistant, `Ctrl+W ,` opens
+  the settings
 
 See [Keymaps](guide/keymaps.md) for the full notation and merge rules.
 

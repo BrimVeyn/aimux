@@ -82,7 +82,16 @@ empty turns it off.
 **Captures folder** (`captures.folder`) is where to look for them; empty, it is where the system saves them.
 **Pictures in the conversation** (`captures.conversation`) shows what Claude's tools answered between the lines
 of its classic screen, and is on; it takes the Claude Code hooks.
+**Page sizes** (`page_captures.sizes`) and **Browser for pages** (`page_captures.browser`) are for
+[web pages at three sizes](sharing-images.md#a-web-page-at-three-sizes).
 See [Sharing images](sharing-images.md).
+
+## New workspaces
+
+**Git** has two settings that have no key in `aimux.toml`. **Seed new workspaces with** lists the untracked files
+copied into each new [workspace](workspaces.md): `.env`, unless you say otherwise. **Refresh the base branch**
+fetches the base before a workspace forks from it, and is on. Under **Workspaces**, each project can have a base
+branch of its own.
 
 ## Setup scripts
 
@@ -108,8 +117,7 @@ The **Notifications** section has one **Sound**, played when an assistant asks
 you something and when one finishes a turn — never for the tab you are looking
 at. `off` is one of its values, so that row is also the off switch. **Volume**
 is a percentage of the file's own level, defaulting well under full because
-this plays a foot from your ears; `aplay` and Windows ignore it and use the
-system volume. **Test sound** plays the current selection at the current
+this plays a foot from your ears; `aplay` ignores it and uses the system volume. **Test sound** plays the current selection at the current
 volume, which is how you find out this machine has no audio player before a
 notification you cared about goes silent.
 
@@ -149,7 +157,7 @@ are grouped under that label rather than filed by what they touch.
 
 With the toggle on, the sidebar draws a small animation per agent state instead
 of the spinner and the dots. It needs a terminal that speaks the Kitty graphics
-protocol — Kitty, Ghostty, WezTerm — and is off under tmux, which owns the grid
+protocol — Kitty, Ghostty — and is off under tmux, which owns the grid
 and does not understand the placeholder cells the sprites are drawn into.
 Anywhere it cannot draw, the spinner and the dots come back.
 
@@ -203,6 +211,7 @@ Settings whose value is a list or a table have no row, and stay in
 - `keymaps`
 - `external_editor.args` and `external_editor.terminal` — lists of words
 - `status_bar.ai_usage.tools` — a list
+- `auto_rename.models`
 
 Snippets and themes each have a picker that does the job better than a list of rows
 would — filtering as you type, previewing as you move. The screen opens those

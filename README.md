@@ -1,45 +1,51 @@
 # aimux
 
-A terminal multiplexer for AI CLIs. Run Claude, Codex, OpenCode and normal
-shell tabs side by side in one TUI, across several projects at once, with
-git worktrees per branch, an in-app diff and pull-request review, split panes,
-snippets, themes, and fully configurable keymaps.
+A terminal multiplexer for AI CLIs. Claude, Codex, OpenCode, Grok, Kimi, Antigravity and plain shells run side
+by side, each task on a git worktree of its own, with review, commit and screenshots in the same window.
 
 ![MIT License](https://img.shields.io/badge/license-MIT-blue)
 
 ![aimux demo](assets/demo.gif)
 
-## Features
+## Why aimux
 
-- multi-project workflow with a dedicated project picker
-- tabs for `claude`, `codex`, `opencode`, `grok`, `kimi`, `antigravity`, and
-  `terminal`
-- split panes with pane focus and resize shortcuts
-- persistent projects with saved layout and tab state
-- profile-isolated config, catalogs, daemon sockets, and runtime state
-- one config file, `aimux.toml`, for keys and everything else
-- snippets catalog and snippet picker
-- configurable git pane (embedded in the sidebar or as a standalone pane) and a
-  dedicated [git mode](docs/guide/git-mode.md) for review / stage / commit /
-  push with a split or stacked, highlighted diff view
-- the same pane's `github` tab (`g`) reads the branch's open pull request
-  through `gh` — title, body, and every CI check with its state and duration
-- [git worktrees](docs/guide/workspaces.md) for running agents on parallel
-  branches — create per-branch workspaces, review each against its base, and
-  squash-move a workspace's work into another
-- the [git log](docs/guide/git-mode.md#git-log) of the repository you work in, full
-  screen, one key from the diff of any commit
-- a mark on the tab when a turn [changed files](docs/guide/ready-to-test.md), with the diff, the
-  server and a reply one key away
-- a Chrome extension to [point at an element](docs/guide/web-picker.md) of your app and hand it to the
-  assistant working on it
-- the [dev servers](docs/guide/servers.md) your tabs run, listed under their workspace, one click
-  from the browser
-- [sharing images](docs/guide/sharing-images.md): a screenshot, or the frames of a screen
-  recording, in the prompt of the assistant with one key; also of an iOS simulator, an Android device,
-  or a web page at three sizes
-- built-in help generated from the resolved keymap
-- theme picker with 34 built-in [themes](docs/guide/themes.md), each dark and light
+**Several agents, without collisions**
+
+- Projects hold [workspaces](docs/guide/workspaces.md), one git worktree per task, and workspaces hold tabs.
+  `Ctrl+P` asks what to work on, makes the worktree, names the branch and starts the assistant on it.
+- Every workspace shows whether its assistant is working, waiting for an answer, or done, with a sound for the
+  last two.
+- Tabs go on running when you close aimux, and are there when you open it again.
+
+**Review where the work happens**
+
+- [Git mode](docs/guide/git-mode.md) (`Ctrl+D`): highlighted diffs, split or stacked, reviewed marks, stage,
+  commit, push. Changed Markdown, images and PDFs show as what they render to.
+- The [git log](docs/guide/git-mode.md#git-log) (`Ctrl+W o`), and the branch's pull request with its checks (`g`).
+- A tab whose last turn changed files gets a [ready-to-test card](docs/guide/ready-to-test.md) (`t`): the files,
+  the new images, the server to try it on, and your answer.
+
+**Show the agent what you see**
+
+- [Capture an area](docs/guide/sharing-images.md) from any application with `Control+Option+S` on macOS. The
+  picture waits in the assistant's prompt while you stay where you are.
+- A gallery of captures (`Ctrl+W g`), and recordings turned into the frames that matter.
+- Comment on a picture: click where something is wrong, type, and the assistant gets the picture with numbered
+  marks and your remarks.
+- The pictures Claude's own tools return, inline in the conversation.
+- A [simulator or an Android device](docs/guide/sharing-images.md#simulators-and-android) (`Ctrl+W d`), or a
+  [web page at three sizes](docs/guide/sharing-images.md#a-web-page-at-three-sizes) (`Ctrl+W p`).
+- [Point at an element](docs/guide/web-picker.md) in Chrome, and the assistant gets its picture, selector and
+  source file.
+
+**And around it**
+
+- The [dev servers](docs/guide/servers.md) your tabs run, listed under their workspace, one click from the browser.
+- [Clickable links](docs/guide/links.md): addresses, and files at their line.
+- Split panes, [snippets](docs/guide/snippets.md), 34 [themes](docs/guide/themes.md), and every
+  [key](docs/guide/keymaps.md) yours to change.
+- [`aimux worker`](docs/reference/cli.md#worker-commands), for an agent that directs others: JSON answers and exit
+  codes made for scripts.
 
 ## Install
 
@@ -47,178 +53,61 @@ snippets, themes, and fully configurable keymaps.
 curl -fsSL https://github.com/BrimVeyn/aimux/releases/latest/download/install.sh | sh
 ```
 
-For macOS 15 or newer on Apple silicon, and Linux (glibc 2.34 or newer) on x64 and arm64. It installs
-under `~/.local`, without root, and checks what it downloads. `aimux update` installs later versions.
+It installs one native program under `~/.local`, without root, and checks what it downloads. `aimux doctor`
+says what is missing on your machine, and `aimux update` installs later versions.
 
-Coming from 1.x, which needed Bun? Read [Moving from 1.x](docs/guide/moving-from-1x.md).
+Coming from 1.x? Read [Migrating to 2.0](docs/guide/migrating-to-2.md) first.
 
-Shell completion (bash, zsh, fish) installs itself the first time you launch
-the TUI: one file in your shell's completions directory, no dotfile edits.
-Run `aimux doctor` to see where it landed, or
-`aimux completion install --shell zsh` to place it yourself. Opt out with
-`AIMUX_NO_COMPLETION_INSTALL=1`. See [docs/reference/cli.md](docs/reference/cli.md#aimux-completion).
+### Requirements
 
-## Quick Start
+- macOS 15 or newer on Apple silicon, or Linux on x64 or arm64 with glibc 2.34 or newer
+- `git`, and at least one assistant on your `PATH`
+- for pictures in the terminal: [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/), and no
+  tmux around aimux
+- a [Nerd Font](https://www.nerdfonts.com), for the icons
 
-```bash
-aimux
-```
+Optional: `gh` for pull requests, `ffmpeg` for recordings, Xcode for iOS simulators, `adb` for Android, Chrome for
+web pages and the element picker, `poppler` for PDFs.
 
-Create your first project in the picker, then open a tab with `Ctrl+N`.
-
-No configuration is needed. To change something, use the settings screen (`Ctrl+W ,`) or write
-`~/.config/aimux/default/aimux.toml`:
-
-```toml
-[project_bar]
-initial_visible = true
-
-[keymaps.navigation]
-"<C-g>" = { action = "project-picker", desc = "Project picker" }
-```
-
-What is in `aimux.toml` is applied at every launch. `aimux doctor` checks it.
-
-For the full setup path, see [`docs/getting-started.md`](docs/getting-started.md).
-
-## Core Concepts
-
-### Profiles
-
-Profile-managed config and catalogs live under:
-
-```text
-~/.config/aimux/<profile>/
-```
-
-The active profile is chosen from:
-
-1. `AIMUX_PROFILE`
-2. `AIMUX_RUNTIME_PROFILE`
-3. `default`
-
-Runtime sockets live in a separate runtime directory that depends on the active
-profile. See [`docs/concepts/profiles.md`](docs/concepts/profiles.md).
-
-### Config vs Runtime State
-
-`aimux` uses multiple files per profile:
-
-- `aimux.toml` - your config
-- `aimux.json` - app-managed preferences and runtime state
-- `aimux-projects.json` - project catalog and project snapshots
-- `aimux-snippets.json` - snippet catalog
-
-Rule of thumb:
-
-- `aimux.toml` says how aimux starts
-- `aimux.json` stores app-managed runtime preferences
-- aimux never writes `aimux.toml`
-
-See [`docs/concepts/config-and-state.md`](docs/concepts/config-and-state.md).
-
-### Projects
-
-A project is a repository you add by picking a folder. Inside it live
-workspaces (git worktrees), and inside those live tabs — one creation action
-per level: `Ctrl+G` for a project, `Ctrl+P` for a workspace, `Ctrl+N` for a
-tab. A project can have:
-
-- a name
-- an optional project directory
-- a persisted project snapshot
-- an order in the project bar and project picker
-
-See [`docs/guide/projects.md`](docs/guide/projects.md).
-
-### Keymaps
-
-Your keys, under `[keymaps]` in `aimux.toml`, are merged with the shipped ones. The
-shipped leader key is `Ctrl+W`.
-
-See [`docs/guide/keymaps.md`](docs/guide/keymaps.md).
-
-## Default Everyday Shortcuts
-
-- `?` - open help
-- `i` - focus terminal, `Ctrl+Z` - leave it
-- `h` / `l` - previous / next tab, `j` / `k` - previous / next project
-- `r` - rename tab, `d d` - close tab, `S` - flash jump
-- `Ctrl+N` - new tab, `Ctrl+P` - new workspace, `Ctrl+G` - project picker
-- `Ctrl+S` - snippet picker, `Ctrl+T` - theme picker
-- `Ctrl+B` - toggle sidebar
-- `Ctrl+D` - enter git mode, `G` - toggle the git pane, `g` - its diff /
-  github tabs
-- `Ctrl+W` is the leader: `Ctrl+W b` project bar, `Ctrl+W u` stats,
-  `Ctrl+W ,` settings, `Ctrl+W 1` … `Ctrl+W 9` switch tab by index
-- in a terminal: `Ctrl+W |` / `Ctrl+W -` split, `Ctrl+W h j k l` focus a pane
-
-The help modal reflects the resolved keymap, so it includes your overrides.
-
-## CLI
+## Quick start
 
 ```bash
 aimux
-aimux worker doctor
-aimux worker run --name investigate --assistant claude "inspect this repository"
-aimux project list
-aimux tab create --assistant claude --new-workspace
-aimux profile list
-aimux completion install --shell zsh
-aimux version
-aimux doctor
-aimux update
-aimux restart-daemon
-aimux restart-terminal-manager
 ```
 
-See [`docs/reference/cli.md`](docs/reference/cli.md) for behavior details.
+1. **Create new project**, then type part of the name of a repository.
+2. `Ctrl+N` starts an assistant in it. `Ctrl+Z` leaves the terminal, `i` goes back in.
+3. `Ctrl+P` starts a second task beside it, in a workspace of its own.
+4. `Ctrl+D` reviews what they changed.
 
-For agent orchestration, prefer the named `aimux worker` commands. They combine
-isolated workspace creation, prompt dispatch, authoritative turn waiting, fleet
-inspection, and guarded cleanup without shell wrappers or `jq`. Pin the target
-with `--project` (or `AIMUX_PROJECT`) for anything long-running: the default
-follows whichever project the UI opened last.
+| Key                       | Does                                             |
+| ------------------------- | ------------------------------------------------ |
+| `?`                       | Help, with the keys as you set them              |
+| `h` `l` / `j` `k`         | Tabs / workspaces                                |
+| `S`                       | Jump to any project, workspace or tab            |
+| `Ctrl+G`                  | Projects                                         |
+| `Ctrl+W s`                | Capture an area of the screen for the assistant  |
+| `Ctrl+W \|` / `Ctrl+W -`  | Split, from inside a terminal                    |
+| `Ctrl+W ,`                | Settings                                         |
+| `Ctrl+W u`                | What you used: tokens, quotas, days              |
 
-## Runtime Model
+`Ctrl+W` is the leader. No configuration is needed; what the settings screen does not cover goes in
+`~/.config/aimux/default/aimux.toml`, described in the [config reference](docs/reference/config-reference.md).
 
-`aimux` is split into:
+## Documentation
 
-- the UI app
-- an IPC daemon
-- a long-lived terminal manager
-
-This split is what allows daemon restarts and some update paths without dropping
-every live PTY immediately.
-
-See [`docs/developer/architecture.md`](docs/developer/architecture.md).
-
-## Documentation Map
-
-- [`docs/getting-started.md`](docs/getting-started.md)
-- [`docs/guide/moving-from-1x.md`](docs/guide/moving-from-1x.md)
-- [`docs/concepts/config-and-state.md`](docs/concepts/config-and-state.md)
-- [`docs/concepts/profiles.md`](docs/concepts/profiles.md)
-- [`docs/guide/projects.md`](docs/guide/projects.md)
-- [`docs/guide/workspaces.md`](docs/guide/workspaces.md)
-- [`docs/guide/git-mode.md`](docs/guide/git-mode.md)
-- [`docs/guide/sharing-images.md`](docs/guide/sharing-images.md)
-- [`docs/guide/keymaps.md`](docs/guide/keymaps.md)
-- [`docs/guide/themes.md`](docs/guide/themes.md)
-- [`docs/guide/settings.md`](docs/guide/settings.md)
-- [`docs/guide/snippets.md`](docs/guide/snippets.md)
-- [`docs/guide/claude-integration.md`](docs/guide/claude-integration.md)
-- [`docs/guide/ai-usage-indicator.md`](docs/guide/ai-usage-indicator.md)
-- [`docs/guide/usage-history.md`](docs/guide/usage-history.md)
-- [`docs/reference/cli.md`](docs/reference/cli.md)
-- [`docs/reference/config-reference.md`](docs/reference/config-reference.md)
-- [`docs/reference/runtime-paths.md`](docs/reference/runtime-paths.md)
-- [`docs/developer/architecture.md`](docs/developer/architecture.md)
+- [Getting started](docs/getting-started.md), and the [index of all pages](docs/index.md)
+- Guides: [projects](docs/guide/projects.md), [workspaces](docs/guide/workspaces.md),
+  [git mode](docs/guide/git-mode.md), [sharing images](docs/guide/sharing-images.md),
+  [settings](docs/guide/settings.md), [keymaps](docs/guide/keymaps.md)
+- Reference: [commands](docs/reference/cli.md), [configuration](docs/reference/config-reference.md),
+  [paths](docs/reference/runtime-paths.md)
+- [Architecture](docs/developer/architecture.md)
 
 ## Development
 
-aimux is written in [Blood](https://blood.dev). `release/toolchain.sh` installs the version it is
-built with into `~/.blood`, and checks it.
+aimux is written in [Blood](https://blood.dev). `release/toolchain.sh` installs the version it is built with into
+`~/.blood`, and checks it.
 
 ```bash
 git clone https://github.com/BrimVeyn/aimux && cd aimux
@@ -228,20 +117,18 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
 blood check && blood lint && blood test
 blood build aimux.main -o aimux
-AIMUX_PROFILE=dev ./aimux
+sh release/smoke.sh ./aimux
 ```
 
-`AIMUX_PROFILE=dev` keeps what you try apart from the aimux you use. `sh release/smoke.sh ./aimux` runs the build in a throwaway home and checks that tabs start and survive a daemon restart.
-`release/try.sh` builds and runs this checkout in a profile of its own, beside the aimux you use.
+`release/smoke.sh` tries the build in a throwaway home. `release/try.sh` builds and runs this checkout in a profile
+of its own, beside the aimux you use.
 
 ## References
 
-- [Pierre — diffs.com](https://diffs.com) — inspiration for the git-mode diff
-  review experience: the split / stacked layout, progressive context folding,
-  and focusing on the first change rather than the top of the file.
-- [herdr](https://github.com/ogulcancelik/herdr) by @ogulcancelik — the
-  per-CLI assistant status heuristics (working / waiting-input / idle)
-  used in the project bar are adapted from herdr's `detect.rs` rule tables.
+- [Pierre — diffs.com](https://diffs.com) inspired the diff review: split and stacked layouts, folded context,
+  and starting on the first change.
+- [herdr](https://github.com/ogulcancelik/herdr) by ogulcancelik: the rules that tell what an assistant is doing are
+  adapted from its `detect.rs`.
 
 ## License
 

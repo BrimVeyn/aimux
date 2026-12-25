@@ -78,8 +78,8 @@ an answer, or idle. The rules, one set per assistant, are adapted from
 ## Protocol versions
 
 Each side opens with the version it speaks, declared in `ipc/` for the UI and in `tm/protocol.blood` for
-the terminal manager. Version 2.0 speaks those of the last 1.x, which is how a 2.0 daemon takes over the
-tabs of a 1.x terminal manager.
+the terminal manager. Version 2.0 speaks those of 1.28 and 1.29, which is how a 2.0 daemon takes over the
+tabs of their terminal manager; one of an earlier version has to be restarted, and the UI offers to.
 
 A message that gains an optional member keeps the version. One that changes its meaning needs a new one,
 and a terminal manager that is left behind then has to be restarted, which ends its tabs.
