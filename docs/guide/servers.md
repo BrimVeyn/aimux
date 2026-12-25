@@ -16,7 +16,7 @@ projects list, with the name of the tab it runs in:
 
 So with several agents at work you can tell which port is which branch.
 
-![A workspace with its server, :4173, in the projects list](../images/overview.png)
+![A workspace with its server, :4173, in the projects list](https://raw.githubusercontent.com/BrimVeyn/aimux/main/docs/images/overview.png)
 
 - Click a line to open the server in your browser.
 - Right-click it to open it, copy its address, or go to its tab.

@@ -8,7 +8,7 @@ description: In-app review, diff view, stage, commit, and push workflow.
 Git mode is a dedicated in-app workflow for reviewing, staging, committing,
 and pushing changes without leaving `aimux`.
 
-![Git mode: the changed files, and the diff of one of them side by side](../images/git-mode.png)
+![Git mode: the changed files, and the diff of one of them side by side](https://raw.githubusercontent.com/BrimVeyn/aimux/main/docs/images/git-mode.png)
 
 Enter it with `Ctrl+D` from navigation. Exit with `Esc`.
 
@@ -207,7 +207,7 @@ Leaving git mode (`Esc`) resets the offset back to `0`.
 workspace's repository over the whole screen: its commits on the left, and on the right what the
 selected one says and the files it touched, each with git's own `+`/`-` bar.
 
-![The git log: commits on the left, the selected one on the right](../images/git-log.png)
+![The git log: commits on the left, the selected one on the right](https://raw.githubusercontent.com/BrimVeyn/aimux/main/docs/images/git-log.png)
 
 | Key               | Action                                |
 | ----------------- | ------------------------------------- |

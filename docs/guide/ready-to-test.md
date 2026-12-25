@@ -9,7 +9,7 @@ When an assistant finishes a turn that changed files, its tab gets a mark with t
 Nothing opens by itself. Click the mark, or press `t` in navigation mode or `Leader+t` from the
 terminal, for the card of that turn:
 
-![The card of a turn: two changed files, a server, and a field for the answer](../images/ready-to-test.png)
+![The card of a turn: two changed files, a server, and a field for the answer](https://raw.githubusercontent.com/BrimVeyn/aimux/main/docs/images/ready-to-test.png)
 
 - the files that changed during the turn, with the lines added and removed
 - the images that appeared meanwhile, such as the screenshots of a test run, also those git ignores;
