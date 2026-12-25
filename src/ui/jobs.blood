@@ -87,9 +87,9 @@ pub enum Job {
     ReadMovie { number: u64, path: str },
     DropFrames { dir: str },
     /// Finds a picture of an assistant's tools, and those around it.
-    FindPicture { number: u64, tab: str, session: Option<str>, which: Which },
+    FindPicture { number: u64, tab: str, session: Option<str>, which: Which, given: Vec<str> },
     /// Makes copies with the marks drawn in, for the prompt of `tab`.
-    DrawMarks { tab: str, all: Vec<(str, Vec<aimux.captures.Mark>)> },
+    DrawMarks { tab: str, all: Vec<(str, Vec<aimux.captures.Mark>)>, replaces: Vec<u64> },
 }
 
 pub enum Answer {
@@ -129,7 +129,7 @@ pub enum Answer {
     ShortcutEnded { chord: str },
     Captures { setting: str, seen: Seen },
     Gallery { own: Vec<aimux.captures.Capture>, seen: Seen },
-    Ready { tab: str, pictures: Vec<str>, text: str, problems: Vec<str> },
+    Ready { tab: str, pictures: Vec<str>, replaces: Vec<u64>, text: str, problems: Vec<str> },
     MovieStep { number: u64, doing: str, done: i64 },
     Pictured { number: u64, found: Pictured },
     Movie { number: u64, read: Result<(aimux.captures.Film, Vec<aimux.captures.Frame>), str> },
@@ -283,25 +283,27 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
             let out: Vec<str> = []
             let problems: Vec<str> = []
             for p in pictures { match aimux.captures.ready(p) { .Ok(path) => out.push(path.clone()), .Err(why) => problems.push(why.clone()) } }
-            .Ready { tab: tab.clone(), pictures: out, text: text.clone(), problems }
+            .Ready { tab: tab.clone(), pictures: out, replaces: [], text: text.clone(), problems }
         }
         .ReadMovie { number, path } => {
             let read = aimux.captures.film_frames(path, { doing, done => tell(.MovieStep { number, doing: doing.clone(), done }) }, { => stopped.load(.Relaxed) >= number })
             .Movie { number, read }
         }
-        .FindPicture { number, tab, session, which } => .Pictured { number, found: find_picture(tab, session, which) },
-        .DrawMarks { tab, all } => {
+        .FindPicture { number, tab, session, which, given } => .Pictured { number, found: find_picture(tab, session, which, given) },
+        .DrawMarks { tab, all, replaces } => {
+            let old: Vec<u64> = []
             let pictures: Vec<str> = []
             let problems: Vec<str> = []
             let said: Vec<Vec<aimux.captures.Mark>> = []
-            for (path, marks) in all {
+            for i in 0..all.len() {
+                let (path, marks) = all[i].clone()
                 match if marks.len() == 0 { aimux.captures.ready(path) } else { aimux.captures.marked_copy(path, marks) } {
-                    .Ok(copy) => { pictures.push(copy.clone()); said.push(marks.clone()) }
+                    .Ok(copy) => { pictures.push(copy.clone()); said.push(marks.clone()); old.push(replaces.get_cloned(i) ?? 0) }
                     .Err(why) => problems.push(why.clone()),
                 }
             }
             aimux.captures.prune(aimux.ids.now_ms())
-            .Ready { tab: tab.clone(), pictures, text: aimux.captures.about_marks(said), problems }
+            .Ready { tab: tab.clone(), pictures, replaces: old, text: aimux.captures.about_marks(said), problems }
         }
         .DropFrames { dir } => {
             if dir.starts_with("${aimux.captures.own_dir()}/frames-") { std.sys.Fs.remove_tree(dir) ?? () }

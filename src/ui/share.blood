@@ -28,6 +28,7 @@ pub struct Share {
     /// Why the folder cannot be read.
     pub trouble: str = "",
     pub handing: Vec<Handing> = [],
+    pub given: Vec<Given> = [],
     pub gallery: Gallery = Gallery {},
     pub movie: Option<Movie> = .None,
     /// Counts the recordings read: the worker stops when its own number is called.
@@ -43,6 +44,12 @@ pub struct Handing {
     pub at: i64,
     /// Paste it then, even if the program does not say it takes pastes.
     pub until: i64,
+    /// The picture `text` is the path of.
+    pub picture: str = "",
+    /// The picture of the prompt it takes the place of, by Claude's number; 0 for none.
+    pub replaces: u64 = 0,
+    /// Nothing to paste: the picture before it has to be in, then the cursor goes to the end.
+    pub settles: bool = false,
 }
 
 const LOOK_MS: i64 = 2000
@@ -93,24 +100,34 @@ priv fn cannot_take(t: aimux.state.Tab, name: str) -> Option<str> {
 }
 
 /// Puts pictures, then a text, in the prompt of a tab.
-fn Ui.hand_over(mut u: Ui, tab: str, pictures: Vec<str>, text: str) {
+fn Ui.hand_over(mut u: Ui, tab: str, pictures: Vec<str>, text: str) { u.hand_over_for(tab, pictures, [], text) }
+
+/// The same, each picture taking the place of the one of that number in the prompt, if any.
+fn Ui.hand_over_for(mut u: Ui, tab: str, pictures: Vec<str>, replaces: Vec<u64>, text: str) {
     let .Some(i) = u.app.tab_index(tab) else { return }
     let who = u.app.tabs[i].assistant.clone()
-    u.share.queue(tab, who, pictures, text, u.now)
+    u.share.queue(tab, who, pictures, replaces, text, u.now)
     if who == "terminal" { u.toast(.Info, "A plain terminal gets the path") }
     if u.app.active == .Some(tab.clone()) && !u.app.modal.is_open() && !u.app.focus.is_view() { u.app.focus = .Insert }
     u.hand_out()
 }
 
-fn Share.queue(mut s: Share, tab: str, who: str, pictures: Vec<str>, text: str, now: i64) {
+fn Share.queue(mut s: Share, tab: str, who: str, pictures: Vec<str>, replaces: Vec<u64>, text: str, now: i64) {
     let at = now
     for h in s.handing { at = std.num.max(at, h.at) }
     let until = at + 10000
-    for p in pictures {
+    for i in 0..pictures.len() {
+        let p = pictures[i].clone()
         // Those that only see a path get it as it is, a shell as it would have to be typed.
         let words = if reads_paths(who) { aimux.captures.escaped(p) } else if who == "terminal" { "${aimux.captures.escaped(p)} " } else { "$p " }
-        s.handing.push(Handing { tab: tab.clone(), text: words, at, until })
+        let old = replaces.get_cloned(i) ?? 0
+        s.handing.push(Handing { tab: tab.clone(), text: words, at, until, picture: p, replaces: old })
         at += 40
+        if old != 0 {
+            at += 60
+            s.handing.push(Handing { tab: tab.clone(), text: "", at, until: at + 5000, settles: true })
+            at += 40
+        }
     }
     // A sentence is nothing to a shell.
     if text == "" || who == "terminal" { return }
@@ -125,8 +142,23 @@ fn Ui.hand_out(mut u: Ui) {
         let .Some(i) = u.app.tab_index(tab) else { u.share.handing.try_remove(0); continue }
         let ready = u.app.tabs[i].modes.bracketed_paste || u.app.tabs[i].assistant == "terminal"
         if !ready && u.now < u.share.handing[0].until { u.share.handing[0].at = u.now + 100; return }
+        let old = u.share.handing[0].replaces
+        if u.share.handing[0].settles {
+            if u.awaits_number(tab) && u.now < u.share.handing[0].until { u.share.handing[0].at = u.now + 60; return }
+            u.share.handing.try_remove(0)
+            u.to_prompt_end(tab)
+            continue
+        }
+        if old != 0 {
+            if !u.take_out(tab, old) { u.toast(.Info, "[Image #$old] is still in the prompt too: aimux could not tell where it stands") }
+            u.share.handing[0].replaces = 0
+            u.share.handing[0].at = u.now + 80
+            return
+        }
         let text = u.share.handing[0].text.clone()
+        let picture = u.share.handing[0].picture.clone()
         u.share.handing.try_remove(0)
+        if picture != "" && u.app.tabs[i].assistant == "claude" { u.note_given(tab, picture) }
         u.paste_into(tab, text)
     }
 }
@@ -138,12 +170,12 @@ fn Ui.attach_pictures(mut u: Ui, pictures: Vec<str>, text: str) {
     u.start(.Ready { tab: tab ?? "", pictures: pictures.clone(), text: text.clone() })
 }
 
-fn Ui.hear_ready(mut u: Ui, tab: str, pictures: Vec<str>, text: str, problems: Vec<str>) {
+fn Ui.hear_ready(mut u: Ui, tab: str, pictures: Vec<str>, replaces: Vec<u64>, text: str, problems: Vec<str>) {
     for p in problems { u.toast(.Error, p) }
     if pictures.len() == 0 { return }
     // It may have asked something, or ended, since.
     if u.no_taker(.Some(tab.clone())) is .Some(why) { u.toast(.Warning, "Not attached: $why"); return }
-    u.hand_over(tab, pictures, text)
+    u.hand_over_for(tab, pictures, replaces, text)
 }
 
 // Taking -------------------------------------------------------------------------------------------

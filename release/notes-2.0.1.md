@@ -6,6 +6,10 @@ Fixes for 2.0.0.
 - Assistants at work in other projects show as such as soon as aimux opens, not once you open their project.
 - `aimux tab list` knows the tabs after `aimux restart-daemon`, with no interface open.
 - Commands about a tab, such as `aimux tab snapshot`, find it whichever project it is in.
+- A picture you comment on while it waits in Claude's prompt gives its place to the copy with your remarks. Both were
+  sent.
+- Such a picture opens sharp, and so is the copy: aimux took Claude's small preview for it. Large captures are no
+  longer reduced to 2000 pixels on the screen either.
 - The `+` and `-` of the workspace on screen follow a commit at once.
 
 ## Update

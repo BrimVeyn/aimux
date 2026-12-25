@@ -443,11 +443,35 @@ priv fn Pool.take_spotted(mut p: Pool, s: Spotted) {
     if read is .Some(b) { p.take(b.view_of(), "", .Some(Spotted { id: s.id, at: s.at, data: s.data.clone(), attached: s.attached })) }
 }
 
-/// The original of a thumbnail Claude drew in a tab.
-pub fn original_of(dir: str, tab: str, transcript: Option<str>, thumb: image.Image) -> Option<str> needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } {
+/// Of the captures aimux took, those the thumbnail is looked for among.
+const OWN_LOOKED_AT: u64 = 20
+
+/// The original of a thumbnail Claude drew in a tab. First among the pictures the tab was given and the
+/// latest captures: one that is not sent yet is nowhere else, and Claude keeps a smaller copy of a large one.
+pub fn original_of(dir: str, tab: str, transcript: Option<str>, likely: str, given: Vec<str>, thumb: image.Image) -> Option<str> needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } {
     let (w, h) = (thumb.w.to_u64(), thumb.h.to_u64())
     let across = std.num.max(1, std.num.min(ACROSS, w))
     let down = std.num.max(1, std.num.min(ACROSS, (across * h + w / 2) / w))
+    let paths = given.clone()
+    for c in list_own() {
+        if paths.len() >= given.len() + OWN_LOOKED_AT { break }
+        // A small one stands for an original that was not found.
+        if c.kind is .Picture && !c.path.contains("/thumbnail-") && !paths.contains(c.path) { paths.push(c.path.clone()) }
+    }
+    let own = Pool { across, down, width: w, height: h }
+    // A copy with remarks is so like its original that both would do: the likely one alone is asked first.
+    if likely != "" && !likely.contains("/thumbnail-") {
+        let one = Pool { across, down, width: w, height: h }
+        let read: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(likely, LONGEST_LINE)
+        if read is .Some(b) { one.take(b.view_of(), likely, .None) }
+        if best_of(look_of(thumb, across, down), one.looks) is .Some(_) { return .Some(likely.clone()) }
+    }
+    for p in paths {
+        let read: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(p, LONGEST_LINE)
+        if read is .Some(b) { own.take(b.view_of(), p, .None) }
+    }
+    if best_of(look_of(thumb, across, down), own.looks) is .Some(i) { return .Some(own.from[i].0.clone()) }
+
     let pool = Pool { across, down, width: w, height: h }
     for c in list_agent(dir, tab) {
         let read: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(c.path, LONGEST_LINE)

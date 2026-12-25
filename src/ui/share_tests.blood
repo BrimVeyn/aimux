@@ -34,8 +34,8 @@ test "whoever cannot take a picture is named, with why" {
 test "each program gets the path as it reads it, one at a time" {
     for (who, path) in [("claude", "/a\\ b.png"), ("opencode", "/a\\ b.png"), ("gemini", "/a b.png "), ("terminal", "/a\\ b.png ")] {
         let s = Share {}
-        s.queue("t", who, ["/a b.png", "/c.png"], "look", 1000)
-        s.queue("t", who, ["/d.png"], "", 1000)
+        s.queue("t", who, ["/a b.png", "/c.png"], [], "look", 1000)
+        s.queue("t", who, ["/d.png"], [], "", 1000)
         let all = s.handing
         if who == "terminal" { assert all.len() == 3 && all[0].text == path; continue }
         assert all.len() == 4 && all[0].text == path && all[0].at == 1000 && all[2].text.trim() == "look"
@@ -59,3 +59,62 @@ test "new captures are offered once they are whole, and old files never" {
 priv fn row(text: str) -> aimux.ipc.Line { aimux.ipc.Line { spans: [aimux.ipc.Span { text: text.clone() }] } }
 
 priv fn a_shot(path: str, size: u64, at: i64) -> aimux.captures.Capture { aimux.captures.Capture { path: path.clone(), size, at } }
+
+priv const RULE: str = "────────────────────────────────"
+
+test "a picture is found in Claude's prompt, wherever it stands" {
+    let rows = prompt_rows(["❯ an older one [Image #1]", "● Done", RULE, "❯\u{a0}look at [Image #2] [Image #4] this", "  and that: é [Image #5]", RULE, "  auto mode on"])
+    assert rows == ["look at [Image #2] [Image #4] this", "and that: é [Image #5]"]
+    assert pictures_in_prompt(rows) == [2, 4, 5]
+    assert steps_behind(rows, 2, 60) == .Some(9) && steps_behind(rows, 4, 60) == .Some(11)
+    // " this", the end of the row, "and that: é " and the picture itself.
+    assert steps_behind(rows, 5, 60) == .Some(11 + 5 + 1 + 12 + 1)
+    assert steps_behind(rows, 1, 60) is .None && steps_behind(rows, 5, 34) is .None && steps_behind(rows, 4, 34) == .Some(11)
+    // Its end is not on the screen, or there is no prompt.
+    assert prompt_rows([RULE, "❯ look"]) == [] && prompt_rows(["❯ 1. Yes", "  2. No"]) == [] && prompt_rows([]) == []
+    assert pictures_in_prompt(["[Image #", "[Image #x] [Image #3"]) == []
+}
+
+test "a picture with remarks takes the place of the one without" {
+    let s = Share {}
+    s.queue("t", "claude", ["/a.png", "/b.png"], [3, 0], "(1) here", 1000)
+    let all = s.handing
+    assert all.len() == 4 && all[0].replaces == 3 && all[1].settles && all[2].replaces == 0 && all[2].picture == "/b.png"
+    for i in 1..4 { assert all[i].at > all[i - 1].at }
+}
+
+test "the picture previewed over the prompt is the one the cursor touches" {
+    let lines: Vec<str> = ["│ 1 │", "╰───╯", "      hints", RULE, "❯ at [Image #1] and [Image #2][Image #3]", RULE, "  auto"]
+    // Right behind the first, right before it, and on neither.
+    assert previewed(lines, 1, 4, 15) == 1 && previewed(lines, 1, 4, 5) == 1 && previewed(lines, 1, 4, 17) == 0
+    // Between two it could be either.
+    assert previewed(lines, 1, 4, 30) == 0 && previewed(lines, 1, 4, 40) == 3
+    // A picture further up is of the conversation.
+    let further: Vec<str> = ["", "", "", ""]
+    for l in lines { further.push(l.clone()) }
+    assert previewed(further, 1, 8, 15) == 0 && previewed(lines, -1, 4, 15) == 0
+    assert previewed(lines, 1, -1, -1) == 0 && previewed([], 0, 0, 0) == 0
+}
+
+test "Claude's own space after the sign is one cell" {
+    let lines: Vec<str> = ["╰──╯", "", "", RULE, "❯\u{a0}look [Image #8]", RULE]
+    assert std.text.str_width("\u{a0}") == 1
+    assert std.text.str_width("❯") == 1
+    assert previewed(lines, 0, 4, 17) == 8
+}
+
+test "pictures get their numbers in order, and lose them with the prompt" {
+    let all: Vec<Given> = [Given { tab: "t", path: "/a" }, Given { tab: "t", path: "/b" }, Given { tab: "u", path: "/c" }]
+    number_pictures(mut all, "t", [1], 100)
+    number_pictures(mut all, "t", [2, 1], 200)
+    assert all[0].number == 1 && all[1].number == 2 && all[2].number == 0
+    // Sent; Claude counts from one again.
+    number_pictures(mut all, "t", [], 300)
+    all.push(Given { tab: "t", path: "/d", since: 300 })
+    number_pictures(mut all, "t", [1], 400)
+    assert all[0].number == GONE && all[1].number == GONE && all[3].number == 1
+    // One that was never taken does not claim the number of a later one.
+    all.push(Given { tab: "t", path: "/e", after: 1, since: 500 })
+    number_pictures(mut all, "t", [1, 2], 20000)
+    assert all[3].number == 1 && all[4].number == GONE
+}

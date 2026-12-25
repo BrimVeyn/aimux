@@ -25,6 +25,8 @@ pub struct Viewer {
     /// Waiting for the original; the answer to an older question is not taken.
     pub looking: bool = false,
     pub asked: u64 = 0,
+    /// Its number, when it was clicked in the prompt; else 0.
+    pub previewed: u64 = 0,
     /// The gallery it was opened from, which comes back.
     pub from_gallery: bool = false,
     pub gallery_at: u64 = 0,
@@ -34,7 +36,8 @@ const CORNER: (i64, i64) = (0, 0)
 const NO_ROOM: aimux.state.Rect = aimux.state.Rect { x: 0, y: 0, w: 0, h: 0 }
 /// Pictures held for the panes and the viewer. Their keys begin with it.
 const VIEWED: str = "view:"
-const VIEW_SIDE: u64 = 2000
+/// As large as a whole high-density screen: a smaller copy would blur the text in it.
+const VIEW_SIDE: u64 = 4096
 
 /// The number of a mark on the picture is ` 1 `, about a pointer's reach.
 priv fn mark_width(n: u64) -> i64 { "$n".len().to_i64() + 2 }
@@ -155,7 +158,9 @@ fn Ui.open_found(mut u: Ui, f: FoundPicture) {
         return
     }
     if f.data == "" { return }
-    u.look_for_picture(f.tab, .Like { format: f.format.clone(), data: f.data.clone(), width: f.width, height: f.height })
+    let number = u.previewed_in(f.tab, f.name)
+    u.look_for_picture(f.tab, .Like { format: f.format.clone(), data: f.data.clone(), width: f.width, height: f.height, likely: u.given_as(f.tab, number) })
+    u.viewer.previewed = number
 }
 
 /// Which of a tab's pictures is meant.
@@ -163,7 +168,9 @@ pub enum Which {
     Last,
     Numbered { id: u64 },
     /// The original of what Claude drew small.
-    Like { format: str, data: str, width: u32, height: u32 },
+    ///
+    /// `likely` is the file it should be, or empty.
+    Like { format: str, data: str, width: u32, height: u32, likely: str },
 }
 
 priv fn Ui.look_for_picture(mut u: Ui, tab: str, move which: Which) {
@@ -172,8 +179,9 @@ priv fn Ui.look_for_picture(mut u: Ui, tab: str, move which: Which) {
     u.viewer.looking = true
     u.viewer.from_gallery = false
     u.viewer.note = ""
+    u.viewer.previewed = 0
     u.view_pictures([], 0, tab)
-    u.start(.FindPicture { number: u.viewer.asked, tab: tab.clone(), session: u.app.tabs[i].session.clone(), which })
+    u.start(.FindPicture { number: u.viewer.asked, tab: tab.clone(), session: u.app.tabs[i].session.clone(), which, given: [g.path.clone() for g in u.share.given if g.tab == tab && !g.path.contains("/thumbnail-")] })
 }
 
 /// What came of it: the pictures of the tab, which one it is, and a thing to say.
@@ -185,7 +193,7 @@ pub struct Pictured {
     pub known: bool = true,
 }
 
-fn find_picture(tab: str, session: Option<str>, which: Which) -> Pictured needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix } {
+fn find_picture(tab: str, session: Option<str>, which: Which, given: Vec<str>) -> Pictured needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix } {
     let path: Option<str> = .None
     let note = ""
     let dir = aimux.captures.agent_dir()
@@ -195,10 +203,10 @@ fn find_picture(tab: str, session: Option<str>, which: Which) -> Pictured needs 
             path = aimux.captures.picture_by_id(tab, session, id)
             if path is .None { return Pictured { all: [], note: "That picture is no longer kept" } }
         }
-        .Like { format, data, width, height } => {
+        .Like { format, data, width, height, likely } => {
             let read: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)
             let thumb = pixels_of(format, read ?? [], width, height) ?? { return Pictured { all: [], note: "That picture cannot be read" } }
-            path = aimux.captures.original_of(dir, tab, aimux.captures.transcript_of(dir, tab, session), thumb)
+            path = aimux.captures.original_of(dir, tab, aimux.captures.transcript_of(dir, tab, session), likely, given, thumb)
             if path is .None {
                 // Better the small one than another picture.
                 let to = aimux.captures.new_path("thumbnail", ".png")
@@ -247,6 +255,7 @@ fn Ui.hear_pictured(mut u: Ui, number: u64, p: Pictured) {
     }
     if u.app.tab_index(u.viewer.tab) is .Some(i) && u.offers_rows(i) { u.offer_rows() }
     u.viewer.all = p.all.clone()
+    if p.at < p.all.len() { u.know_given(u.viewer.tab.clone(), p.all[p.at].path, u.viewer.previewed) }
     u.viewer.note = p.note.clone()
     u.show_picture(p.at)
 }
@@ -441,10 +450,20 @@ fn Ui.send_viewed(mut u: Ui) {
     // The one shown needs no marks to be sent, but does not come along when others have them.
     if all.len() > 1 && u.viewer.marks_here().len() == 0 { all.retain { a => a.0 != here } }
     let tab = u.viewer.tab.clone()
+    // One that waits in the prompt already gives its place to the copy with the remarks.
+    let before = all.len()
+    all.retain { a => a.1.len() > 0 || u.number_in_prompt(tab, a.0) == 0 }
+    let replaces: Vec<u64> = [u.number_in_prompt(tab, a.0) for a in all]
+    if all.len() == 0 {
+        u.viewer.from_gallery = false
+        u.close_viewer()
+        u.toast(.Info, if before > 0 { "It is in the prompt already" } else { "Nothing to attach" })
+        return
+    }
     for a in all { u.viewer.marks.retain { m => m.0 != a.0 } }
     u.viewer.from_gallery = false
     u.close_viewer()
-    u.start(.DrawMarks { tab, all })
+    u.start(.DrawMarks { tab, all, replaces })
 }
 
 // Drawing ------------------------------------------------------------------------------------------

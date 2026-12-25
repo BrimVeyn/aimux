@@ -131,7 +131,20 @@ pub fn Ui.on_paste(mut u: Ui, text: str) {
         return
     }
     if !(u.app.focus is .Insert) { return }
-    if u.app.active.clone() is .Some(tab) { u.paste_into(tab, text) }
+    if u.app.active.clone() is .Some(tab) {
+        // A file dropped on the window comes as its path.
+        let path = dropped_picture(text)
+        if path != "" && u.app.tab_index(tab) is .Some(i) && u.app.tabs[i].assistant == "claude" { u.note_given(tab, path) }
+        u.paste_into(tab, text)
+    }
+}
+
+/// The path of a picture, when a text is that and nothing else.
+fn dropped_picture(text: str) -> str {
+    if text.len() > 4096 || text.contains("\n") { return "" }
+    let words = aimux.assistants.shell_split(text)
+    if words.len() != 1 || !words[0].starts_with("/") || !(aimux.captures.kind_of(words[0]) is .Some(.Picture)) { return "" }
+    words[0].clone()
 }
 
 /// Runs an action by its name in the keymaps.
