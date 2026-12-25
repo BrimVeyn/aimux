@@ -1,0 +1,216 @@
+/// What stands in Claude's prompt and is not sent yet, read off its screen: which pictures, and how to
+/// take one out without touching the words around it. To Claude's cursor a picture is one character.
+namespace aimux.ui
+
+/// A picture that was put in a prompt.
+@derive(Eq, Show)
+pub struct Given {
+    pub tab: str,
+    pub path: str,
+    /// As Claude calls it, `[Image #3]`; 0 until it shows, `GONE` once it was sent or removed: Claude may
+    /// give that number to another picture then.
+    pub number: u64 = 0,
+    /// The highest number in the prompt before it came.
+    pub after: u64 = 0,
+    pub since: i64 = 0,
+}
+
+const GONE: u64 = 0xffffffffffffffff
+/// A picture that has no number by then was not taken.
+const NUMBER_MS: i64 = 10000
+
+/// Those of old prompts are of no use, and none is ever taken back.
+const GIVEN_KEPT: u64 = 50
+const PICTURE: str = "[Image #"
+
+/// Rows between a preview and the prompt it belongs to, at most: its frame, and a line of hints.
+const PREVIEW_GAP: i64 = 3
+
+/// The number of the picture Claude shows a preview of: the one its cursor touches, when the picture that
+/// ends above row `below` lies right over the prompt. 0 when that is not so, or two are touched.
+fn previewed(lines: Vec<str>, below: i64, row: i64, col: i64) -> u64 {
+    let .Some((first, last)) = prompt_place(lines) else { return 0 }
+    let rule = first.to_i64() - 1
+    if below > rule || below < rule - PREVIEW_GAP || row < first.to_i64() || row > last.to_i64() { return 0 }
+    let out: u64 = 0
+    let text = lines[row.to_u64()].clone()
+    for p in pictures_in_row(text) {
+        if std.text.str_width(text[0..p.0]).to_i64() != col && std.text.str_width(text[0..p.1]).to_i64() != col { continue }
+        if out != 0 { return 0 }
+        out = p.2
+    }
+    out
+}
+
+/// The same for a picture that was clicked.
+fn Ui.previewed_in(u: Ui, tab: str, name: u64) -> u64 {
+    let .Some(i) = u.app.tab_index(tab) else { return 0 }
+    let .Some(s) = u.app.tabs[i].screen.clone() else { return 0 }
+    if u.app.tabs[i].assistant != "claude" || s.viewport_y < s.base_y { return 0 }
+    let below: i64 = -1
+    for p in s.pictures { if p.name == name { below = std.num.max(below, p.row + p.rows.to_i64()) } }
+    previewed([l.text() for l in s.lines], below, s.cursor_row ?? -1, s.cursor_col ?? -1)
+}
+
+/// The first and the last row of the prompt; `None` when it is not on the screen whole.
+priv fn prompt_place(lines: Vec<str>) -> Option<(u64, u64)> {
+    let i = lines.len()
+    while i > 1 {
+        i -= 1
+        if !lines[i].trim_start().starts_with("❯") || !lines[i - 1].trim_start().starts_with("──") { continue }
+        for k in i + 1..lines.len() { if lines[k].trim_start().starts_with("──") { return .Some((i, k - 1)) } }
+        return .None
+    }
+    .None
+}
+
+/// The rows of the prompt, without the frame around them. Empty when it is not on the screen.
+fn prompt_rows(lines: Vec<str>) -> Vec<str> {
+    let .Some((from, to)) = prompt_place(lines) else { return [] }
+    let first = lines[from].trim_start()
+    let out: Vec<str> = [inside(first["❯".len()..first.len()])]
+    // Two cells in, below the text of the first.
+    for k in from + 1..to + 1 { out.push(if lines[k].starts_with("  ") { lines[k][2..lines[k].len()].trim_end().clone() } else { lines[k].trim_end().clone() }) }
+    out
+}
+
+/// Without the one space after the sign, which may be of the kind that does not break.
+priv fn inside(row: str) -> str {
+    let rest = if row.starts_with("\u{a0}") { row["\u{a0}".len()..row.len()].clone() } else if row.starts_with(" ") { row[1..row.len()].clone() } else { row.clone() }
+    rest.trim_end().clone()
+}
+
+/// The pictures in a row: where each begins and ends, and its number.
+priv fn pictures_in_row(row: str) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let from: u64 = 0
+    loop {
+        let next: Option<u64> = try std.text.find(row[from..row.len()], PICTURE)
+        let .Some(at) = next else { return out }
+        let start = from + at
+        let end = start + PICTURE.len()
+        while end < row.len() && row.byte(end) >= '0' && row.byte(end) <= '9' { end += 1 }
+        from = end
+        if end == row.len() || row.byte(end) != ']' { continue }
+        out.push((start, end + 1, std.num.parse_u64(row[start + PICTURE.len()..end]) ?? 0))
+    }
+}
+
+fn pictures_in_prompt(rows: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for r in rows { for p in pictures_in_row(r) { out.push(p.2) } }
+    out
+}
+
+/// How often the cursor moves to cross a text.
+priv fn steps(text: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    let all = pictures_in_row(text)
+    while at < text.len() {
+        let here = at
+        for p in all { if p.0 == at { here = p.1 } }
+        at = if here > at { here } else { grapheme_end(text, at) }
+        n += 1
+    }
+    n
+}
+
+/// How many steps from the start of the prompt to right behind a picture. `None` when it is not there, or
+/// when a row above it is so full that whether a space follows it cannot be told.
+fn steps_behind(rows: Vec<str>, number: u64, width: u64) -> Option<u64> {
+    let n: u64 = 0
+    for r in rows {
+        for p in pictures_in_row(r) { if p.2 == number { return .Some(n + steps(r[0..p.1])) } }
+        let here = steps(r)
+        if std.text.str_width(r) + 1 >= width { return .None }
+        // The space or the new line that ends it.
+        n += here + 1
+    }
+    .None
+}
+
+/// The prompt of a tab, and how many cells it is wide.
+priv fn Ui.prompt_of(u: Ui, tab: str) -> (Vec<str>, u64) {
+    let .Some(i) = u.app.tab_index(tab) else { return ([], 0) }
+    if u.app.tabs[i].assistant != "claude" { return ([], 0) }
+    let .Some(s) = u.app.tabs[i].screen.clone() else { return ([], 0) }
+    // The tail is short; a long prompt is only whole in the view.
+    let lines: Vec<str> = if s.viewport_y < s.base_y && s.tail is .Some(tail) { [l.text() for l in tail] } else { [l.text() for l in s.lines] }
+    let width: u64 = 0
+    for l in lines { if l.trim_start().starts_with("──") { width = std.num.max(width, std.text.str_width(l.trim_end())) } }
+    (prompt_rows(lines), if width > 2 { width - 2 } else { 0 })
+}
+
+/// Remembers a picture that is being put in a prompt.
+fn Ui.note_given(mut u: Ui, tab: str, path: str) {
+    let after: u64 = 0
+    for n in pictures_in_prompt(u.prompt_of(tab).0) { after = std.num.max(after, n) }
+    if u.share.given.len() >= GIVEN_KEPT { u.share.given.try_remove(0) }
+    u.share.given.push(Given { tab: tab.clone(), path: path.clone(), after, since: u.now })
+}
+
+/// What stands in the prompt under a number turned out to be this one: it was put there before aimux was
+/// started, or not by aimux.
+fn Ui.know_given(mut u: Ui, tab: str, path: str, number: u64) {
+    if number == 0 { return }
+    u.share.given.retain { g => g.tab != tab || g.number != number }
+    if u.share.given.len() >= GIVEN_KEPT { u.share.given.try_remove(0) }
+    u.share.given.push(Given { tab: tab.clone(), path: path.clone(), number })
+}
+
+/// Learns from a new screen what Claude calls the pictures it was given: they come in order.
+fn Ui.number_given(mut u: Ui, tab: str) {
+    if !u.share.given.any({ g => g.tab == tab && g.number != GONE }) { return }
+    let rows = u.prompt_of(tab).0
+    // A question stands where the prompt was.
+    if rows.len() == 0 { return }
+    number_pictures(mut u.share.given, tab, pictures_in_prompt(rows), u.now)
+}
+
+fn number_pictures(mut given: Vec<Given>, tab: str, move shown: Vec<u64>, now: i64) {
+    shown.sort_by { a, b => a.cmp(b) }
+    for i in 0..given.len() {
+        let g = given[i].clone()
+        if g.tab == tab && (g.number != 0 && !shown.contains(g.number) || g.number == 0 && now - g.since > NUMBER_MS) { given[i].number = GONE }
+    }
+    for i in 0..given.len() {
+        if given[i].tab != tab || given[i].number != 0 { continue }
+        let taken: Vec<u64> = [g.number for g in given if g.tab == tab]
+        for n in shown { if n > given[i].after && !taken.contains(n) { given[i].number = n; break } }
+    }
+}
+
+/// The file of a picture in a prompt, by its number; empty when it is not known.
+fn Ui.given_as(u: Ui, tab: str, number: u64) -> str {
+    for g in u.share.given { if number != 0 && g.tab == tab && g.number == number { return g.path.clone() } }
+    ""
+}
+
+fn Ui.awaits_number(u: Ui, tab: str) -> bool { u.share.given.any { g => g.tab == tab && g.number == 0 } }
+
+/// The number of a picture that waits in a prompt; 0 when it does not.
+fn Ui.number_in_prompt(u: Ui, tab: str, path: str) -> u64 {
+    let shown = pictures_in_prompt(u.prompt_of(tab).0)
+    let out: u64 = 0
+    for g in u.share.given { if g.tab == tab && g.path == path && shown.contains(g.number) { out = g.number } }
+    out
+}
+
+/// Takes a picture out of a prompt and leaves the cursor in its place. `false` when it cannot be done
+/// for sure: then nothing is touched.
+fn Ui.take_out(mut u: Ui, tab: str, number: u64) -> bool {
+    let (rows, width) = u.prompt_of(tab)
+    let .Some(n) = steps_behind(rows, number, width) else { return false }
+    u.type_into(tab, "${repeat("\x1b[D", beyond_prompt(rows))}${repeat("\x1b[C", n)}\x7f")
+    true
+}
+
+/// More steps than there are in it: the cursor stops at either end.
+priv fn beyond_prompt(rows: Vec<str>) -> u64 {
+    let n: u64 = 20
+    for r in rows { n += r.len() + 1 }
+    n
+}
+
+fn Ui.to_prompt_end(mut u: Ui, tab: str) { u.type_into(tab, repeat("\x1b[C", beyond_prompt(u.prompt_of(tab).0))) }

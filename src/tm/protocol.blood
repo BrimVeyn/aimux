@@ -188,8 +188,10 @@ priv fn parse_request(top: Fields) -> Request fails { Refused } {
         "attachSession" => {
             let version = f.number("protocolVersion")?
             let project = f.text("projectId")?
-            let cols = f.cells("cols")?
-            let rows = f.cells("rows")?
+            // Without a size, the tabs keep theirs.
+            let sized = f.number("cols")? > 0.0 && f.number("rows")? > 0.0
+            let cols = if sized { f.cells("cols")? } else { 0 }
+            let rows = if sized { f.cells("rows")? } else { 0 }
             let snapshot: Option<aimux.project.Snapshot> = .None
             if f.get("projectSnapshot") is .Some(saved) {
                 snapshot = try {

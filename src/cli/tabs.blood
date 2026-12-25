@@ -12,6 +12,7 @@ pub fn tab_command(verb: str, a: Args) -> u8 needs { System } fails { Fail, aimu
             let tab = tab_id(a)?
             let t = target(a)?
             let d = connect()?
+            t = of_tab(mut d, move t, tab)?
             let _ = attach(mut d, t.record)?
             d.expect_ok(if verb == "focus" { .SetActiveTab { tab: .Some(tab) } } else { .CloseTab { tab } })?
             say("{\"ok\":true}")
@@ -227,6 +228,7 @@ priv fn tab_send(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble
 
     let t = target(a)?
     let d = connect()?
+    t = of_tab(mut d, move t, tab)?
     let _ = attach(mut d, t.record)?
     if !confirm {
         say("{\"bytesWritten\":${write(mut d, tab, payload, enter)?},\"ok\":true}")
@@ -258,6 +260,7 @@ priv fn tab_run(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble 
     let text = prompt_text(a, 1)?
     let t = target(a)?
     let d = connect()?
+    t = of_tab(mut d, move t, tab)?
     need(d, [c.clone() for c in TURN_CAPABILITIES], "daemon predates tab run (turnLifecycle/questionEvents) — restart aimux to pick up the new daemon")?
     let _ = tab_in(attach(mut d, t.record)?, tab)?
     let payload = typed(text)
@@ -276,6 +279,7 @@ priv fn tab_await(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Troubl
     let tab = tab_id(a)?
     let t = target(a)?
     let d = connect()?
+    t = of_tab(mut d, move t, tab)?
     need(d, [c.clone() for c in TURN_CAPABILITIES], "daemon predates tab await (turnLifecycle/questionEvents) — restart aimux to pick up the new daemon")?
     let found = tab_in(attach(mut d, t.record)?, tab)?
     let (turn, ms) = await_tab(mut d, found, a.whole("timeout", TURN_MS))?
@@ -310,6 +314,7 @@ priv fn tab_snapshot(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Tro
     if format != "json" && format != "text" { fail broken("--format must be \"json\" or \"text\" (got: $format)") }
     let t = target(a)?
     let d = connect()?
+    t = of_tab(mut d, move t, tab)?
     let screen = tab_in(attach(mut d, t.record)?, tab)?.viewport
     let empty = if screen is .Some(json) { screen_of(json)?.lines.len() == 0 } else { true }
     let deadline = after_ms(500)
@@ -382,6 +387,7 @@ priv fn tab_tail(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble
     let limit = a.whole("timeout", 0)
     let t = target(a)?
     let d = connect()?
+    t = of_tab(mut d, move t, tab)?
     let start = clock_ms()
     let _ = tab_in(attach(mut d, t.record)?, tab)?
     let end = if limit > 0 { after_ms(limit) } else { std.u64.MAX }
@@ -461,6 +467,7 @@ priv fn tab_wait(a: Args) -> u8 needs { System } fails { Fail, aimux.ipc.Trouble
     }
     let t = target(a)?
     let d = connect()?
+    t = of_tab(mut d, move t, tab)?
     let found = tab_in(attach(mut d, t.record)?, tab)?
     // Only changes are told: one that is there already will not be.
     if found.activity == .Some(wanted) {

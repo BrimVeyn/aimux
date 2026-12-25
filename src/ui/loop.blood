@@ -10,6 +10,7 @@ const ESCAPE_MS: i64 = 25
 const FRAME_MS: i64 = 8
 const RETRY_MS: i64 = 250
 const POLL_MS: i64 = 4000
+const TREES_MS: i64 = 1000
 const PALETTE_MS: i64 = 200
 /// Between two looks at whether the quotas have come.
 const ASKING_MS: i64 = 100
@@ -475,6 +476,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     u.scroll_edge()
     if u.save_at is .Some(t) && now >= t { u.write_out(); changed = changed || u.toasts.len() > 0 }
     if now >= u.poll_at { u.poll_at = now + POLL_MS; if u.look_around() { changed = true }; u.counters.tick(now) }
+    if now >= u.trees_at { u.trees_at = now + TREES_MS; if u.look_for_worktrees() { changed = true } }
     if now >= u.measure_at && !u.measuring { u.measure() }
     u.tell_pictures()
     if u.attached && !u.app.focus.is_view() {
@@ -490,7 +492,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
 
 /// When `tick` next has something to do.
 priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
-    let due = u.poll_at
+    let due = std.num.min(u.poll_at, u.trees_at)
     if !u.measuring { due = std.num.min(due, u.measure_at) }
     if u.resolver.deadline is .Some(t) { due = std.num.min(due, t) }
     if u.again_at != 0 { due = std.num.min(due, u.again_at) }
@@ -523,6 +525,50 @@ priv fn Ui.look_around(mut u: Ui) -> bool needs { std.sys.Env, std.sys.Fs } {
         if moved { u.app.projects[p].workspaces = .Some(move all); u.save(); changed = true }
     }
     changed
+}
+
+/// Notices the worktrees made and removed outside aimux.
+fn Ui.look_for_worktrees(mut u: Ui) -> bool needs { std.sys.Fs } {
+    let gone: Vec<(str, str)> = []
+    for p in u.app.projects.clone() {
+        let all = aimux.state.workspaces_of(p)
+        for w in all {
+            if w.source is .Primary || u.deleting.contains(w.id) || aimux.files.exists(w.path) { continue }
+            // Its tabs may hold work: they are the user's to close.
+            if !u.is_used(p, w.id) { gone.push((p.id.clone(), w.id.clone())) }
+        }
+        let root = p.primary().map({ move w => w.path.clone() }) ?? ""
+        if root == "" { continue }
+        let names = aimux.git.worktree_names(root)
+        let known = u.trees.any { t => t.0 == p.id && t.1 == names }
+        if known { continue }
+        aimux.state.put(mut u.trees, p.id, names)
+        u.start(.Worktrees { project: p.id.clone(), path: root })
+    }
+    for (project, id) in gone { u.app.remove_workspace(project, id) }
+    if gone.len() > 0 { u.save() }
+    gone.len() > 0
+}
+
+/// Whether a workspace has tabs.
+priv fn Ui.is_used(u: Ui, p: aimux.catalog.ProjectRecord, id: str) -> bool {
+    if u.app.current == .Some(p.id.clone()) { return u.app.tabs.any { t => t.workspace == .Some(id.clone()) } }
+    if p.snapshot is .Some(s) { s.encode().contains("\"$id\"") } else { false }
+}
+
+fn Ui.take_worktrees(mut u: Ui, project: str, found: Vec<aimux.git.Worktree>) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(at) = u.app.project_index(project) else { return }
+    let all = aimux.state.workspaces_of(u.app.projects[at])
+    let root = u.app.projects[at].primary().map({ move w => w.repo_root.clone() }) ?? ""
+    let before = all.len()
+    for f in found {
+        // aimux adds its own when they are ready.
+        if f.prunable || f.bare || aimux.worktrees.is_inside_root(f.path) || !aimux.files.exists(f.path) { continue }
+        if !(all.any { w => w.path == f.path }) { all.push(aimux.catalog.external_workspace(f, root, u.app.now)) }
+    }
+    if all.len() == before { return }
+    u.app.projects[at].workspaces = .Some(move all)
+    u.save()
 }
 
 /// The branch checked out in `path`, read straight from the repository.
@@ -562,6 +608,14 @@ priv fn Ui.measure(mut u: Ui) {
     u.start(.Measure { of })
 }
 
+/// Has the workspace on screen measured without waiting for its turn.
+fn Ui.measure_now(mut u: Ui) {
+    let .Some(w) = u.app.active_workspace() else { return }
+    u.gauges.retain { g => g.0 != w.id }
+    // What is under way may have looked before the change.
+    if u.measuring { u.measure_again = .Some(w.id.clone()) } else { u.measure_at = u.now }
+}
+
 /// Each workspace is measured less often while its numbers hold still.
 fn Ui.take_measures(mut u: Ui, asked: Vec<str>, drift: Vec<(str, Drift)>) {
     u.measuring = false
@@ -575,6 +629,10 @@ fn Ui.take_measures(mut u: Ui, asked: Vec<str>, drift: Vec<(str, Drift)>) {
         every = if now is .Some(_) && now != was { 4000 } else { std.num.min(30000, every * 2) }
         aimux.state.put(mut u.gauges, id, (u.now + every, every))
         if now is .Some(d) { aimux.state.put(mut u.drift, id, d) }
+    }
+    if u.measure_again.take() is .Some(id) {
+        u.gauges.retain { g => g.0 != id }
+        u.measure_at = u.now
     }
 }
 

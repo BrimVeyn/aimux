@@ -30,7 +30,7 @@ pub fn attach(mut d: aimux.ipc.Client, project: aimux.catalog.ProjectRecord) -> 
 
 pub fn tab_in(a: aimux.ipc.Attached, tab: str) -> aimux.ipc.Tab fails { Fail } {
     for t in a.tabs { if t.id == tab { return t.clone() } }
-    fail broken("tab not found: $tab")
+    fail broken("tab not found in this project: $tab (for one of another project, pass --project)")
 }
 
 /// Forgets the events that have arrived, for a wait on what happens from now on.

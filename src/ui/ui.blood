@@ -186,6 +186,11 @@ pub struct Ui {
     pub measure_at: i64 = 0,
     /// For each workspace, when it is measured next and how long it waited.
     pub gauges: Vec<(str, (i64, i64))> = [],
+    /// The worktrees each project was last seen with.
+    pub trees: Vec<(str, Vec<str>)> = [],
+    pub trees_at: i64 = 0,
+    /// The workspace that changed while it was being measured.
+    pub measure_again: Option<str> = .None,
     pub measuring: bool = false,
     /// A link opens then, unless a second click comes first.
     pub open_at: Option<(i64, aimux.input.Aim)> = .None,

@@ -41,6 +41,7 @@ are quiet, and not at all while no aimux is open.
 
 ## What is not found
 
+- The ports of the assistants themselves, and of aimux: Claude Code opens one for editors.
 - Servers in a container or on another machine: they are not processes of your tabs.
 - On macOS, a server of which every process, up to the tab's shell, is a program of the system
   (such as `/usr/bin/nc` started from `/bin/zsh`) once it has left the tab: macOS hides where these

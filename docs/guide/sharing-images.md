@@ -155,8 +155,9 @@ hooks, for the conversations aimux started. The gallery (`Leader+g`) has them as
 Pictures between the lines need a terminal that draws them (Ghostty, kitty, WezTerm). Turn them off with
 **Pictures in the conversation** in the [settings](settings.md); lines Claude already left free stay empty.
 
-aimux finds the original of a small picture by comparing it with those of the conversation. When two are too
-much alike to tell, it shows the small one and says so, rather than a wrong one.
+aimux finds the original of a small picture by comparing it with those you gave the tab, your latest captures and
+those of the conversation. When two are too much alike to tell, or when the original is in none of these (a picture
+you pasted from the clipboard and have not sent yet), it shows the small one and says so, rather than a wrong one.
 
 The originals come from Claude's own record of the conversation. aimux keeps copies in
 `~/.local/state/aimux-<profile>/agent-pictures`, which only you can read: 200 at most, for 7 days, and no more
@@ -184,6 +185,9 @@ inside a frame, to remove it; `u` brings it back. To change a remark, click it i
 The assistant gets a copy with the numbers and frames drawn on it, and the remarks by their numbers. If you marked
 several pictures they go together. The picture itself is never changed, and as always nothing is sent until
 you press `Enter` in the prompt. A picture goes back to the assistant it came from.
+
+When the picture still waits in Claude Code's prompt, the copy takes its place there and the remarks go to the end of
+what you typed. Should aimux not be able to tell where it stands, it leaves the prompt as it is and says so.
 
 ![What the assistant gets: a page with a numbered frame and a numbered mark on it](https://raw.githubusercontent.com/BrimVeyn/aimux/main/docs/images/marked-picture.png)
 

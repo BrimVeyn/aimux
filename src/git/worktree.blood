@@ -39,6 +39,24 @@ pub fn parse_worktrees(porcelain: str) -> Vec<Worktree> {
     out
 }
 
+/// The names git keeps the worktrees of a checkout's repository under, read without running git: they
+/// change when one is made or removed.
+pub fn worktree_names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let dir = "$path/.git"
+    if aimux.files.read(dir) is .Some(link) {
+        if !link.starts_with("gitdir: ") { return [] }
+        let to = link[8..link.len()].trim().clone()
+        dir = if to.starts_with("/") { to } else { "$path/$to" }
+        // A worktree itself: the repository is two up.
+        let up = std.path.parent(dir) ?? ""
+        if up.ends_with("/worktrees") { dir = std.path.parent(up) ?? dir }
+    }
+    let none: Vec<std.sys.DirEntry> = []
+    let out: Vec<str> = [e.name.clone() for e in std.sys.Fs.list("$dir/worktrees") ?? none]
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
 /// Every worktree of the repository `cwd` is in; none when it is not in one.
 pub fn list_worktrees(cwd: str) -> Vec<Worktree> needs { std.sys.Process, std.sys.Env } {
     let out = run(cwd, ["worktree", "list", "--porcelain"])

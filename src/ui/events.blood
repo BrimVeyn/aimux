@@ -10,7 +10,7 @@ pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
             u.app.fail_tab(tab, message)
             u.save()
         }
-        .TabStatus { tab, status, workspace_id, .. } => u.announce(u.app.hear_activity(tab, status, workspace_id, false)),
+        .TabStatus { tab, status, workspace_id, .. } => u.announce(u.app.hear_activity(tab, status, workspace_id, !u.attached)),
         .TabTurnComplete { tab, workspace_id, .. } => u.announce(u.app.hear_turn_end(tab, workspace_id)),
         .TabAdded { project, tab } => {
             if u.app.tab_index(tab.id) is .Some(i) {
@@ -59,6 +59,7 @@ pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
 
 priv fn Ui.show_screen(mut u: Ui, tab: str, viewport: str, modes: str) {
     if !u.app.set_view(tab, viewport, modes) { return }
+    u.number_given(tab)
     // The last screen is kept for a restart, but not worth a write per frame.
     if u.save_at is .None { u.save_at = .Some(u.now + 5000) }
     if u.drag is .Select { tab: held, .. } && held == tab { u.edge_busy = false; u.extend_selection() }
@@ -289,6 +290,7 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         }
         .Moved { project, source, target, delete_source, outcome } => u.moved(project, source, target, delete_source, outcome),
         .Changes { counts } => if u.app.modal.kind is .WorkspaceMove { u.app.modal.dirty = .Some(counts.clone()) },
+        .Worktrees { project, found } => u.take_worktrees(project, found),
         .Weighed { workspace, loss } => if u.app.modal.kind is .DeleteConfirm && u.app.modal.about == .Some(workspace.clone()) { u.loss = .Some((workspace.clone(), loss.clone())) },
         .Repos { folders } => { u.repos = folders.clone(); u.search_folders() }
         .Expanded { tab, text, caret } => u.put_snippet(tab, 0, text, caret),
@@ -314,7 +316,7 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         .ShortcutEnded { chord } => u.hear_helper_end(chord),
         .Captures { setting, seen } => u.hear_captures(setting, seen),
         .Gallery { own, seen } => u.hear_gallery(own, seen),
-        .Ready { tab, pictures, text, problems } => u.hear_ready(tab, pictures, text, problems),
+        .Ready { tab, pictures, replaces, text, problems } => u.hear_ready(tab, pictures, replaces, text, problems),
         .MovieStep { number, doing, done } => u.hear_movie_step(number, doing, done),
         .Pictured { number, found } => u.hear_pictured(number, found),
         .Movie { number, read } => u.hear_movie(number, read),
