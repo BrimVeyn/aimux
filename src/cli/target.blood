@@ -92,3 +92,12 @@ pub fn identity(p: aimux.catalog.ProjectRecord) -> str {
     o.text_or_null("repoRoot", p.repo_root())
     o.finish()
 }
+
+/// The project of a tab, when none was asked for: its own, whichever the UI is on.
+pub fn of_tab(mut d: aimux.ipc.Client, move t: Target, tab: str) -> Target needs { System } fails { aimux.ipc.Trouble } {
+    if t.origin != "active" || !d.has("listTabs") || d.list_tabs(t.record.id)?.0.any({ x => x.id == tab }) { return t }
+    for p in projects() {
+        if p.id != t.record.id && d.list_tabs(p.id)?.0.any({ x => x.id == tab }) { return Target { record: p.clone(), origin: "tab" } }
+    }
+    t
+}

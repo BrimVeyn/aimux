@@ -156,3 +156,15 @@ test "what deleting a workspace would lose is counted, and not knowing is no zer
         assert loss_of("$dir/gone", "$dir/t", .Some("none")) == Loss { files: .Some(0), commits: .Some(0) }
     }
 }
+
+test "worktrees made and removed show without asking git" {
+    provide { std.sys.Host } {
+        let dir = pair("names")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        assert worktree_names("$dir/t") == ["s"] && worktree_names("$dir/s") == ["s"]
+        let _ = sh("$dir/t", "git worktree add -q -b b ../b")
+        assert worktree_names("$dir/t") == ["b", "s"]
+        let _ = sh("$dir/t", "git worktree remove ../b; git worktree remove ../s")
+        assert worktree_names("$dir/t") == [] && worktree_names("$dir/none") == []
+    }
+}

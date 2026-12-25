@@ -36,7 +36,7 @@ Every headless command accepts:
 
 | Flag                   | Meaning                                                                                                  |
 | ---------------------- | -------------------------------------------------------------------------------------------------------- |
-| `--project <name\|id>` | Target project. Falls back to `AIMUX_PROJECT`, then to the catalog entry with the newest `lastOpenedAt`. |
+| `--project <name\|id>` | Target project. Falls back to `AIMUX_PROJECT`, then to the catalog entry with the newest `lastOpenedAt`; a command about a tab then looks for it in the other projects too. |
 | `--profile <name>`     | Override `AIMUX_PROFILE` for this invocation.                                                            |
 
 **Pin the project for anything long-running.** The default ("newest

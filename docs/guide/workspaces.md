@@ -24,7 +24,8 @@ Each project tracks three kinds of workspace:
   [runtime paths](../reference/runtime-paths.md)). These are
   the ones aimux fully manages: it can create, move, and delete them.
 - **external** — worktrees you created outside aimux, which it found with
-  `git worktree list`. aimux shows and uses them, and leaves their branch alone if you remove them.
+  `git worktree list`. They show as soon as they are made, by you or by an agent, and leave the list
+  when they are removed, unless they still have tabs. aimux leaves their branch alone if you remove them.
 
 ## Creating a workspace
 

@@ -49,3 +49,14 @@ test "localhost stands for the loopback address unless two servers share the por
     let back = read_servers("[${all[3].to_json()}]")
     assert back == [all[3].clone()]
 }
+
+test "an assistant is no server, however it was installed" {
+    assert is_own("claude", []) && is_own("aimux", [])
+    assert is_own("node", ["node", "--no-warnings", "/opt/homebrew/bin/claude", "--resume"])
+    assert is_own("MainThread", ["/usr/local/bin/codex"])
+    assert !is_own("node", ["node", "/w/claude/node_modules/.bin/vite", "claude"])
+    assert !is_own("node", ["node"]) && !is_own("python3", ["python3", "claude"])
+    let told = std.bytes.of_str("\x02\0\0\0/opt/node\0\0\0\0node\0/bin/claude\0AIMUX_PANE_ID=t\0")
+    assert mac_words(told.view_of()) == ["node", "/bin/claude"]
+    assert mac_words(std.bytes.of_str("\x02").view_of()) == []
+}

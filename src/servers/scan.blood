@@ -7,6 +7,8 @@ namespace aimux.servers
 const MOST_PROCESSES: u64 = 8192
 const MOST_FILES: u64 = 4096
 const MARK: str = "AIMUX_PANE_ID="
+/// What these listen on is for themselves: Claude Code has a port for editors, aimux one for the hooks.
+const OWN: [str; 7] = ["aimux", "claude", "codex", "opencode", "grok", "kimi", "agy"]
 /// macOS gives the end of a longer one, which is where the environment is.
 const ENVIRONMENT_MAX: u64 = 262144
 
@@ -35,6 +37,8 @@ struct Known {
     since: u64,
     name: str,
     tab: str,
+    /// An assistant, or aimux.
+    own: bool,
 }
 
 /// Looks at the processes, and remembers what they told of themselves.
@@ -50,15 +54,18 @@ pub fn Scanner.scan(mut s: Scanner, mine: Vec<str>) -> Vec<Listener> needs { aim
     let parents: Map<i32, i32> = Map.new()
     for p in all {
         parents.insert(p.pid, p.parent)
-        let before: Option<str> = .None
-        if s.known.get_view(p.pid) is .Some(k) && k.since == p.since && k.name == p.name { before = .Some(k.tab.clone()) }
-        now.insert(p.pid, Known { since: p.since, name: p.name.clone(), tab: before ?? tab_of(p.pid) })
+        let before: Option<(str, bool)> = .None
+        if s.known.get_view(p.pid) is .Some(k) && k.since == p.since && k.name == p.name { before = .Some((k.tab.clone(), k.own)) }
+        let (tab, own) = before ?? {
+            let (words, tab) = told_by(p.pid)
+            (tab, is_own(p.name, words))
+        }
+        now.insert(p.pid, Known { since: p.since, name: p.name.clone(), tab, own })
     }
     s.known = move now
     let out: Vec<Listener> = []
     for p in all {
-        // The door for the hooks of an aimux started in a tab is no server of the user's.
-        if p.name == "aimux" { continue }
+        if s.known.get_view(p.pid) is .Some(k) && k.own { continue }
         let tab = s.owner(p.pid, parents)
         if tab == "" || !mine.contains(tab) { continue }
         for (host, port) in listening(p.pid) {
@@ -84,16 +91,62 @@ priv fn processes() -> Vec<Process> needs { aimux.paths.Posix, std.sys.Fs } {
     if std.os.target() is .MacOs { mac_processes() } else { linux_processes() }
 }
 
-priv fn tab_of(pid: i32) -> str needs { aimux.paths.Posix, std.sys.Fs } {
+priv fn is_own_name(name: str) -> bool {
+    for own in OWN { if own == name { return true } }
+    false
+}
+
+/// Whether a process is an assistant or aimux, by its name or, for one that runs in an interpreter, by
+/// its script.
+pub fn is_own(name: str, words: Vec<str>) -> bool {
+    if is_own_name(name) { return true }
+    if words.len() == 0 { return false }
+    let program = aimux.state.last_part(words[0])
+    if is_own_name(program) { return true }
+    if program != "node" && program != "bun" && program != "deno" { return false }
+    for i in 1..words.len() {
+        if !words[i].starts_with("-") { return is_own_name(aimux.state.last_part(words[i])) }
+    }
+    false
+}
+
+/// The command line of a process, and the tab its environment names.
+priv fn told_by(pid: i32) -> (Vec<str>, str) needs { aimux.paths.Posix, std.sys.Fs } {
     if !(std.os.target() is .MacOs) {
         let read: Vec<u8> = std.sys.Fs.read("/proc/$pid/environ") ?? []
-        return named_tab(read.view_of())
+        let line: Vec<u8> = std.sys.Fs.read("/proc/$pid/cmdline") ?? []
+        return (words_of(line.view_of(), WORDS_MOST), named_tab(read.view_of()))
     }
     let out: Vec<u8> = std.Vec.filled(ENVIRONMENT_MAX, 0u8)
     let size = ENVIRONMENT_MAX
     // CTL_KERN, KERN_PROCARGS2.
-    if aimux.paths.Posix.sysctl([1, 49, pid], mut out, mut size, 0, 0) != 0 { return "" }
-    named_tab(out[0..std.num.min(size, out.len())])
+    if aimux.paths.Posix.sysctl([1, 49, pid], mut out, mut size, 0, 0) != 0 { return ([], "") }
+    let all = out[0..std.num.min(size, out.len())]
+    (mac_words(all), named_tab(all))
+}
+
+const WORDS_MOST: u64 = 16
+
+/// The first strings among NUL-terminated ones.
+priv fn words_of(bytes: [u8], most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..bytes.len {
+        if out.len() == most { break }
+        if bytes[i] != 0 { continue }
+        out.push(std.text.from_utf8_lossy(bytes[from..i]))
+        from = i + 1
+    }
+    out
+}
+
+/// macOS tells how many words there are, then the program's path, padding, and the words.
+pub fn mac_words(b: [u8]) -> Vec<str> {
+    if b.len < 4 { return [] }
+    let i: u64 = 4
+    while i < b.len && b[i] != 0 { i += 1 }
+    while i < b.len && b[i] == 0 { i += 1 }
+    words_of(b[i..b.len], std.num.min(u32_at(b, 0).to_u64(), WORDS_MOST))
 }
 
 /// The tab named among NUL-separated strings.

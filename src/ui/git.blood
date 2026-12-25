@@ -251,6 +251,7 @@ pub fn Ui.hear_git(mut u: Ui, path: str, about: About, said: aimux.git.Answer) n
             u.git.mode.message = ""
             if said is .Failed { message } { u.toast(.Error, message) } else {
                 u.suggestion = .None
+                u.measure_now()
                 u.toast(.Success, "Committed: $title")
             }
             u.reread_git()
@@ -259,6 +260,7 @@ pub fn Ui.hear_git(mut u: Ui, path: str, about: About, said: aimux.git.Answer) n
             u.git.mode.message = ""
             if said is .Failed { message } { u.toast(.Error, message) } else {
                 u.suggestion = .None
+                u.measure_now()
                 u.git.mode.message = "committed: $title"
             }
             u.reread_git()
@@ -280,7 +282,7 @@ priv fn Ui.hear_status(mut u: Ui, said: aimux.git.Answer) {
             .Got { status } => {
                 let before = u.git.mode.files.clone()
                 u.git.mode.refresh(status)
-                if u.git.mode.files != before { u.git.laid = .None; u.tree_moved() }
+                if u.git.mode.files != before { u.git.laid = .None; u.tree_moved(); u.measure_now() }
                 u.git.known = true
                 u.git.wait = POLL
                 u.git.ask_at = u.now + POLL

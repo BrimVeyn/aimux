@@ -244,6 +244,15 @@ pub fn ensure_workspaces(move p: ProjectRecord) -> ProjectRecord needs { std.sys
 /// stay bound to it.
 pub fn external_id(path: str) -> str { "worktree-${aimux.worktrees.short_hash(path, 10)}" }
 
+/// The workspace of a worktree somebody else made.
+pub fn external_workspace(f: aimux.git.Worktree, repo_root: str, now: str) -> WorkspaceRecord {
+    WorkspaceRecord {
+        id: external_id(f.path), name: std.path.file_name(f.path) ?? f.path.clone(), path: f.path.clone(),
+        repo_root: repo_root.clone(), branch: f.branch.clone(), commit_sha: f.head.clone(), source: .External,
+        created_at: now.clone(), updated_at: now.clone(),
+    }
+}
+
 priv fn merge_git_worktrees(move ws: Vec<WorkspaceRecord>) -> Vec<WorkspaceRecord> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if ws.len() == 0 { return ws }
     let anchor = ws[0].path.clone()
@@ -283,11 +292,7 @@ priv fn merge_git_worktrees(move ws: Vec<WorkspaceRecord>) -> Vec<WorkspaceRecor
             }
         }
         if known || aimux.worktrees.is_inside_root(f.path) { continue }
-        ws.push(WorkspaceRecord {
-            id: external_id(f.path), name: std.path.file_name(f.path) ?? f.path.clone(), path: f.path.clone(),
-            repo_root: repo_root.clone(), branch: f.branch.clone(), commit_sha: f.head.clone(), source: .External,
-            created_at: now.clone(), updated_at: now.clone(),
-        })
+        ws.push(external_workspace(f, repo_root, now))
     }
     let out: Vec<WorkspaceRecord> = []
     for w in move ws {

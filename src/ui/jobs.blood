@@ -50,6 +50,8 @@ pub enum Job {
     Remove { project: str, workspace: aimux.catalog.WorkspaceRecord, repo: str },
     Move { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, stash: bool, keep_conflicts: bool },
     CountChanges { folders: Vec<(str, str)> },
+    /// Lists the worktrees of the repository `path` is in.
+    Worktrees { project: str, path: str },
     /// Finds out what deleting a workspace would lose.
     Weigh { workspace: aimux.catalog.WorkspaceRecord, repo: str },
     FindRepos { home: str },
@@ -111,6 +113,7 @@ pub enum Answer {
     Removed { project: str, workspace: str },
     NotRemoved { project: str, workspace: str, reason: str },
     Moved { project: str, source: aimux.catalog.WorkspaceRecord, target: aimux.catalog.WorkspaceRecord, delete_source: bool, outcome: aimux.git.Moved },
+    Worktrees { project: str, found: Vec<aimux.git.Worktree> },
     Weighed { workspace: str, loss: aimux.git.Loss },
     Changes { counts: Vec<(str, u64)> },
     Repos { folders: Vec<aimux.state.Directory> },
@@ -230,6 +233,7 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
             for (id, path) in folders { counts.push((id.clone(), aimux.git.count_dirty(path))) }
             .Changes { counts }
         }
+        .Worktrees { project, path } => .Worktrees { project: project.clone(), found: aimux.git.list_worktrees(path) }
         .Weigh { workspace, repo } => .Weighed {
             workspace: workspace.id.clone(),
             loss: aimux.git.loss_of(workspace.path, repo, if takes_branch(workspace) { workspace.branch.clone() } else { .None }),

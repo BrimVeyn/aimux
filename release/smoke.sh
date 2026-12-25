@@ -73,6 +73,9 @@ said=$(aimux restart-daemon) || fail "restart-daemon" "$said"
 case $said in *"pid $daemon"*) ;; *) fail "restart-daemon did not find pid $daemon" "$said" ;; esac
 [ "$(pid_of daemon)" != "$daemon" ] || fail "the daemon was not replaced"
 [ "$(pid_of terminal-manager)" = "$manager" ] || fail "the terminal manager did not survive"
+case $(aimux tab list --project smoke) in *"$tab"*) ;; *) fail "the new daemon does not know the tab" ;; esac
+aimux project create other >/dev/null || fail "project create"
+said=$(aimux tab snapshot --format text "$tab" 2>&1) || fail "a tab is not found from another project" "$said"
 aimux tab send --enter --project smoke "$tab" 'echo still-$((1+1))' >/dev/null
 shows still-2
 shows sum-42

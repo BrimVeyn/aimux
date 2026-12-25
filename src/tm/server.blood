@@ -288,7 +288,7 @@ priv fn Server.handle(mut s: Server, client: u64, id: str, move request: aimux.p
             return aimux.protocol.error_response(id, "No compatible terminal-manager protocol version")
         }
         s.clients[client].version = .Some(ours)
-        return aimux.protocol.response(id, "helloResult", "{\"minVersion\":$ours,\"maxVersion\":$ours,\"selectedVersion\":$ours,\"processVersion\":\"blood-${aimux.VERSION}\",\"capabilities\":[\"setBroadcastEnabled\",\"createTabWorkspaceId\",\"tabMetadata\",\"workerMetadata\",\"pictures\"]}")
+        return aimux.protocol.response(id, "helloResult", "{\"minVersion\":$ours,\"maxVersion\":$ours,\"selectedVersion\":$ours,\"processVersion\":\"blood-${aimux.VERSION}\",\"capabilities\":[\"setBroadcastEnabled\",\"createTabWorkspaceId\",\"tabMetadata\",\"workerMetadata\",\"pictures\",\"attachKeepsSize\"]}")
     }
     let ok = aimux.protocol.response(id, "ok", "{}")
     if request is .Ping { return ok }
@@ -302,7 +302,7 @@ priv fn Server.handle(mut s: Server, client: u64, id: str, move request: aimux.p
             if version != ours.to_f64() {
                 return aimux.protocol.error_response(id, "Manager protocol mismatch: client v$version, server v$ours")
             }
-            s.manager.resize_all(project, cols, rows, now)
+            if cols > 0 && rows > 0 { s.manager.resize_all(project, cols, rows, now) }
             let payload = s.manager.attach(project, snapshot, ours)
             return aimux.protocol.response(id, "attachResult", payload)
         }
