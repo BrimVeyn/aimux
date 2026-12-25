@@ -1,0 +1,23 @@
+wait 4000
+type \x17g
+wait 1500
+type v
+wait 1500
+type \e[<0;56;15M\e[<32;60;20M\e[<32;68;28M\e[<0;68;28m
+wait 400
+type These look disabled
+wait 300
+type \r
+wait 400
+type \e[<0;85;15M\e[<0;85;15m
+wait 400
+type One cent more than the subtotal
+wait 300
+type \r
+wait 600
+say == marked
+text
+type \r
+wait 2500
+say == attached
+text
