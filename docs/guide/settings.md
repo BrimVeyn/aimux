@@ -10,6 +10,8 @@ of the Projects list. It replaces the whole centre of the window, the way git mo
 does: the tab bar and the status bar stay where they are, and `Esc` (or the
 `Close` button) puts you back where you were.
 
+![The settings screen, on Appearance](../images/settings.png)
+
 Nothing here needs `aimux.toml`. That file wins over this screen at every start,
 and is the only way to set a few things (see [What is not
 here](#what-is-not-here)).

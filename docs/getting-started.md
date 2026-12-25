@@ -71,6 +71,8 @@ later, in the project you had open last.
 4. You are typing in it now. `Ctrl+Z` goes back to navigation, and `i` into the terminal again.
 5. `Ctrl+P` starts a second task beside it, in a [workspace](guide/workspaces.md) of its own.
 
+![Two projects with their workspaces, an assistant that has finished, and what it changed](images/overview.png)
+
 See [Projects](guide/projects.md) for the full project model.
 
 ## 5. Learn the Default Keys
