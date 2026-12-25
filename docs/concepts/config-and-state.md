@@ -40,7 +40,7 @@ it aimux uses its defaults. Every key is in the
 file.
 
 Versions 1.x read `aimux.config.ts` instead. It is not read any more; see
-[Moving from 1.x](../guide/moving-from-1x.md).
+[Migrating to 2.0](../guide/migrating-to-2.md).
 
 ## `aimux.json`
 
@@ -55,7 +55,7 @@ Today it is used for values such as:
 - `gitPane` (`{ diffModeRatio, fileListMode, treeCompaction }`) — git content prefs
 - `projectBarVisible`
 - `projectSnapshot` for legacy migration
-- `skippedUpdateVersion`
+- `skippedUpdateVersion`, the update you said no to
 - `settings` — what the in-app settings screen has written, keyed by row id. Only
   the rows the user actually touched appear; a key this build does not recognise
   is preserved on write, so a downgrade does not erase what a newer one wrote.
@@ -116,7 +116,7 @@ tool that writes into `aimux-snippets.json` cannot inject shell commands.
 
 ## Runtime Precedence and Interaction
 
-For the project bar and the git pane, aimux takes the first of:
+For the tab bar and the git pane, aimux takes the first of:
 
 1. what `aimux.toml` says (`project_bar.initial_visible`, `git_pane.initial_*`)
 2. what `aimux.json` remembers

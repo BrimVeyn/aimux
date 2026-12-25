@@ -81,11 +81,12 @@ assistant you do not use included.
 ### `aimux update`
 
 Fetches the latest release from GitHub, checks its SHA-256, and replaces the
-program with its skills and sounds. Needs `curl` and `tar`. When a daemon is
+program with its skills, sounds, sprites and browser extension. Needs `curl` and `tar`. When a daemon is
 running it is restarted; your tabs stay. The terminal manager keeps the old
 version until `aimux restart-terminal-manager`.
 
-`AIMUX_RELEASE_API=<url>` asks a mirror instead of GitHub.
+`AIMUX_RELEASE_API=<url>` asks a mirror instead of GitHub. The interface looks for a new version when it starts
+and offers it; `AIMUX_DISABLE_UPDATE_CHECK=1` stops that.
 
 ### `aimux restart-daemon`
 
@@ -94,7 +95,8 @@ when refreshing the app-facing runtime — PTYs survive.
 
 ### `aimux restart-terminal-manager`
 
-Restarts the long-lived terminal manager. Destructive: every live PTY dies.
+Restarts the long-lived terminal manager. Destructive: every program in every tab ends. The way out, too, when
+`restart-daemon` fails after an update from [1.27 or older](../guide/migrating-to-2.md#open-tabs).
 
 ### `aimux completion`
 
@@ -448,7 +450,7 @@ catalog directly.
 ```
 aimux project create <name> [--project <path>] [--switch]
                               [--wait] [--timeout N]
--> { name, projectPath, switch, sessionId? }
+-> { name, projectPath, switch, projectId? }   # projectId with --wait
 ```
 
 - `--switch` immediately makes the new project active.
@@ -461,7 +463,7 @@ Switches the running UI (or bumps `lastOpenedAt` when headless).
 
 ```
 aimux project switch <name|id> [--wait] [--timeout N]
--> { name, targetSessionId }
+-> { name, targetProjectId }
 ```
 
 `--wait` subscribes to `projectSwitched` before sending the request, so
@@ -477,13 +479,13 @@ handler; headless path writes the catalog directly.
 
 ```
 aimux project close <name|id>
--> { closedSessionId, name }
+-> { closedProjectId, name }
 ```
 
 ### Workspace commands
 
 Workspaces are per-project git worktrees, cross-checked against `git
-workspace list` on inspection.
+worktree list` on inspection.
 
 #### `aimux workspace list`
 
@@ -493,7 +495,7 @@ no longer sees (prunable / vanished).
 ```
 aimux workspace list [--project W]
 -> { projectId, activeWorkspaceId, workspaces: [{ id, name, branch, path,
-     repoRoot, source, gitTracked, createdByAimux }] }
+     repoRoot, source, gitTracked, createdByAimux, tabCount }] }
 ```
 
 #### `aimux workspace create`

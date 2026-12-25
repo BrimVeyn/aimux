@@ -6,7 +6,7 @@ description: Terminal multiplexer for AI CLIs — Claude, Codex, OpenCode, and s
 # aimux Documentation
 
 New here? Start with [Getting started](getting-started.md). Coming from 1.x? Read
-[Moving from 1.x](guide/moving-from-1x.md).
+[Migrating to 2.0](guide/migrating-to-2.md).
 
 ## Concepts
 
@@ -16,12 +16,13 @@ New here? Start with [Getting started](getting-started.md). Coming from 1.x? Rea
 
 ## Guides
 
-- [Moving from 1.x](guide/moving-from-1x.md)
+- [Migrating to 2.0](guide/migrating-to-2.md): from 1.x, and back
 - [Settings](guide/settings.md): the settings screen, and which file each one lands in
-- [Projects](guide/projects.md): the picker, the project bar, what is saved
+- [Projects](guide/projects.md): the picker, the tab bar, what is saved
 - [Workspaces](guide/workspaces.md): a git worktree per task, reviewed against its base
-- [Sharing images](guide/sharing-images.md): screenshots and recordings into the prompt
-- [Git mode](guide/git-mode.md): review, stage, commit, push
+- [Sharing images](guide/sharing-images.md): screenshots, recordings, simulators and web pages into
+  the prompt, and remarks on pictures
+- [Git mode](guide/git-mode.md): review, stage, commit, push, and the git log
 - [Links](guide/links.md): open the addresses and files a program prints
 - [Ready to test](guide/ready-to-test.md): what an assistant's last turn changed, and your answer
 - [Web element picker](guide/web-picker.md): point at an element in Chrome, for an assistant
