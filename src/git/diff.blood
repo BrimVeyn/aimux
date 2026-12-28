@@ -13,6 +13,8 @@ pub struct Diff {
     pub text: str = "",
     /// `text` is only the beginning of it.
     pub cut: bool = false,
+    /// The text is what the document says, or what is in the archive, and not the file itself.
+    pub told: bool = false,
     /// Bytes on both sides, for what is not shown as text.
     pub size_before: u64 = 0,
     pub size_after: u64 = 0,
@@ -138,7 +140,7 @@ pub fn image_type(path: str) -> Option<str> {
 /// How what is not text is shown, `None` for what is compared line by line.
 pub fn shown_as(path: str) -> Option<DiffKind> {
     let ext = extension(path)
-    if is_pdf(path) { .Some(.Pdf) } else if image_type(path) is .Some(_) { .Some(.Image) } else if aimux.formats.is_film(ext) { .Some(.Film) } else if aimux.formats.is_sound(ext) { .Some(.Sound) } else { .None }
+    if is_pdf(path) { .Some(.Pdf) } else if image_type(path) is .Some(_) { .Some(.Image) } else if aimux.readers.is_font(path) { .Some(.Image) } else if aimux.formats.is_film(ext) { .Some(.Film) } else if aimux.formats.is_sound(ext) { .Some(.Sound) } else { .None }
 }
 
 /// How the format of an image is called: `png`, `jpeg`.
@@ -153,7 +155,7 @@ pub fn byte_limit(path: str) -> u64 {
         .Some(.Pdf) => MAX_PDF_BYTES,
         .Some(.Image) => if aimux.formats.is_ours(extension(path)) || aimux.formats.is_foreign(extension(path)) { MAX_RAW_BYTES } else { MAX_IMAGE_BYTES },
         .Some(.Film) | .Some(.Sound) => MAX_FILM_BYTES,
-        _ => MAX_TEXT_BYTES,
+        _ => if aimux.readers.reads(path) { MAX_DOCUMENT_BYTES } else { MAX_TEXT_BYTES },
     }
 }
 
@@ -206,6 +208,35 @@ priv fn sides(mut d: Diff, cwd: str, file: FileChange, kind: DiffKind, ref: str,
     true
 }
 
+/// The diff of what documents say. `false` when one cannot be read as such, and is compared like any other file.
+priv fn documents(mut d: Diff, cwd: str, file: FileChange, kind: DiffKind, ref: str, old: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let whole = d.clone()
+    if !sides(mut d, cwd, file, kind, ref, old) { d = whole; return false }
+    if d.kind == .TooLarge { return true }
+    let texts: Vec<Option<str>> = []
+    let longest: u64 = 0
+    for side in [d.before.clone(), d.after.clone()] {
+        let .Some(s) = side else { texts.push(.None); continue }
+        let bytes = s.read() ?? { d = whole; return false }
+        let text = aimux.readers.as_text(s.path, bytes.view_of()) ?? { d = whole; return false }
+        longest = std.num.max(longest, text.len())
+        texts.push(.Some(text))
+    }
+    let text = aimux.diff.unified(file.path, texts[0].clone(), texts[1].clone(), if longest > WHOLE_BYTES { AROUND } else { 99999 })
+    d.cut = text.len() > MAX_SHOWN
+    if d.cut {
+        let k = MAX_SHOWN
+        while k > 0 && text.byte(k - 1) != '\n' { k -= 1 }
+        text = text[0..k].clone()
+    }
+    d.kind = kind
+    d.text = text
+    d.told = true
+    d.before = .None
+    d.after = .None
+    true
+}
+
 priv enum Found { Nothing, Binary, Text { text: str, cut: bool } }
 
 /// The counts and the text of a diff in one answer, no more of it than is shown.
@@ -248,6 +279,7 @@ pub fn diff(cwd: str, file: FileChange, head_offset: i64, compare_ref: str) -> D
     }
     let limit = byte_limit(file.path)
     if shown_as(file.path) is .Some(_) && sides(mut d, cwd, file, kind, ref, old) { return d }
+    if aimux.readers.reads(file.path) && documents(mut d, cwd, file, kind, ref, old) { return d }
     // The state told the size of the larger side already, when it counted the lines.
     if kind != .New && !file.counted { d.size_before = size_in(cwd, ref, old) } else if file.size > limit { d.size_before = file.size }
     if kind != .Deleted { d.size_after = size_of_text("$cwd/${file.path}") }

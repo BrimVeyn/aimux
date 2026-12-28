@@ -1,0 +1,52 @@
+/// Two texts told as `git diff` tells them, for what git itself takes for binary.
+namespace aimux.diff
+
+priv fn lines_of(text: Option<str>) -> Vec<str> {
+    let .Some(t) = text else { return [] }
+    let out = t.split("\n")
+    if out.len() > 0 && out[out.len() - 1] == "" { let _ = out.try_remove(out.len() - 1) }
+    out
+}
+
+/// A unified diff with `around` lines on both sides of a change; empty when the texts are the same. A side that is not
+/// there makes the file a new or a deleted one.
+pub fn unified(path: str, old: Option<str>, new: Option<str>, around: u64) -> str {
+    let a = lines_of(old)
+    let b = lines_of(new)
+    let steps = script(a, b)
+    let out = std.text.Builder.new()
+    // Unchanged lines wait: they belong to a hunk only when a change is near.
+    let i: u64 = 0
+    while i < steps.len() {
+        while i < steps.len() && steps[i].op == .Same { i += 1 }
+        if i == steps.len() { break }
+        let from = i - std.num.min(i, around)
+        let to = i
+        let quiet: u64 = 0
+        while to < steps.len() && quiet <= around * 2 {
+            quiet = if steps[to].op == .Same { quiet + 1 } else { 0 }
+            to += 1
+        }
+        to -= quiet - std.num.min(quiet, around)
+        if out.len() == 0 {
+            out.push_str("diff --git a/$path b/$path\n--- ${if old is .None { "/dev/null" } else { "a/$path" }}\n+++ ${if new is .None { "/dev/null" } else { "b/$path" }}\n")
+        }
+        let (n, m): (u64, u64) = (0, 0)
+        // The first line of each side, counted from 1; the line before when the side has none here.
+        let (x, y): (Option<u64>, Option<u64>) = (.None, .None)
+        for k in from..to {
+            let s = steps[k]
+            if s.op != .Add { n += 1; if x is .None { x = .Some(s.a + 1) } }
+            if s.op != .Del { m += 1; if y is .None { y = .Some(s.b + 1) } }
+        }
+        out.push_str("@@ -${x ?? 0},$n +${y ?? 0},$m @@\n")
+        for k in from..to {
+            let s = steps[k]
+            out.push_str(match s.op { .Same => " ", .Del => "-", .Add => "+" })
+            out.push_str(if s.op == .Add { b[s.b] } else { a[s.a] })
+            out.push_str("\n")
+        }
+        i = to
+    }
+    out.finish()
+}

@@ -126,6 +126,7 @@ priv fn no_text(d: aimux.git.Diff) -> str {
     if d.kind == .Folder { return "(a folder git does not track, with more than ${aimux.git.MAX_OPEN} files: ignore it, or stage it whole)" }
     if d.kind == .Binary { return "(binary file — ${d.size_before} → ${d.size_after} bytes)" }
     if d.text.len() > 0 { return "" }
+    if d.told { return "(what it says is the same — ${show_bytes(d.size_before)} → ${show_bytes(d.size_after)})" }
     match d.kind {
         .New => if d.size_after > 0 { "(new file — it cannot be read)" } else { "(new file — no diff)" },
         .Deleted => "(deleted — no diff)",
@@ -148,6 +149,7 @@ priv fn Ui.draw_stage(mut u: Ui, r: aimux.state.Rect, file: Option<aimux.git.Fil
     let cut = false
     let picture = false
     let reads = false
+    let told = false
     let .Some(doc) = u.git.mode.docs.get_view_str(key) else { u.say(r, "Loading diff…"); return }
     picture = doc.diff.kind == .Image || doc.diff.kind == .Pdf || doc.diff.kind == .Film || doc.diff.kind == .Sound
     if !picture {
@@ -155,6 +157,7 @@ priv fn Ui.draw_stage(mut u: Ui, r: aimux.state.Rect, file: Option<aimux.git.Fil
         reads = doc.patch is .Some(_)
         from = doc.diff.old_path.clone()
         cut = doc.diff.cut
+        told = doc.diff.told
     }
     if picture { u.draw_media(r, key); return }
     if word != "" { u.say(r, word); return }
@@ -163,6 +166,10 @@ priv fn Ui.draw_stage(mut u: Ui, r: aimux.state.Rect, file: Option<aimux.git.Fil
     if from is .Some(old) && old != "" {
         let _ = u.canvas.text(r.x + 1, r.y, r.w - 2, "renamed: $old → ${f.path}", u.palette().muted, PLAIN)
         body = area(r.x, r.y + 1, r.w, r.h - 1)
+    }
+    if told {
+        let _ = u.canvas.text(body.x + 1, body.y, body.w - 2, "what the file holds, told as text", u.palette().muted, PLAIN)
+        body = area(body.x, body.y + 1, body.w, body.h - 1)
     }
     if cut {
         let _ = u.canvas.text(body.x + 1, body.y, body.w - 2, "only the first ${show_bytes(aimux.git.MAX_SHOWN)} of this diff", u.palette().muted, PLAIN)

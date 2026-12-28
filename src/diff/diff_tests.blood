@@ -251,3 +251,16 @@ test "two long documents that differ in a few places are told apart there only" 
     let at = steps.find_index({ s => s.op != .Same }) ?? 0
     assert steps[at] == Step { op: .Del, a: 40 } && steps[at + 1] == Step { op: .Add, b: 40 }
 }
+
+test "two texts are told apart as git tells them" {
+    let old = "a\nb\nc\nd\ne\nf\ng\nh\n"
+    let new = "a\nB\nc\nd\ne\nf\ng\nh\ni\n"
+    assert unified("x", .Some(old.clone()), .Some(new.clone()), 1) == "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -8,1 +8,2 @@\n h\n+i\n"
+    let whole = unified("x", .Some(old.clone()), .Some(new.clone()), 99999)
+    assert whole.contains("@@ -1,8 +1,9 @@\n") && (parse(whole) is .Some(p) && p.hunks.len() == 1)
+    // Two changes whose surroundings touch are one hunk.
+    assert unified("x", .Some(old.clone()), .Some("A\nb\nc\nD\ne\nf\ng\nh\n"), 1).split("@@ -").len() == 2
+    assert unified("x", .Some(old.clone()), .Some(old.clone()), 3) == ""
+    assert unified("x", .None, .Some("a\n"), 3) == "diff --git a/x b/x\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,1 @@\n+a\n"
+    assert unified("x", .Some("a\n"), .None, 3).ends_with("+++ /dev/null\n@@ -1,1 +0,0 @@\n-a\n")
+}

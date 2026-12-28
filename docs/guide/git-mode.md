@@ -127,6 +127,30 @@ Both take [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg`,
 
 `.ts` and `.mts` files are taken for TypeScript, not for video.
 
+### Documents, archives, databases
+
+What these hold is told as text, and compared line by line like any other
+file. Nothing has to be installed.
+
+| Kinds | Shown as |
+| ----- | -------- |
+| Word, OpenDocument text, RTF, EPUB | paragraphs, headings, lists and tables |
+| Excel, OpenDocument spreadsheets | a line for each row, with cells, values and formulas |
+| PowerPoint, OpenDocument presentations | slides, with their notes |
+| ZIP and its kin (JAR, APK, IPA, WHL, VSIX…), TAR, TGZ | what is inside, with sizes and checksums |
+| GZ, ZST | the text inside, or its size and checksum |
+| SQLite | the schema, and the first 2000 rows of each table |
+| Binary property lists, `.mo` translations | their keys and values |
+
+They are read up to 128 MB, and told up to 2 MB of text. A change of
+formatting alone does not show: then it says that what the file holds is the
+same. Older `.doc`, `.xls` and `.ppt`, and XZ, BZ2, 7z and RAR, stay binary.
+
+### Fonts
+
+A TTF, OTF, TTC, WOFF or WOFF2 shows a sheet of its letters, digits and a
+sentence, the old one beside the new one.
+
 ### PDFs
 
 A changed `.pdf`, or an Illustrator `.ai` that has a PDF inside (up to 15 MB),

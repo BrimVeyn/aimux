@@ -6,7 +6,7 @@ namespace aimux.ui
 /// Something to turn into a PNG, in a worker. `room` is the pixels it may take, 0 to only measure it.
 pub enum Source {
     /// An image, or a page of a PDF.
-    Side { side: aimux.git.Side, page: u64, room: (u64, u64) },
+    Side { side: aimux.git.Side, page: u64, ink: str, room: (u64, u64) },
     /// A video at a moment, in milliseconds.
     Moment { path: str, at: i64, room: (u64, u64) },
     /// The loudness of a sound.
@@ -265,11 +265,15 @@ fn draw_source(s: Source) -> Drawing needs { aimux.paths.Posix, std.sys.Fs, std.
         }
         .Small { path, film, room } => capture(path, film, room),
         .Kept { tab, session, id, room } => capture(aimux.captures.picture_by_id(tab, session, id) ?? { return .Refused { reason: "a picture no longer kept" } }, false, room),
-        .Side { side, page, room } => {
+        .Side { side, page, ink, room } => {
             if side.missing { return .Refused { reason: NOT_HERE } }
             let ext = aimux.git.extension(side.path)
             if page == 0 && aimux.formats.is_foreign(ext) { return foreign(side, room) }
             let bytes = side.read() ?? { return .Refused { reason: "cannot be read" } }
+            if page == 0 && aimux.readers.is_font(side.path) {
+                let sheet = aimux.readers.specimen(bytes.view_of()) ?? { return .Refused { reason: "this font cannot be read" } }
+                return draw_named(std.bytes.of_str(sheet.svg.replace(aimux.readers.INK, ink)).view_of(), "svg", room)
+            }
             if page == 0 { draw_named(bytes.view_of(), ext, room) } else { pdf_page(bytes.view_of(), page, room) }
         }
     }
@@ -850,6 +854,8 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
     let film = doc.diff.kind == .Film
     let sound = doc.diff.kind == .Sound
     let sides = [doc.diff.before.clone(), doc.diff.after.clone()]
+    let font = aimux.readers.is_font(path)
+    let ink = aimux.theme.hex(p.text.rgb())
     let whole = if pdf || film || sound { pdf_key(doc.diff) } else { "" }
     let top = r.y
     if old != "" { let _ = u.canvas.text(r.x + 1, top, r.w - 2, "renamed: $old → $path", p.muted, PLAIN); top += 1 }
@@ -921,17 +927,18 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
             let _ = u.canvas.text(box.x, box.y + box.h - 1, box.w, meta, p.muted, PLAIN)
             continue
         }
-        let name = "$OF_GIT${side.name()}|$page"
+        // A font is drawn in the colour of text.
+        let name = "$OF_GIT${side.name()}|${if font { ink.clone() } else { "$page" }}"
         // Where no picture can be drawn an image is still measured.
         let pixels: (u64, u64) = if u.media.draws { u.media.pixels(inner) } else { (0, 0) }
         // One whose pages cannot be counted is tried all the same: that tells what is wrong with it.
         let missing = pdf && counted && page > counts[i] && counts[i] > 0
-        if !missing && inner.w > 0 && inner.h > 0 { u.want_picture(name, pixels, .Side { side: side.clone(), page, room: pixels }) }
+        if !missing && inner.w > 0 && inner.h > 0 { u.want_picture(name, pixels, .Side { side: side.clone(), page, ink: ink.clone(), room: pixels }) }
         if pdf {
             if counted && counts[i] > 0 { meta = "$meta · ${counts[i]} pages" }
             if missing { u.canvas.centred(inner, inner.h / 2, "(no page $page)", p.muted) } else { u.place_picture(name, inner, true) }
         } else {
-            if format_name(path) != "svg" && u.media.find(name) is .Some(at) && u.media.pictures[at].drawing is .Some(.Ready { real, .. }) { meta = "$meta · ${real.0}×${real.1}" }
+            if format_name(path) != "svg" && !font && u.media.find(name) is .Some(at) && u.media.pictures[at].drawing is .Some(.Ready { real, .. }) { meta = "$meta · ${real.0}×${real.1}" }
             u.place_picture(name, inner, false)
         }
         let _ = u.canvas.text(box.x, box.y + box.h - 1, box.w, meta, p.muted, PLAIN)
@@ -946,7 +953,7 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
             if n < 1 || n > counts[i] || sides[i] is .None { continue }
             let .Some(s) = sides[i].clone() else { continue }
             let pixels = u.media.pixels(area(0, 0, half - 2, room.h - 4))
-            u.want_picture("$OF_GIT${s.name()}|$n", pixels, .Side { side: s, page: n, room: pixels })
+            u.want_picture("$OF_GIT${s.name()}|$n", pixels, .Side { side: s, page: n, ink: ink.clone(), room: pixels })
         }
     }
 }
@@ -954,7 +961,8 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
 /// The images of the files above and below in the list, once those of this one are there.
 priv fn Ui.make_neighbours(mut u: Ui, shown: Vec<u64>, sides: [Option<aimux.git.Side>; 2], key: str, room: aimux.state.Rect) {
     if !u.media.draws { return }
-    for i in shown { if sides[i] is .Some(s) && !u.media.is_made("$OF_GIT${s.name()}|0") { return } }
+    let ink = aimux.theme.hex(u.palette().text.rgb())
+    for i in shown { if sides[i] is .Some(s) && !u.media.is_made("$OF_GIT${s.name()}|${if aimux.readers.is_font(s.path) { ink.clone() } else { "0" }}") { return } }
     let keys: Vec<str> = [r.key.clone() for r in u.git.mode.rows if r.file is .Some(_)]
     let at = keys.find_index({ k => k == key }) ?? { return }
     for n in [at + 1, if at > 0 { at - 1 } else { at }] {
@@ -966,7 +974,7 @@ priv fn Ui.make_neighbours(mut u: Ui, shown: Vec<u64>, sides: [Option<aimux.git.
         let wide = (if both.len() > 1 { room.w / 2 } else { room.w }) - 2
         if wide < 1 || room.h < 5 { continue }
         let pixels = u.media.pixels(area(0, 0, wide, room.h - 4))
-        for s in both { u.want_picture("$OF_GIT${s.name()}|0", pixels, .Side { side: s.clone(), page: 0, room: pixels }) }
+        for s in both { u.want_picture("$OF_GIT${s.name()}|${if aimux.readers.is_font(s.path) { ink.clone() } else { "0" }}", pixels, .Side { side: s.clone(), page: 0, ink: ink.clone(), room: pixels }) }
     }
 }
 
