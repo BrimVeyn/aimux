@@ -55,10 +55,12 @@ priv fn complaint(c: aimux.proc.Captured) -> Failed {
 }
 
 /// The last `count` commits before HEAD. A repository without any is one with an empty history.
-pub fn history(repo: str, count: i64, merges: bool) -> History needs { std.sys.Process, std.sys.Env } fails { Failed } {
+pub fn history(repo: str, count: i64, merges: bool) -> History needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
     let args: Vec<str> = ["log", "-n$count", "--no-show-signature", "--no-color", FORMAT]
     if !merges { args.push("--no-merges") }
-    let out = run(repo, args)
+    let branch = begin(repo, ["rev-parse", "--abbrev-ref", "HEAD"])
+    let out = look(repo, args)
+    let on = aimux.proc.Job.finish(move branch)
     if !out.ok() {
         let there = ask(repo, ["rev-parse", "--git-dir"]) is .Some(_)
         if there && ask(repo, ["rev-parse", "-q", "--verify", "HEAD"]) is .None {
@@ -69,11 +71,11 @@ pub fn history(repo: str, count: i64, merges: bool) -> History needs { std.sys.P
     let entries = parse_log(out.stdout)
     if entries.len() > 0 {
         let oldest = entries[entries.len() - 1].sha.clone()
-        let known = run(repo, ["rev-list", "--parents", "HEAD", "--not", "$oldest^@"])
+        let known = look(repo, ["rev-list", "--parents", "HEAD", "--not", "$oldest^@"])
         let steps = steps_back(known.stdout)
         for e in mut entries { e.back = steps.get_cloned(e.sha) ?? 0 }
     }
-    History { branch: ask(repo, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "", entries }
+    History { branch: if on.ok() { on.stdout.trim().clone() } else { "" }, entries }
 }
 
 /// For each commit, the N of the oldest `HEAD~N` that has it. `text` is what `git rev-list --parents` prints:
@@ -108,8 +110,8 @@ pub fn steps_back(text: str) -> Map<str, i64> {
 }
 
 /// The files of one commit, in lines of at most `width` columns.
-pub fn touched(repo: str, sha: str, width: i64, most: i64) -> Touched needs { std.sys.Process, std.sys.Env } fails { Failed } {
-    let out = run(repo, [
+pub fn touched(repo: str, sha: str, width: i64, most: i64) -> Touched needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
+    let out = look(repo, [
         "-c", "core.quotePath=false", "show", "--no-color", "--no-show-signature", "--no-ext-diff", "--stat=$width", "--format=%b", sha.clone(), "--",
     ])
     if !out.ok() { fail complaint(out) }

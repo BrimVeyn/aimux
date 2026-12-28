@@ -96,8 +96,7 @@ fn Ui.draw_git_view(mut u: Ui, r: aimux.state.Rect) {
 priv fn Ui.draw_git_filter(mut u: Ui, r: aimux.state.Rect) {
     let p = u.palette()
     let m = u.git.mode
-    let marks: Option<Map<str, str>> = if m.hide_reviewed { .Some(m.reviewed.clone()) } else { .None }
-    let count = aimux.diff.filter_files(m.files, m.active_filter(), marks).len()
+    let count = m.shown
     let l = Line { bits: [bit(" ⌕ ", p.primary)], right: [bit(" $count/${m.files.len()} ", p.muted)], fill: .Some(p.element) }
     if u.app.modal.kind is .GitFilter {
         for b in entry(p, u.app.modal.fields[0], "Filter files…").bits { l.bits.push(b.clone()) }
@@ -124,10 +123,11 @@ priv fn no_text(d: aimux.git.Diff) -> str {
     if d.kind == .TooLarge {
         return "(file too large to diff — ${show_bytes(std.num.max(d.size_before, d.size_after))}, limit ${show_bytes(aimux.git.byte_limit(d.path))})"
     }
+    if d.kind == .Folder { return "(a folder git does not track, with more than ${aimux.git.MAX_OPEN} files: ignore it, or stage it whole)" }
     if d.kind == .Binary { return "(binary file — ${d.size_before} → ${d.size_after} bytes)" }
     if d.text.len() > 0 { return "" }
     match d.kind {
-        .New => "(new file — no diff)",
+        .New => if d.size_after > 0 { "(new file — it cannot be read)" } else { "(new file — no diff)" },
         .Deleted => "(deleted — no diff)",
         _ => "(no changes)",
     }
@@ -145,6 +145,7 @@ priv fn Ui.draw_stage(mut u: Ui, r: aimux.state.Rect, file: Option<aimux.git.Fil
     let key = aimux.diff.key_of(f)
     let word = ""
     let from: Option<str> = .None
+    let cut = false
     let picture = false
     let reads = false
     let .Some(doc) = u.git.mode.docs.get_view_str(key) else { u.say(r, "Loading diff…"); return }
@@ -153,6 +154,7 @@ priv fn Ui.draw_stage(mut u: Ui, r: aimux.state.Rect, file: Option<aimux.git.Fil
         word = no_text(doc.diff)
         reads = doc.patch is .Some(_)
         from = doc.diff.old_path.clone()
+        cut = doc.diff.cut
     }
     if picture { u.draw_media(r, key); return }
     if word != "" { u.say(r, word); return }
@@ -161,6 +163,10 @@ priv fn Ui.draw_stage(mut u: Ui, r: aimux.state.Rect, file: Option<aimux.git.Fil
     if from is .Some(old) && old != "" {
         let _ = u.canvas.text(r.x + 1, r.y, r.w - 2, "renamed: $old → ${f.path}", u.palette().muted, PLAIN)
         body = area(r.x, r.y + 1, r.w, r.h - 1)
+    }
+    if cut {
+        let _ = u.canvas.text(body.x + 1, body.y, body.w - 2, "only the first ${show_bytes(aimux.git.MAX_SHOWN)} of this diff", u.palette().muted, PLAIN)
+        body = area(body.x, body.y + 1, body.w, body.h - 1)
     }
     if u.git.mode.rendered && aimux.diff.is_markdown(f.path) { u.draw_page(body, key, f.path); return }
     u.lay_diff(key, body)

@@ -1,0 +1,127 @@
+/// The state of real repositories: awkward names, what is counted again, what is too much.
+namespace aimux.git
+
+priv fn state(top: str, q: Asked) -> Vec<FileChange> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if status_of(top, [], q) is .Got { status: s } { s.files.clone() } else { [] }
+}
+
+test "any name git allows is counted, compared and staged, from a folder of the repository too" {
+    provide { std.sys.Host } {
+        let dir = pair("names")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let names: Vec<str> = ["a b", "q\"uote", "ap'os", "new\nline", "tab\tx", "-dash", "été", "br[1]", "st*r", ":(top)x", "back\\sl", "{a => b}", "x => y"]
+        for n in names { std.sys.Fs.write_atomic("$dir/t/$n", std.bytes.of_str("one\n").view_of()) ?? () }
+        let _ = sh("$dir/t", "git add -A; git commit -qm names")
+        for n in names { std.sys.Fs.write_atomic("$dir/t/$n", std.bytes.of_str("one\ntwo\n").view_of()) ?? () }
+        // The link leads out of the repository: what is there is not read.
+        let _ = sh("$dir/t", "ln -s /etc/hosts out; ln -s loop loop; mkfifo pipe; echo x > shut; chmod 0 shut")
+        // Nothing is shut to root, which CI is in its containers.
+        let is_shut = sh("$dir/t", "cat shut 2>&1") != "x"
+        for at in ["$dir/t", "$dir/t/d"] {
+            let files = state(at, Asked {})
+            assert files.len() == names.len() + 3
+            for f in files {
+                let d = diff(f.repo, f, 0, "")
+                if f.path == "shut" && is_shut { assert f.added is .None && d.text == "" && d.size_after > 0; continue }
+                assert f.added == .Some(1) && f.removed == .Some(0) && d.text.len() > 0
+            }
+        }
+        stage("$dir/t", names) ?? ()
+        let staged = state("$dir/t", Asked {}).filter { f => f.section == "staged" }
+        assert staged.len() == names.len()
+    }
+}
+
+test "a state asked for again counts what changed only" {
+    provide { std.sys.Host } {
+        let dir = pair("again")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "echo two >> a; git mv b c; echo new > n")
+        let list = state("$dir/t", Asked { quick: true })
+        assert list.len() == 3 && !(list.any { f => f.counted || f.added is .Some(_) })
+        let first = state("$dir/t", Asked { known: list.clone() })
+        assert !(first.any { f => !f.counted })
+        for f in first { assert f.added == .Some(if f.path == "c" { 0 } else { 1 }) }
+        assert state("$dir/t", Asked { known: first.clone() }) == first
+        // A number that cannot be is kept as long as the file is the same: it was not counted again.
+        let wrong = first.clone()
+        for f in mut wrong { f.added = .Some(99) }
+        let _ = sh("$dir/t", "echo more >> a")
+        for f in state("$dir/t", Asked { known: wrong }) { assert f.added == .Some(if f.path == "a" { 2 } else { 99 }) }
+        // Against another commit, a rename included.
+        let _ = sh("$dir/t", "git add -A; git commit -qm more")
+        let past = state("$dir/t", Asked { head_offset: 1 })
+        assert past.len() == 3 && !(past.any { f => !f.counted || f.section != "historical" })
+        for f in past { assert f.added == .Some(if f.path == "a" { 2 } else if f.path == "c" { 0 } else { 1 }) }
+    }
+}
+
+test "a folder with too much in it is one row, and is not discarded from here" {
+    provide { std.sys.Host } {
+        let dir = pair("folder")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "mkdir -p big few/in; for i in $$(seq 1100); do echo > big/$$i; done; echo x > few/in/x; echo y > few/y; git init -q few/nested")
+        let files = state("$dir/t", Asked {})
+        let told: Vec<str> = [f.path.clone() for f in files]
+        assert told.len() == 4 && told.contains("big/") && told.contains("few/in/x") && told.contains("few/y") && told.contains("few/nested/")
+        let .Some(at) = files.find_index({ f => f.path == "big/" }) else { assert false; return }
+        assert diff("$dir/t", files[at], 0, "").kind == .Folder
+        assert state("$dir/t", Asked { known: files.clone() }) == files
+        assert (try discard("$dir/t", ["big/"])) is .Err(_)
+        stage("$dir/t", ["big/"]) ?? ()
+        assert state("$dir/t", Asked {}).filter({ f => f.section == "staged" }).len() == 1100
+        // More paths than one command is given.
+        let all: Vec<str> = ["big/$i" for i in 1..1101]
+        unstage("$dir/t", all) ?? ()
+        assert state("$dir/t", Asked {}).filter({ f => f.section == "staged" }).len() == 0
+    }
+}
+
+test "of an immense change the beginning comes, of an immense file nothing" {
+    provide { std.sys.Host } {
+        let dir = pair("huge")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "seq 400000 > n; seq 5000000 > h; git add -A; git commit -qm n; seq 400001 800000 > n; echo 1 > h")
+        let files = state("$dir/t", Asked {})
+        assert files.len() == 2 && files[0].path == "h" && files[0].added is .None && files[1].added == .Some(400000)
+        for told in [true, false] {
+            let f = files[0].clone()
+            if !told { f.size = 0; f.counted = false }
+            assert diff("$dir/t", f, 0, "").kind == .TooLarge
+        }
+        let d = diff("$dir/t", files[1], 0, "")
+        assert d.cut && d.text.len() <= MAX_SHOWN + 100000 && d.text.ends_with("\n") && d.text.starts_with("diff --git ")
+        // One line more in a large file: only what is around it.
+        let _ = sh("$dir/t", "seq 400000 > n; echo last >> n")
+        let near = diff("$dir/t", state("$dir/t", Asked {})[1], 0, "")
+        assert !near.cut && near.text.lines().len() < 70
+    }
+}
+
+test "an image is told by where it is, and one behind a link that leads away is not" {
+    provide { std.sys.Host } {
+        let dir = pair("image")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "printf old > 'a [0].png'; ln -s a.png was.png; git add -A; git commit -qm i; printf newer > 'a [0].png'; echo secret > ../secret.png")
+        let _ = sh("$dir/t", "ln -s ../secret.png out.png; ln -s 'a [0].png' in.png; ln -s loop.png loop.png; ln -s .. up; mkfifo pipe.png; : > none.png; rm was.png; printf x > was.png")
+        for (path, status, kind, before, after) in [
+            ("a [0].png", "M", DiffKind.Image, "old", "newer"), ("in.png", "?", .Image, "", "newer"), ("none.png", "?", .Image, "", ""),
+            ("out.png", "?", .New, "", ""), ("loop.png", "?", .New, "", ""), ("was.png", "T", .Modified, "", ""), ("up/secret.png", "?", .Image, "", ""), ("pipe.png", "?", .Image, "", ""),
+        ] {
+            let d = diff("$dir/t", FileChange { path: path.clone(), status: status.clone(), section: if status == "?" { "untracked" } else { "unstaged" }, added: .None, removed: .None }, 0, "")
+            assert d.kind == kind
+            for (side, want) in [(d.before.clone(), before.clone()), (d.after.clone(), after.clone())] {
+                let got = if side is .Some(s) { std.text.from_utf8_lossy((s.read() ?? std.bytes.Bytes.new()).view_of()) } else { "" }
+                assert got == want
+            }
+        }
+        // Written again, it is another picture; the commit's stays the same.
+        let f = FileChange { path: "a [0].png", status: "M", section: "unstaged", added: .None, removed: .None }
+        let one = diff("$dir/t", f, 0, "")
+        assert one == diff("$dir/t", f, 0, "")
+        let _ = sh("$dir/t", "printf other > 'a [0].png'")
+        let two = diff("$dir/t", f, 0, "")
+        assert one.before == two.before && one.after != two.after
+        assert read_inside("$dir/t", "../secret.png", 100) is .None && read_inside("$dir/t", "a [0].png", 3) is .None
+    }
+}

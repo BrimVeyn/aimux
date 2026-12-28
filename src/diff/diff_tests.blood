@@ -135,7 +135,7 @@ priv fn opened(paths: Vec<str>) -> GitMode {
     let m = GitMode {}
     let files: Vec<aimux.git.FileChange> = []
     for p in paths { files.push(changed(p)) }
-    m.refresh(aimux.git.Status { files })
+    let _ = m.refresh(aimux.git.Status { files })
     m.enter()
     m
 }
@@ -143,7 +143,7 @@ priv fn opened(paths: Vec<str>) -> GitMode {
 test "a file that goes hands the selection to its neighbour" {
     let m = opened(["a.ts", "b.ts", "c.ts"])
     assert m.select("unstaged:b.ts")
-    m.refresh(aimux.git.Status { files: [changed("a.ts"), changed("c.ts")] })
+    let _ = m.refresh(aimux.git.Status { files: [changed("a.ts"), changed("c.ts")] })
     assert m.selected == "unstaged:c.ts"
     assert m.move_file("c.ts", "unstaged", "")
     assert m.selected == "unstaged:a.ts"
@@ -174,10 +174,80 @@ test "a diff is kept until its file changes" {
     m.set_diff("unstaged:a.ts", aimux.git.Diff { path: "a.ts", kind: .Modified, text: "${HEAD}@@ -1 +1 @@\n-a\n+b\n" })
     assert (m.layout("unstaged:a.ts", Widths {})) is .Some(_)
     assert (m.layout("unstaged:b.ts", Widths {})) is .None
-    m.refresh(aimux.git.Status { files: [changed("a.ts")] })
+    let _ = m.refresh(aimux.git.Status { files: [changed("a.ts")] })
     assert m.docs.len() == 1
     let more = changed("a.ts")
     more.added = .Some(9)
-    m.refresh(aimux.git.Status { files: [more] })
+    let _ = m.refresh(aimux.git.Status { files: [more] })
     assert m.docs.len() == 0
+}
+
+test "a workspace left and come back to shows what it had, and asks for it again" {
+    let m = opened(["a", "b"])
+    let key = key_of(m.files[0])
+    m.set_diff(key, aimux.git.Diff { path: "a", kind: .Modified, text: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n" })
+    assert !m.wants(key)
+    let .Some(kept) = m.put_aside() else { assert false; return }
+    m.reset()
+    assert m.rows.len() == 0 && m.docs.len() == 0
+    m.bring_back(move kept)
+    assert m.files.len() == 2 && m.docs.contains_str(key) && m.wants(key)
+    m.gave_up(key)
+    assert m.docs.contains_str(key) && !m.wants(key)
+    // Of another commit, or too much to keep.
+    let _ = m.set_offset(1)
+    assert m.put_aside() is .None
+    let n = opened(["a"])
+    n.set_diff(key, aimux.git.Diff { path: "a", kind: .Modified, text: "x".repeat(KEPT_BYTES + 1) })
+    n.leave()
+    assert n.docs.len() == 0
+}
+
+test "counting the lines of a file does not cost its diff, changing it does" {
+    let m = opened(["a", "b"])
+    let list: Vec<aimux.git.FileChange> = [f.clone() for f in m.files]
+    for f in mut list { f.stamp = "1"; f.added = .None; f.removed = .None }
+    assert m.refresh(aimux.git.Status { files: list.clone() })
+    let key = key_of(list[0])
+    m.set_diff(key, aimux.git.Diff { path: "a", kind: .Modified, text: "" })
+    for f in mut list { f.added = .Some(3); f.counted = true }
+    assert m.refresh(aimux.git.Status { files: list.clone() }) && m.docs.contains_str(key)
+    assert !m.refresh(aimux.git.Status { files: list.clone() })
+    // The same number of lines, but other ones.
+    list[0].stamp = "2"
+    assert m.refresh(aimux.git.Status { files: list }) && !m.docs.contains_str(key)
+}
+
+test "everything is staged at once, and a whole folder is one row" {
+    let m = opened(["a", "b", "out/"])
+    assert m.rows.len() == 3 && m.rows[2].file == .Some(2)
+    let twin = changed("a")
+    twin.section = "staged"
+    let _ = m.refresh(aimux.git.Status { files: [twin, changed("a"), changed("b")] })
+    m.move_all { f => if f.section == "staged" { .None } else { .Some("staged") } }
+    assert m.files.len() == 2 && !(m.files.any { f => f.section != "staged" }) && m.totals.lookup_str("staged") == .Some(2)
+}
+
+test "two long documents that differ in a few places are told apart there only" {
+    let a: Vec<str> = []
+    let b: Vec<str> = []
+    for i in 0..5000u64 {
+        a.push("line ${i % 700}")
+        if i == 40 || i == 4990 { b.push("changed $i"); continue }
+        if i == 2000 { continue }
+        if i == 3000 { b.push("added") }
+        b.push("line ${i % 700}")
+    }
+    let steps = script(a, b)
+    let (x, y): (Vec<str>, Vec<str>) = ([], [])
+    for s in steps {
+        if s.op != .Add { x.push(a[s.a].clone()) }
+        if s.op != .Del { y.push(b[s.b].clone()) }
+        if s.op == .Same { assert a[s.a] == b[s.b] }
+    }
+    assert x == a && y == b
+    assert (steps.filter { s => s.op != .Same }).len() == 6
+    // A removal comes before what replaces it.
+    let at = steps.find_index({ s => s.op != .Same }) ?? 0
+    assert steps[at] == Step { op: .Del, a: 40 } && steps[at + 1] == Step { op: .Add, b: 40 }
 }

@@ -45,15 +45,19 @@ pub fn review_signature(f: aimux.git.FileChange) -> str { "${count(f.added)}|${c
 /// Sections in their order, then repositories, then paths.
 pub fn sort_files(files: Vec<aimux.git.FileChange>) -> Vec<aimux.git.FileChange> {
     let out = files.clone()
-    out.sort_by { a, b =>
-        let x = rank(a.section)
-        let y = rank(b.section)
-        if x < y { .Less } else if x > y { .Greater } else {
-            let by_repo = aimux.git.locale_cmp(a.repo, b.repo)
-            if by_repo is .Equal { aimux.git.locale_cmp(a.path, b.path) } else { by_repo }
-        }
-    }
+    let sorted = true
+    for i in 1..std.num.max(1, out.len()) { if sorted && in_order(out[i - 1], out[i]) is .Greater { sorted = false } }
+    if !sorted { out.sort_by { a, b => in_order(a, b) } }
     out
+}
+
+priv fn in_order(a: aimux.git.FileChange, b: aimux.git.FileChange) -> Ordering {
+    let x = rank(a.section)
+    let y = rank(b.section)
+    if x < y { .Less } else if x > y { .Greater } else {
+        let by_repo = if a.repo == b.repo { Ordering.Equal } else { aimux.git.locale_cmp(a.repo, b.repo) }
+        if by_repo is .Equal { aimux.git.locale_cmp(a.path, b.path) } else { by_repo }
+    }
 }
 
 priv fn rank(section: str) -> u64 {
@@ -102,7 +106,8 @@ pub fn tree_rows(files: Vec<aimux.git.FileChange>, shown: Vec<u64>, closed: Set<
             let start: u64 = 0
             while start < path.len() {
                 let slash = std.bytes.find_byte(path, start, path.len(), '/')
-                if slash >= path.len() { break }
+                // A whole folder is a row of its own, its slash at the end.
+                if slash + 1 >= path.len() { break }
                 let name = path[start..slash].clone()
                 start = slash + 1
                 if name.len() == 0 { continue }

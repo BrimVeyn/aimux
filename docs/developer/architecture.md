@@ -155,3 +155,29 @@ What Claude Code 2.1.358 does, observed in a PTY with `src/tools/outer.blood` an
 `sh release/pictures.sh AIMUX OUTER` checks it in a simulated terminal.
 
 `sh release/shortcut.sh AIMUX OUTER` checks captures from outside, and that no helper outlives its UI.
+
+## Speed
+
+`python3 release/bench.py BEFORE AFTER` times two builds by turns in a throwaway home: the start, a key, a change of
+project, git's views, the command line. It fails when the second is slower. What keeps them short:
+
+- Starting git costs more than most of its answers. `list_worktrees` reads the repository's files and asks git only
+  about what is unusual (a bare or submodule repository, reftable, `GIT_DIR`…).
+- `look`, `ask` and `begin` are for questions. On macOS they call the git Xcode selected rather than
+  `/usr/bin/git`, which looks for it each time. What changes something or runs a hook goes through `run` or `must`.
+- The first output after a key is sent and drawn at once, when it is small; the rest is gathered for 8 ms.
+- The list of changed files comes first and their lines are counted after it. Each file has a stamp (what git says of
+  it, its time, its size): asked again with the last answer in `known`, a state counts only the files whose stamp moved.
+- Nothing about git is unbounded: `MAX_OPEN` files of a folder it does not track, `MAX_TEXT_BYTES` a file,
+  `MAX_SHOWN` of a diff, a minute a question. Questions take no lock, so they are never in the way of a commit.
+- A picture is made in a worker, as large as the room it is shown in (`draw_bytes`), and again when the room grows. Of a
+  photo only the eighths needed are decoded; three pictures at most are made at a time, and one scrolled past is not
+  made. A diff carries where its images are (`git.Side`), and never what is in them.
+- The terminal gets pictures in parts of 128 KB between two looks at the keyboard (`Media.next_part`). Nothing else about
+  pictures may come between the parts of one, so `Media.changes` waits, and pictures of panes send the rest first.
+- What was drawn is known by its contents (the object in git, or the file's inode and times) and stays in the terminal up
+  to `MOST_THERE`, so coming back to a file costs nothing.
+- Pages of a PDF come from `pdftoppm` through a pipe, at the size shown; the pages around the one shown are made ahead.
+  Two versions are compared in runs of pages, side by side.
+- An SVG is drawn by `aimux svg-task` in a process of its own: nothing else can stop one made to take for ever.
+- What was read of the last 8 workspaces (changed files, diffs, log) is shown at once on coming back, and read again.

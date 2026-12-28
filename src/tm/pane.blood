@@ -114,6 +114,11 @@ pub struct Pane {
     priv outbox: std.bytes.Bytes,
     /// When to project the screen next, on the monotonic clock.
     pub render_at: Option<u64> = .None,
+    /// When it was last given something typed, and when its screen was last sent.
+    pub typed_at: u64 = 0,
+    pub rendered_at: u64 = 0,
+    /// The bytes of the last `read`.
+    pub last_read: u64 = 0,
     /// The snapshot and modes last sent, as JSON: a render goes out only when either changes.
     pub viewport: str = "",
     pub modes: str = "",
@@ -179,6 +184,7 @@ pub fn Pane.read(mut p: Pane) -> Output needs { pty.PtySys, std.os.Libc, std.sys
         }
         if !more { break }
     }
+    p.last_read = chunk.len()
     if chunk.len() > 0 {
         feed(mut p.term, mut p.tracker, chunk.view_of(), p.around, mut p.outbox)
         p.picture_bytes = p.term.kitty_used_bytes()

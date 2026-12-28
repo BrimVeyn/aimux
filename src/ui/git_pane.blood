@@ -126,15 +126,13 @@ enum Item { Gap, Title { section: str, count: u64 }, Row { at: u64 } }
 fn Ui.draw_files(mut u: Ui, r: aimux.state.Rect, own: bool) {
     let p = u.palette()
     let m = u.git.mode
-    let marks: Option<Map<str, str>> = if m.hide_reviewed { .Some(m.reviewed.clone()) } else { .None }
-    let shown = aimux.diff.filter_files(m.files, m.active_filter(), marks)
     let (word, ink) = if u.git.path == "" {
         ("No active project", p.muted)
     } else if m.error == .Some("not-a-repo") {
         ("Not a git repository", p.muted)
     } else if m.error is .Some(_) {
         ("Git error", p.error)
-    } else if shown.len() == 0 {
+    } else if m.shown == 0 {
         (if own && (m.active_filter() != "" || m.hide_reviewed) { "No file matches" } else { "Working tree clean" }, p.muted)
     } else {
         ("", p.muted)
@@ -147,8 +145,7 @@ fn Ui.draw_files(mut u: Ui, r: aimux.state.Rect, own: bool) {
     for i in 0..m.rows.len() {
         if m.rows[i].section != last {
             last = m.rows[i].section.clone()
-            let count: u64 = 0
-            for f in shown { if m.files[f].section == last { count += 1 } }
+            let count = m.totals.lookup_str(last) ?? 0
             if items.len() > 0 { items.push(.Gap) }
             items.push(.Title { section: last.clone(), count })
         }
@@ -164,12 +161,7 @@ fn Ui.draw_files(mut u: Ui, r: aimux.state.Rect, own: bool) {
     }
     u.git.list.top = std.num.clamp(u.git.list.top, 0, std.num.max(0, total - r.h))
 
-    let wide_add: u64 = 1
-    let wide_cut: u64 = 1
-    for f in shown {
-        if m.files[f].added is .Some(n) { wide_add = std.num.max(wide_add, "$n".len()) }
-        if m.files[f].removed is .Some(n) { wide_cut = std.num.max(wide_cut, "$n".len()) }
-    }
+    let (wide_add, wide_cut) = (m.wide_added, m.wide_removed)
     for y in 0..std.num.min(r.h, total) {
         let l = match items[(u.git.list.top + y).to_u64()] {
             .Gap => blank(),
@@ -237,8 +229,10 @@ priv fn Ui.file_line(u: Ui, at: u64, wide_add: u64, wide_cut: u64) -> Line {
     }
 
     if u.config.flag("git.diffCount") {
-        if f.added is .None && f.removed is .None {
-            out.right.push(bit(" —", p.muted))
+        if f.is_folder() {
+            out.right.push(bit(" folder", p.muted))
+        } else if f.added is .None && f.removed is .None {
+            out.right.push(bit(if f.counted { " —" } else { " …" }, p.muted))
         } else {
             out.right.push(bit(" +${padded(f.added, wide_add)}", u.themes.token("diffAdded")))
             out.right.push(bit(" −${padded(f.removed, wide_cut)}", u.themes.token("diffRemoved")))
@@ -255,7 +249,7 @@ priv fn Ui.file_line(u: Ui, at: u64, wide_add: u64, wide_cut: u64) -> Line {
         if flat { name.push(bit(dir_after(from), p.muted)) }
         name.push(bit(" → ", p.muted))
     }
-    name.push(bit(aimux.state.last_part(f.path), p.text))
+    name.push(bit(if f.is_folder() { "${aimux.state.last_part(f.path[0..f.path.len() - 1].clone())}/" } else { aimux.state.last_part(f.path) }, p.text))
     if flat { name.push(bit(dir_after(f.path), p.muted)) }
     for b in name { out.bits.push(b.clone()) }
     out

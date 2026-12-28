@@ -56,6 +56,8 @@ pub fn sprite_name(entry: str) -> Option<(str, Option<i64>)> {
     .None
 }
 
+const LARGEST_FILE: u64 = 5242880
+
 priv fn read_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } { try std.sys.Fs.read_regular_bounded(path, LARGEST_FILE) }
 
 priv fn folder_sprite(dir: str, state: str, every: i64) -> Option<Sprite> needs { std.sys.Fs } {

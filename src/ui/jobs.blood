@@ -36,7 +36,7 @@ pub enum Job {
     Git { path: str, about: About, request: aimux.git.Request },
     Draw { name: str, source: Source },
     /// Counts the pages of the two sides of a PDF and compares them.
-    ReadPdf { key: str, before: Option<str>, after: Option<str> },
+    ReadPdf { key: str, before: Option<aimux.git.Side>, after: Option<aimux.git.Side> },
     /// Has an assistant write the commit message for the changes `mark` names.
     Suggest { path: str, mark: str, assistant: str, model: Option<str>, staged: bool, tail: str, timeout_ms: u64 },
     /// Plays a sound with whichever player there is.
@@ -146,13 +146,13 @@ pub fn Job.changes_git(j: Job) -> bool {
 }
 
 /// `stopped` holds the number of the last recording nobody waits for any more.
-pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) -> Answer needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net } {
+pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) -> Answer needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.tasks.Tasks, std.sys.Unix, std.sys.Net } {
     match job {
         // Others have these; see `dial` and `serve_shortcut`.
         .Connect { .. } | .HoldShortcut { .. } => .Nothing,
         .Git { path, about, request } => .Git { path: path.clone(), about: about.clone(), said: aimux.git.answer(request) },
         .Draw { name, source } => .Drawn { name: name.clone(), drawing: draw_source(source) },
-        .ReadPdf { key, before, after } => .Pages { pages: compare_pdf(key, before, after) },
+        .ReadPdf { key, before, after } => .Pages { pages: compare_pdf(key, before, after, { p => tell(.Pages { pages: p.clone() }) }) },
         .Suggest { path, mark, assistant, model, staged, tail, timeout_ms } => {
             let message: Option<(str, str)> = .None
             if commit_prompt(path, staged, tail) is .Some(prompt) && aimux.hooks.one_shot(assistant, prompt, model) is .Some(argv) {
@@ -183,7 +183,17 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
             let drift: Vec<(str, Drift)> = []
             let asked: Vec<str> = []
             for m in of { asked.push(m.workspace.clone()) }
-            for m in of { if measure(m) is .Some(d) { drift.push((m.workspace.clone(), d)) } }
+            let at: u64 = 0
+            while at < of.len() {
+                let some: Vec<aimux.git.Fork> = []
+                for i in at..std.num.min(at + TOGETHER, of.len()) { some.push(fork_of(of[i])) }
+                let found = aimux.git.since_fork(some)
+                for i in 0..found.len() {
+                    let .Some((d, s)) = found[i] else { continue }
+                    drift.push((of[at + i].workspace.clone(), Drift { ahead: d.ahead, behind: d.behind, added: s.added, removed: s.removed }))
+                }
+                at += TOGETHER
+            }
             .Measured { asked, drift }
         }
         .Bases { project, path } => {
@@ -349,11 +359,11 @@ pub fn player_args(bin: str, path: str, volume: f64) -> Vec<str> {
     }
 }
 
-priv fn measure(m: Measure) -> Option<Drift> needs { std.sys.Process, std.sys.Env } {
-    let base = if m.base.len() > 0 { m.base.clone() } else { "${m.branch}@{upstream}" }
-    let .Some(d) = aimux.git.divergence(m.path, base, m.branch) else { return .None }
-    let (added, removed): (i64, i64) = if aimux.git.workspace_stat(m.path, base) is .Some(s) { (s.added, s.removed) } else { (0, 0) }
-    .Some(Drift { ahead: d.ahead, behind: d.behind, added, removed })
+/// So many workspaces are measured side by side.
+const TOGETHER: u64 = 3
+
+priv fn fork_of(m: Measure) -> aimux.git.Fork {
+    aimux.git.Fork { path: m.path.clone(), base: if m.base.len() > 0 { m.base.clone() } else { "${m.branch}@{upstream}" }, branch: m.branch.clone() }
 }
 
 priv fn create(o: Order, tell: (move Answer) -> ()) -> aimux.catalog.WorkspaceRecord

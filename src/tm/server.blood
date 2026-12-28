@@ -307,7 +307,7 @@ priv fn Server.handle(mut s: Server, client: u64, id: str, move request: aimux.p
             return aimux.protocol.response(id, "attachResult", payload)
         }
         .Create { project, tab, options } => s.manager.create(project, tab, options, now)
-        .Write { project, tab, data } => s.manager.write(project, tab, data)
+        .Write { project, tab, data } => s.manager.write(project, tab, data, now)
         .Metadata { project, tab, title, auto_rename } => s.manager.set_metadata(project, tab, title, auto_rename)
         .ResizeAll { project, cols, rows } => s.manager.resize_all(project, cols, rows, now)
         .Resize { project, tab, cols, rows } => s.manager.resize(project, tab, cols, rows, now)

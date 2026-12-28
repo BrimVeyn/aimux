@@ -6,6 +6,11 @@ priv const MS: u64 = 1000000
 
 /// Renders wait this long after a resize or a scroll, so a burst of them costs one.
 priv const RENDER_DELAY_NS: u64 = 16000000
+/// How long after a key what a program writes counts as its answer, how much of it, and how long it is given
+/// to be whole.
+priv const ECHO_NS: u64 = 100000000
+priv const ECHO_BYTES: u64 = 4096
+priv const SOON_NS: u64 = 500000
 
 /// How long a program may outlive its terminal before it is stopped.
 priv const LINGER_NS: u64 = 1000000000
@@ -100,6 +105,12 @@ priv fn Manager.schedule(mut m: Manager, pane: u64, at: u64) {
     if m.projects[p].broadcast { m.panes[pane].render_at = .Some(at) }
 }
 
+/// Soon for the first output after a key, which is most likely what the key wrote; the rest is gathered.
+priv fn Manager.after_output(m: Manager, pane: u64, now: u64) -> u64 {
+    let typed = now < m.panes[pane].typed_at + ECHO_NS && now >= m.panes[pane].rendered_at + m.data_delay
+    now + if typed && m.panes[pane].last_read <= ECHO_BYTES { std.num.min(m.data_delay, SOON_NS) } else { m.data_delay }
+}
+
 /// Records a changed screen on its tab and tells the clients.
 priv fn Manager.publish(mut m: Manager, project: str, tab: str, viewport: str, modes: str) {
     let p = m.project(project)
@@ -131,7 +142,7 @@ pub fn Manager.on_readable(mut m: Manager, pane: u64, now: u64) needs { pty.PtyS
     if m.panes[pane].picture_bytes > before { m.trim_pictures() }
     match read {
         .Nothing => {}
-        .Some => m.schedule(pane, now + m.data_delay)
+        .Some => m.schedule(pane, m.after_output(pane, now))
         .Ended => m.leave(pane, true, now + LINGER_NS)
     }
 }
@@ -174,7 +185,7 @@ priv fn Manager.leave(mut m: Manager, pane: u64, announce: bool, deadline: u64) 
 /// Projects the screens that are due and lets go of the programs that are done.
 pub fn Manager.tick(mut m: Manager, now: u64) needs { pty.PtySys, std.os.Libc, aimux.paths.Posix, std.sys.Fs } {
     for i in 0..m.panes.len_linear() {
-        if m.panes[i].render_at is .Some(at) && at <= now { m.panes[i].find_cwd(); m.render(i) }
+        if m.panes[i].render_at is .Some(at) && at <= now { m.panes[i].find_cwd(); m.panes[i].rendered_at = now; m.render(i) }
     }
     let i: u64 = 0
     while i < m.leaving.len_linear() {
@@ -356,8 +367,8 @@ pub fn Manager.set_active(mut m: Manager, project: str, tab: Option<str>) {
     }
 }
 
-pub fn Manager.write(mut m: Manager, project: str, tab: str, data: str) needs { pty.PtySys, std.os.Libc } {
-    if m.pane(project, tab) is .Some(i) { m.panes[i].write(data) }
+pub fn Manager.write(mut m: Manager, project: str, tab: str, data: str, now: u64) needs { pty.PtySys, std.os.Libc } {
+    if m.pane(project, tab) is .Some(i) { m.panes[i].typed_at = now; m.panes[i].write(data) }
 }
 
 pub fn Manager.set_metadata(mut m: Manager, project: str, tab: str, title: Option<str>, auto_rename: Option<str>) {

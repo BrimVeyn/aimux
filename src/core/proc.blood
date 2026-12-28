@@ -36,6 +36,8 @@ pub struct Spec {
     pub env: Vec<(str, str)> = [],
     pub stdin: str = "",
     pub timeout_ms: u64 = 0,
+    /// In a group of its own, so that what it started itself ends with it when its time runs out.
+    pub apart: bool = false,
 }
 
 pub fn exit_code(e: std.sys.Exit) -> i64 {
@@ -60,11 +62,16 @@ pub fn environment(extra: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
 }
 
 priv fn command_of(s: Spec) -> std.sys.Command needs { std.sys.Env } {
-    let cmd = std.sys.command(s.argv.get_cloned(0) ?? "")
-    for i in 1..s.argv.len() { cmd.args.push(s.argv[i].clone()) }
+    let cmd = plain_command(s.argv, s.timeout_ms)
     cmd.cwd = s.cwd.clone()
-    cmd.timeout_ns = s.timeout_ms * 1000000
     if s.env.len() > 0 { cmd.env = .Some(environment(s.env)) }
+    cmd
+}
+
+priv fn plain_command(argv: Vec<str>, timeout_ms: u64) -> std.sys.Command {
+    let cmd = std.sys.command(argv.get_cloned(0) ?? "")
+    for i in 1..argv.len() { cmd.args.push(argv[i].clone()) }
+    cmd.timeout_ns = timeout_ms * 1000000
     cmd
 }
 
@@ -95,7 +102,7 @@ pub fn Job.start(s: Spec) -> Job needs { std.sys.Process, std.sys.Env } {
     let piped = s.stdin.len() > 0
     let options = std.sys.SpawnOptions {
         stdin: if piped { .Pipe } else { .Null }, stdout: .Capture, stderr: .Capture,
-        own_group: false, reset_sigpipe: true,
+        own_group: s.apart, reset_sigpipe: true,
     }
     try {
         let child = std.sys.spawn_io(command_of(s), options)?
@@ -163,21 +170,52 @@ pub fn Job.cancel(move j: Job) needs { std.sys.Process } {
     Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) }
 }
 
-/// What `argv` writes to stdout, byte for byte: `None` when it fails or writes more than `max`.
-pub fn run_bytes(argv: Vec<str>, max: u64) -> Option<std.bytes.Bytes> needs { std.sys.Process, std.sys.Env } {
+/// The first `most` bytes `argv` writes to stdout, and whether that is all of it: the program is stopped as soon as it
+/// writes more. `None` when it could not be started or read.
+pub fn first_bytes(argv: Vec<str>, most: u64) -> Option<(std.bytes.Bytes, bool)> needs { std.sys.Process, std.sys.Env } {
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
     let out = std.bytes.Bytes.new()
     try {
         let child = std.sys.spawn_io(command_of(Spec { argv: argv.clone() }), options)?
         let going = true
-        while going && out.len() <= max {
+        while going && out.len() <= most {
             let n = child.read_stdout_some(mut out) ?? 0
             going = n > 0
         }
-        if going {
-            child.abort()
-            return .None
+        if going { child.abort() } else { let _ = child.wait()? }
+        .Some((move out, !going))
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// What `argv` writes to stdout, byte for byte: `None` when it fails, writes more than `max` or takes longer.
+pub fn run_bytes(argv: Vec<str>, max: u64, timeout_ms: u64) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    feed(argv, [], max, timeout_ms)
+}
+
+/// The same for a program that reads `input`. Large files go that way, with no copy on the disk to clean up.
+pub fn feed(argv: Vec<str>, input: [u8], max: u64, timeout_ms: u64) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    let out = std.bytes.Bytes.new()
+    try {
+        let child = fed(argv, input, timeout_ms)?
+        let more = true
+        while more && out.len() <= max {
+            // Its time ran out, or it cannot be read.
+            let n = child.read_stdout_some(mut out) ?? { child.abort(); return .None }
+            more = n > 0
         }
+        if more { child.abort(); return .None }
         if exit_code(child.wait()?) == 0 { .Some(move out) } else { .None }
     } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Starts a program, in a group of its own, and gives it all of `input`; its output is for the caller to read.
+pub fn fed(argv: Vec<str>, input: [u8], timeout_ms: u64) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions { stdin: if input.len() > 0 { .Pipe } else { .Null }, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(plain_command(argv, timeout_ms), options)?
+    if input.len() > 0 {
+        // One that has seen enough closes it, which is no failure.
+        child.write_all(input) ?? ()
+        child.close_stdin()
+    }
+    child
 }

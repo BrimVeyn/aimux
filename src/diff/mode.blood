@@ -26,6 +26,11 @@ pub struct GitMode {
     /// Every changed file, sorted. `rows` holds those shown, folders among them.
     pub files: Vec<aimux.git.FileChange> = [],
     pub rows: Vec<TreeRow> = [],
+    /// Of the files the filter lets through: how many there are, by section too, and the widest counts of lines.
+    pub shown: u64 = 0,
+    pub totals: Map<str, u64> = Map.new(),
+    pub wide_added: u64 = 1,
+    pub wide_removed: u64 = 1,
     /// The key of the selected row, empty without one.
     pub selected: str = "",
     pub is_open: bool = false,
@@ -56,7 +61,22 @@ pub struct GitMode {
     pub docs: Map<str, Doc> = Map.new(),
     pub folds: Map<str, Folds> = Map.new(),
     pub loading: Set<str> = Set.new(),
+    /// Diffs from before: shown at once, and asked for again.
+    pub old: Set<str> = Set.new(),
 }
+
+/// What is known of a workspace that is not on screen.
+pub struct Kept {
+    branch: Option<str>,
+    ahead: i64,
+    behind: i64,
+    files: Vec<aimux.git.FileChange>,
+    docs: Map<str, Doc>,
+    folds: Map<str, Folds>,
+}
+
+/// More bytes of diffs than this are not kept for later: laid out they take several times that.
+const KEPT_BYTES: u64 = 2000000
 
 /// The filter the list obeys: what is being typed, as it is typed.
 pub fn GitMode.active_filter(m: GitMode) -> str { m.draft.clone() ?? m.filter.clone() }
@@ -70,7 +90,19 @@ priv fn GitMode.keys(m: GitMode) -> Vec<str> {
 /// Makes the rows again and keeps the selection on one of them, `before` being the rows it was among.
 priv fn GitMode.rebuild(mut m: GitMode, preferred: str, before: Vec<str>) {
     let marks: Option<Map<str, str>> = if m.hide_reviewed { .Some(m.reviewed.clone()) } else { .None }
-    m.rows = tree_rows(m.files, filter_files(m.files, m.active_filter(), marks), m.closed, m.list, m.join)
+    let shown = filter_files(m.files, m.active_filter(), marks)
+    m.rows = tree_rows(m.files, shown, m.closed, m.list, m.join)
+    m.shown = shown.len()
+    m.totals = Map.new()
+    let (most, least): (i64, i64) = (0, 0)
+    for i in shown {
+        let f = m.files[i]
+        most = std.num.max(most, f.added ?? 0)
+        least = std.num.max(least, f.removed ?? 0)
+        m.totals.insert(f.section.clone(), (m.totals.lookup_str(f.section) ?? 0) + 1)
+    }
+    m.wide_added = "$most".len()
+    m.wide_removed = "$least".len()
     let _ = m.choose(settle(m.rows, m.selected, preferred, before))
 }
 
@@ -111,10 +143,57 @@ pub fn GitMode.leave(mut m: GitMode) {
     m.message = ""
     m.filter = ""
     m.draft = .None
+    if m.is_now() { m.age_diffs() } else { m.drop_diffs() }
     m.against_base = false
     m.head_offset = 0
-    m.drop_diffs()
     m.rebuild("", [])
+}
+
+/// Whether the files are compared with the last commit.
+priv fn GitMode.is_now(m: GitMode) -> bool { m.head_offset == 0 && !m.against_base }
+
+/// The diffs stay to be shown, but may no longer be true.
+priv fn GitMode.age_diffs(mut m: GitMode) {
+    let bytes: u64 = 0
+    for d in m.docs.values_view() { bytes += d.diff.text.len() }
+    if bytes > KEPT_BYTES { m.drop_diffs(); return }
+    m.loading = Set.new()
+    for k in m.docs.keys_view() { let _ = m.old.insert(k.clone()) }
+}
+
+/// Takes what is known out, to be put back with `bring_back`; `None` when it is not of the last commit.
+pub fn GitMode.put_aside(mut m: GitMode) -> Option<Kept> {
+    if !m.is_now() || m.error is .Some(_) { return .None }
+    m.age_diffs()
+    let docs: Map<str, Doc> = Map.new()
+    let folds: Map<str, Folds> = Map.new()
+    std.mem.swap(mut docs, mut m.docs)
+    std.mem.swap(mut folds, mut m.folds)
+    .Some(Kept { branch: m.branch.clone(), ahead: m.ahead, behind: m.behind, files: m.files.clone(), docs: move docs, folds: move folds })
+}
+
+pub fn GitMode.bring_back(mut m: GitMode, move k: Kept) {
+    let Kept { branch, ahead, behind, files, docs, folds } = move k
+    m.reset()
+    m.branch = move branch
+    m.ahead = ahead
+    m.behind = behind
+    m.files = move files
+    m.docs = move docs
+    m.folds = move folds
+    m.age_diffs()
+    m.rebuild("", [])
+}
+
+pub fn GitMode.is_same(m: GitMode, key: str, d: aimux.git.Diff) -> bool { if m.docs.get_view_str(key) is .Some(old) { old.diff == d } else { false } }
+
+/// Whether the diff of `key` has to be asked for.
+pub fn GitMode.wants(m: GitMode, key: str) -> bool { !m.loading.contains_str(key) && (!m.docs.contains_str(key) || m.old.contains_str(key)) }
+
+/// There is no answer about `key`.
+pub fn GitMode.gave_up(mut m: GitMode, key: str) {
+    let _ = m.loading.shift_remove(key)
+    let _ = m.old.shift_remove(key)
 }
 
 /// Forgets every diff, for when they are taken against another commit.
@@ -122,34 +201,45 @@ priv fn GitMode.drop_diffs(mut m: GitMode) {
     m.docs = Map.new()
     m.folds = Map.new()
     m.loading = Set.new()
+    m.old = Set.new()
 }
 
-/// The list read again. Diffs of files that moved since are forgotten; ask for them anew.
-pub fn GitMode.refresh(mut m: GitMode, s: aimux.git.Status) {
-    let files = sort_files(s.files)
-    let now: Map<str, str> = Map.new()
-    for f in files { now.insert(key_of(f), signature(f)) }
-    for f in m.files {
-        if now.lookup_str(key_of(f)) != .Some(signature(f)) { m.forget_path(f.path) }
-    }
-    let was: Set<str> = Set.new()
-    for f in m.files { was.insert(key_of(f)) }
-    for f in files { if !was.contains_str(key_of(f)) { m.forget_path(f.path) } }
+/// The list read again. Diffs of files that moved since are forgotten; ask for them anew. Whether anything is new.
+pub fn GitMode.refresh(mut m: GitMode, s: aimux.git.Status) -> bool {
     m.branch = s.branch.clone()
     m.ahead = s.ahead
     m.behind = s.behind
+    if m.error is .None && m.files == s.files { return false }
     m.error = .None
+    let files = sort_files(s.files)
+    let was: Map<str, u64> = Map.new()
+    for i in 0..m.files.len() { was.insert(key_of(m.files[i]), i) }
+    let moved: Set<str> = Set.new()
+    let now: Set<str> = Set.new()
+    for f in files {
+        let key = key_of(f)
+        let same = if was.lookup_str(key) is .Some(i) { is_same_file(m.files[i], f) } else { false }
+        if !same { let _ = moved.insert(f.path.clone()) }
+        let _ = now.insert(key)
+    }
+    for f in m.files { if !now.contains_str(key_of(f)) { let _ = moved.insert(f.path.clone()) } }
+    m.forget(moved)
     let before = m.keys()
     m.files = files
     m.rebuild("", before)
+    true
 }
 
-priv fn signature(f: aimux.git.FileChange) -> str { "${f.status}|${review_signature(f)}|${f.renamed_from ?? ""}" }
+priv fn is_same_file(a: aimux.git.FileChange, b: aimux.git.FileChange) -> bool {
+    if a.stamp != "" && b.stamp != "" { return a.stamp == b.stamp }
+    a.status == b.status && review_signature(a) == review_signature(b) && a.renamed_from == b.renamed_from
+}
 
 pub fn GitMode.fail(mut m: GitMode, why: str) {
     m.error = .Some(why.clone())
     m.files = []
     m.rows = []
+    m.shown = 0
     m.selected = ""
     m.pending_delete = ""
 }
@@ -162,6 +252,7 @@ pub fn GitMode.reset(mut m: GitMode) {
     m.error = .None
     m.files = []
     m.rows = []
+    m.shown = 0
     m.selected = ""
     m.pending_delete = ""
     m.reviewed = Map.new()
@@ -290,8 +381,12 @@ pub fn GitMode.toggle_base(mut m: GitMode) {
 /// A diff git answered. Its text is read here, some milliseconds for a hundred thousand lines; the
 /// same text again keeps what was read and coloured.
 pub fn GitMode.set_diff(mut m: GitMode, key: str, move d: aimux.git.Diff) {
-    let _ = m.loading.shift_remove(key)
-    if m.docs.get_view_str(key) is .Some(old) { if old.diff == d { return } }
+    m.gave_up(key)
+    if m.docs.get_view_str(key) is .Some(old) {
+        if old.diff == d { return }
+        // They were of other lines.
+        let _ = m.folds.shift_remove(key)
+    }
     let paint = Paint.new(d.path)
     let patch: Option<Patch> = if d.text.len() > 0 { parse(d.text) } else { .None }
     m.docs.insert(key.clone(), Doc { diff: d, patch, paint })
@@ -299,9 +394,27 @@ pub fn GitMode.set_diff(mut m: GitMode, key: str, move d: aimux.git.Diff) {
 
 /// Forgets what was fetched about a path, in every section.
 pub fn GitMode.forget_path(mut m: GitMode, path: str) {
-    m.docs.retain { _, d => d.diff.path != path }
-    m.folds.retain { k, _ => !k.ends_with(":$path") }
-    m.loading.retain { k => !k.ends_with(":$path") }
+    let one: Set<str> = Set.new()
+    let _ = one.insert(path.clone())
+    m.forget(one)
+}
+
+pub fn GitMode.forget_all(mut m: GitMode) { m.drop_diffs() }
+
+/// The same for many at once. What was fetched is little, so it is that which is gone through.
+fn GitMode.forget(mut m: GitMode, paths: Set<str>) {
+    if paths.len() == 0 { return }
+    let gone: Set<str> = Set.new()
+    for k in m.docs.keys_view() { let .Some(d) = m.docs.get_view_str(k) else { continue }; if paths.contains_str(d.diff.path) { let _ = gone.insert(k.clone()) } }
+    m.docs.retain { k, _ => !gone.contains_str(k) }
+    m.folds.retain { k, _ => !names_one(k, paths) }
+    m.loading.retain { k => !names_one(k, paths) }
+}
+
+/// Whether the key of a file is of one of these paths.
+priv fn names_one(key: str, paths: Set<str>) -> bool {
+    for i in 0..key.len() { if key.byte(i) == ':' && paths.contains_str(key[i + 1..key.len()]) { return true } }
+    false
 }
 
 pub fn GitMode.folds_of(m: GitMode, key: str) -> Folds { m.folds.lookup_str(key) ?? Folds {} }
@@ -338,4 +451,23 @@ pub fn GitMode.move_file(mut m: GitMode, path: str, from: str, to: str) -> bool 
     if to.len() > 0 { moved.section = to.clone() }
     m.rebuild(if follows && to.len() > 0 { key_of(moved) } else { "" }, before)
     true
+}
+
+/// Shows every file of the sections `to` names another for as moved there, before git was asked to.
+pub fn GitMode.move_all(mut m: GitMode, to: |aimux.git.FileChange| -> Option<str>) {
+    let there: Set<str> = Set.new()
+    for f in m.files { if to(f) is .None { let _ = there.insert(key_of(f)) } }
+    let before = m.keys()
+    let out: Vec<aimux.git.FileChange> = []
+    for f in m.files {
+        let g = f.clone()
+        if to(f) is .Some(section) {
+            g.section = section.clone()
+            if there.contains_str(key_of(g)) { continue }
+        }
+        out.push(g)
+    }
+    m.files = sort_files(out)
+    m.pending_delete = ""
+    m.rebuild("", before)
 }

@@ -13,7 +13,7 @@ pub enum Moved {
     Failed { message: str },
 }
 
-priv fn conflicted(repo: str) -> Vec<str> needs { std.sys.Process, std.sys.Env } {
+priv fn conflicted(repo: str) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     lines_of(run(repo, ["diff", "--name-only", "--diff-filter=U"]).stdout)
 }
 
@@ -40,7 +40,7 @@ priv fn said(out: aimux.proc.Captured, otherwise: str) -> Moved {
 
 /// Whether something git has begun in a checkout is still to be finished, such as a merge. Cleaning up
 /// after a failed move would throw it away.
-priv fn is_unfinished(cwd: str) -> bool needs { std.sys.Process, std.sys.Env } {
+priv fn is_unfinished(cwd: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     for ref in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"] {
         if resolve(cwd, ref) is .Some(_) { return true }
     }
@@ -51,7 +51,7 @@ priv fn is_unfinished(cwd: str) -> bool needs { std.sys.Process, std.sys.Env } {
 /// working tree of `target`, staged and not committed. The source is left as it was. The target may
 /// have changes of its own as long as they are to other files; `stash` puts them aside first, for
 /// good when the move succeeds, and `keep_conflicts` leaves a conflict there to be resolved.
-pub fn move_workspace(source: str, branch: str, target: str, stash: bool, keep_conflicts: bool) -> Moved needs { std.sys.Process, std.sys.Env } {
+pub fn move_workspace(source: str, branch: str, target: str, stash: bool, keep_conflicts: bool) -> Moved needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let .Some(head) = head_sha(source) else { return .Failed { message: "could not resolve source HEAD" } }
     for side in [source.clone(), target.clone()] {
         if is_unfinished(side) { return .Failed { message: "a merge, rebase or cherry-pick is not finished in $side" } }
@@ -92,7 +92,7 @@ pub fn move_workspace(source: str, branch: str, target: str, stash: bool, keep_c
     moved
 }
 
-priv fn squash(source: str, branch: str, target: str, stashed: bool, keep_conflicts: bool) -> Moved needs { std.sys.Process, std.sys.Env } {
+priv fn squash(source: str, branch: str, target: str, stashed: bool, keep_conflicts: bool) -> Moved needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let .Some(tip) = head_sha(source) else { return .Failed { message: "could not resolve source HEAD" } }
     // By name when that means what the source has checked out, for the conflict markers; a tag may have
     // the same name, and the source may not be on the branch.

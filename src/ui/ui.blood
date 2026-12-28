@@ -215,6 +215,8 @@ pub struct Ui {
     pub counters: aimux.usage.Counters,
     pub git: Git = Git {},
     pub log: Log = Log {},
+    /// The logs of other workspaces, the last one seen at the end.
+    pub logs: Vec<Log> = [],
     pub media: Media = Media {},
     pub share: Share = Share {},
     pub shortcut: Shortcut = Shortcut {},
