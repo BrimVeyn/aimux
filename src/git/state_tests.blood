@@ -81,7 +81,7 @@ test "of an immense change the beginning comes, of an immense file nothing" {
     provide { std.sys.Host } {
         let dir = pair("huge")
         defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
-        let _ = sh("$dir/t", "seq 400000 > n; seq 5000000 > h; git add -A; git commit -qm n; seq 400001 800000 > n; echo 1 > h")
+        let _ = sh("$dir/t", "seq 400000 > n; head -c 33600000 /dev/zero | tr '\\0' x > h; git add -A; git commit -qm n; seq 400001 800000 > n; echo 1 > h")
         let files = state("$dir/t", Asked {})
         assert files.len() == 2 && files[0].path == "h" && files[0].added is .None && files[1].added == .Some(400000)
         for told in [true, false] {
