@@ -774,6 +774,8 @@ priv fn Server.forget_tab(mut s: Server, project: str, tab: str, said: bool) nee
     s.prompts.forget(tab)
     s.renamer.forget(tab)
     s.board.stir()
+    // After the last tab nobody looks at the board again.
+    let _ = s.say_servers()
     s.turns.forget(tab)
     if s.active.get_cloned(project) is .Some(shown) && shown is .Some(id) && id == tab { s.active.insert(project.clone(), .None) }
     if said { s.emit("tab:closed", about(project, tab).finish()) }

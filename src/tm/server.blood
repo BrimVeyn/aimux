@@ -27,7 +27,7 @@ priv struct Server {
     idle_since: Option<u64>,
 }
 
-pub fn run() -> u8 needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, pty.PtySys, std.os.Libc } {
+pub fn run() -> u8 needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, pty.PtySys, std.os.Libc } {
     let dir = aimux.paths.runtime_dir()
     aimux.paths.ensure_private_dir(dir)
     let path = "$dir/terminal-manager.sock"
@@ -58,7 +58,7 @@ priv fn is_served(path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
     }
 }
 
-priv fn serve(path: str) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn serve(path: str) needs { aimux.paths.Posix, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Process, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer { signals.close() ?? () }
     let signal_fd = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { -1 }
@@ -127,7 +127,7 @@ priv fn Server.timeout(s: Server, now: u64) -> Option<u64> {
 }
 
 /// Serves until a signal arrives, or nobody has needed this process for the whole idle grace.
-priv fn Server.loop_until_done(mut s: Server, signal_fd: i32) needs { aimux.paths.Posix, std.sys.Poll, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn Server.loop_until_done(mut s: Server, signal_fd: i32) needs { aimux.paths.Posix, std.sys.Poll, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     loop {
         let wait = s.timeout(std.sys.Clock.now())
@@ -247,7 +247,7 @@ priv fn Server.client(s: Server, fd: i32) -> Option<u64> {
     .None
 }
 
-priv fn Server.on_client(mut s: Server, fd: i32) needs { std.sys.Poll, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } {
+priv fn Server.on_client(mut s: Server, fd: i32) needs { std.sys.Poll, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc, aimux.paths.Posix } {
     let .Some(i) = s.client(fd) else { return }
     let sock = std.os.from_raw(fd)
     let open = try {
@@ -281,14 +281,14 @@ priv fn Server.on_client(mut s: Server, fd: i32) needs { std.sys.Poll, std.sys.N
 }
 
 /// Carries out one request and returns its answer as JSON.
-priv fn Server.handle(mut s: Server, client: u64, id: str, move request: aimux.protocol.Request) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } {
+priv fn Server.handle(mut s: Server, client: u64, id: str, move request: aimux.protocol.Request) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc, aimux.paths.Posix } {
     let ours = aimux.protocol.VERSION
     if request is .Hello { min, max } {
         if min > ours.to_f64() || max < ours.to_f64() {
             return aimux.protocol.error_response(id, "No compatible terminal-manager protocol version")
         }
         s.clients[client].version = .Some(ours)
-        return aimux.protocol.response(id, "helloResult", "{\"minVersion\":$ours,\"maxVersion\":$ours,\"selectedVersion\":$ours,\"processVersion\":\"blood-${aimux.VERSION}\",\"capabilities\":[\"setBroadcastEnabled\",\"createTabWorkspaceId\",\"tabMetadata\",\"workerMetadata\",\"pictures\",\"attachKeepsSize\"]}")
+        return aimux.protocol.response(id, "helloResult", "{\"minVersion\":$ours,\"maxVersion\":$ours,\"selectedVersion\":$ours,\"processVersion\":\"blood-${aimux.VERSION}\",\"capabilities\":[\"setBroadcastEnabled\",\"createTabWorkspaceId\",\"tabMetadata\",\"workerMetadata\",\"pictures\",\"attachKeepsSize\",\"wholeRuns\"]}")
     }
     let ok = aimux.protocol.response(id, "ok", "{}")
     if request is .Ping { return ok }

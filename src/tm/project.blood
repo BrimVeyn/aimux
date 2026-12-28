@@ -17,6 +17,11 @@ pub fn Status.name(s: Status) -> str {
     }
 }
 
+/// Whether a tab holds a project's dev servers. It is in the tab's name, which the interface, the daemon and the
+/// manager all have, and which outlives each of them.
+pub fn is_run(tab: str) -> bool { tab.starts_with("$RUN-") }
+pub const RUN: str = "run"
+
 /// One tab as the daemon sees it. `modes` and `viewport` stay JSON: they are only ever passed on.
 @derive(Eq, Show)
 pub struct Tab {

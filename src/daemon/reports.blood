@@ -93,13 +93,19 @@ priv fn Server.board_json(s: Server) -> str {
     aimux.ipc.json_list([x.to_json() for x in all])
 }
 
-/// Tells the UIs when the servers are not what they were, and those that asked once all is known.
-priv fn Server.settle_board(mut s: Server, now: u64) needs { Serving } {
+/// Tells the UIs when the servers are not what they were.
+fn Server.say_servers(mut s: Server) -> str {
     let json = s.board_json()
     if json != s.board_said {
         s.board_said = json.clone()
         s.tell(.Uis, .Report { name: "servers", payload: json.clone() })
     }
+    json
+}
+
+/// Tells the UIs, and those that asked once all is known.
+priv fn Server.settle_board(mut s: Server, now: u64) needs { Serving } {
+    let json = s.say_servers()
     let i: u64 = 0
     while i < s.board_asked.len() {
         if s.board.is_asking() && now < s.board_asked[i].2 { i += 1; continue }

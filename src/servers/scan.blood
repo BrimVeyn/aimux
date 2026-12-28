@@ -76,6 +76,63 @@ pub fn Scanner.scan(mut s: Scanner, mine: Vec<str>) -> Vec<Listener> needs { aim
     out
 }
 
+/// A process, told by when it started from a later one with its number.
+@derive(Copy, Eq, Show)
+pub struct Member {
+    pub pid: i32,
+    pub since: u64,
+}
+
+pub fn member(pid: i32) -> Option<Member> needs { aimux.paths.Posix, std.sys.Fs } {
+    for p in processes() { if p.pid == pid { return .Some(Member { pid, since: p.since }) } }
+    .None
+}
+
+/// All that a tab's program started, to end it as a whole. `leader` is that program, which may be gone.
+pub struct Family {
+    pub tab: str,
+    pub leader: Member,
+    /// Those found so far.
+    pub members: Vec<Member> = [],
+    /// Whether each process names the tab in its environment, which takes a while to read.
+    asked: Map<i32, (u64, bool)> = Map.new(),
+}
+
+/// Looks again. What is found is in `members`, without those that ended.
+pub fn Family.look(mut f: Family) needs { aimux.paths.Posix, std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Process.pid().to_i32()
+    // Nothing it started is older than it is.
+    let all = processes().filter { p => p.since >= f.leader.since && p.pid != me }
+    let asked: Map<i32, (u64, bool)> = Map.new()
+    // Its number is somebody else's by now.
+    let taken = all.any { p => p.pid == f.leader.pid && p.since != f.leader.since }
+    let out: Vec<Member> = []
+    for p in all {
+        let m = Member { pid: p.pid, since: p.since }
+        let names: Option<bool> = .None
+        if f.asked.get_cloned(p.pid) is .Some((since, said)) && since == p.since { names = .Some(said) }
+        let said = names ?? (told_by(p.pid).1 == f.tab)
+        asked.insert(p.pid, (p.since, said))
+        let beside = !taken && aimux.paths.Posix.getsid(p.pid) == f.leader.pid
+        if said || beside || m == f.leader || f.members.contains(m) { out.push(m) }
+    }
+    f.asked = move asked
+    f.members = with_children(move out, all)
+}
+
+/// `some` and all their descendants.
+priv fn with_children(move some: Vec<Member>, all: Vec<Process>) -> Vec<Member> {
+    let at: u64 = 0
+    while at < some.len() {
+        for p in all {
+            let m = Member { pid: p.pid, since: p.since }
+            if p.parent == some[at].pid && !some.contains(m) { some.push(m) }
+        }
+        at += 1
+    }
+    some
+}
+
 /// The tab a process belongs to: the one it names, or the first of its ancestors to name one.
 priv fn Scanner.owner(s: Scanner, pid: i32, parents: Map<i32, i32>) -> str {
     let at = pid
@@ -274,7 +331,8 @@ fn read_stat(pid: i32, stat: str) -> Option<Process> {
     while to > from && stat.byte(to - 1) != ')' { to -= 1 }
     if to <= from + 1 { return .None }
     let rest = stat[to..stat.len()].trim().split(" ")
-    if rest.len() < 20 { return .None }
+    // One that has ended waits as `Z` for its parent to ask how.
+    if rest.len() < 20 || rest[0] == "Z" { return .None }
     .Some(Process {
         pid, parent: (std.num.parse_i64(rest[1]) ?? 0).to_i32(), name: stat[from + 1..to - 1].clone(), since: std.num.parse_u64(rest[19]) ?? 0,
     })

@@ -1,0 +1,36 @@
+/// The port a workspace is given for its dev servers, in `$AIMUX_PORT`.
+namespace aimux.servers
+
+const FIRST_PORT: i64 = 20000
+/// Room for the other servers of the same run.
+const PORT_STEP: i64 = 10
+const PORT_SLOTS: i64 = 1000
+
+/// Where the search begins for a workspace that never had one.
+pub fn usual_port(workspace: str) -> i64 {
+    FIRST_PORT + (std.hash.xxh64(std.bytes.of_str(workspace).view_of(), 0) % PORT_SLOTS.to_u64()).to_i64() * PORT_STEP
+}
+
+/// `wanted`, or the next one that neither another workspace has nor the machine uses.
+pub fn pick_port(wanted: i64, others: Vec<i64>, is_taken: (i64) -> bool) -> i64 {
+    let port = wanted
+    for _ in 0..PORT_SLOTS {
+        if !others.contains(port) && !is_taken(port) { return port }
+        port += PORT_STEP
+        if port < FIRST_PORT || port >= FIRST_PORT + PORT_SLOTS * PORT_STEP { port = FIRST_PORT }
+    }
+    wanted
+}
+
+/// Whether something on this machine answers on `port`.
+pub fn is_port_taken(port: i64) -> bool needs { std.sys.Net } {
+    let p = port.to_u16()
+    answers_at(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: p }) || answers_at(.V6 { ip: std.sys.Ipv6Addr.LOCALHOST, port: p })
+}
+
+priv fn answers_at(at: std.sys.SocketAddr) -> bool needs { std.sys.Net } {
+    try {
+        std.sys.Net.close_quiet(std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 0, nsec: 200000000 }))?)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
