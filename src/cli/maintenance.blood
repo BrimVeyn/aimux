@@ -48,6 +48,9 @@ pub fn doctor() -> u8 needs { System } {
 
     let (installed, where) = completion_status()
     all.push(Check { name: "completion", ok: installed, details: where })
+    // Not one of them is needed, so it is never a fault.
+    let blood = aimux.live.find(.Blood, "")
+    all.push(Check { name: "blood-browser", ok: true, details: blood ?? "not installed (optional): the live page then uses Chrome, which takes more memory. github.com/context-dot-dev/blood-browser" })
     for s in SKILLS {
         let at = skill_path(s.0)
         let there = aimux.files.exists(at)

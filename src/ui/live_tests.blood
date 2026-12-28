@@ -1,0 +1,101 @@
+/// The live page as the interface sees it, with the helper's words made up.
+namespace aimux.ui
+
+priv fn a_space(id: str) -> aimux.catalog.WorkspaceRecord { aimux.catalog.WorkspaceRecord { id: id.clone(), name: id.clone(), path: "/$id", repo_root: "/r" } }
+
+/// A window of 160 by 50 on workspace w1, whose page is open and drawn by a helper.
+priv fn a_page() -> Ui needs { std.sys.Host, std.sys.Env, aimux.paths.Posix } {
+    let u = load("0")
+    u.canvas = canvas(160, 50)
+    u.pictures.answered = true
+    u.media.cell = (16.0, 34.0)
+    u.app.projects = [aimux.catalog.ProjectRecord { id: "p", name: "p", workspaces: .Some([a_space("w1"), a_space("w2")]), active_workspace_id: .Some("w1") }]
+    u.app.current = .Some("p")
+    u.live.pages = [LivePage {
+        workspace: "w1", project: "p", open: true, url: "http://localhost:5173/", engine: .Some(.Blood), state: .Shown, opened: true, shown: true,
+        told: LiveSize { width: 400, height: 500, scale: 2, most_w: 800, most_h: 1000 },
+    }]
+    // Never written to: what is told stays in `out`.
+    u.live.fd = 1000000
+    u
+}
+
+priv fn told(mut u: Ui) -> str {
+    let out = std.text.from_utf8_lossy(u.live.out.view_of())
+    u.live.out.clear()
+    out
+}
+
+test "a page is laid out for its room, or for the size chosen, and is never blown up" {
+    // As wide as the pane, in the screen's own pixels.
+    let here = lay_out(1120, 1598, true, "")
+    assert here.width == 560 && here.height == 799 && here.scale == 2 && here.most_w == 1120 && !here.phone
+    assert lay_out(701, 900, false, "").width == 701
+    // A phone keeps its size, with the height there is.
+    let phone = lay_out(1120, 1598, true, "390x844")
+    assert phone.width == 390 && phone.most_w == 780 && phone.height == 799 && phone.phone
+    // A desktop is made to fit.
+    let desk = lay_out(1120, 1598, true, "1440x900")
+    assert desk.width == 1440 && desk.most_w == 1120 && desk.height == 2054 && !desk.phone
+}
+
+test "the page takes half of the panes' room, and none when both would be too narrow" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        assert u.live_columns("w1", 100) == 50 && u.live_columns("w2", 100) == 0 && u.live_columns("w1", LIVE_LEAST * 2 - 1) == 0
+        let at = u.places()
+        assert at.page.w > 0 && at.page.x == at.panes.x + at.panes.w && at.page.y == 0
+        // Each workspace has its own.
+        u.app.projects[0].active_workspace_id = .Some("w2")
+        assert u.live_at() is .None && u.places().page.w == 0
+        u.live.share = .Some(0.85)
+        assert u.live_columns("w1", 100) == 100 - LIVE_LEAST
+    } }
+}
+
+test "a new picture replaces the one before, and goes to the terminal as a file" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, w: 800, h: 1000, path: "/tmp/1.png" })
+        u.pictures.begin()
+        u.draw_live(u.places().page)
+        let (before, after) = u.settle_pictures()
+        assert before.contains("a=t,t=t,f=100") && before.contains(std.enc.base64_str(std.bytes.of_str("/tmp/1.png").view_of(), .Standard)) && after.contains("a=p")
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 2, w: 800, h: 1000, data: "QUJD" })
+        u.pictures.begin()
+        u.draw_live(u.places().page)
+        let (before, after) = u.settle_pictures()
+        assert before.contains("QUJD") && (before.contains("a=d") || after.contains("a=d"))
+        assert u.pictures.held.len() == 1
+        // One of another browser's, still under way, is no picture of this page.
+        u.live.pages[0].frame = 0
+        u.pictures.begin()
+        u.draw_live(u.places().page)
+        assert u.pictures.laid.len() == 0
+    } }
+}
+
+test "what is pressed and typed goes to the page, in its own pixels" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.pages[0].frame_w = 800
+        u.live.pages[0].frame_h = 1000
+        let at = u.live_picture(0, live_body(u.places().page))
+        u.live_mouse("press", aimux.input.Mouse { kind: .Down, x: at.x, y: at.y })
+        let said = told(mut u)
+        assert said.contains("\"do\":\"press\"") && said.contains("\"x\":4") && said.contains("\"page\":\"w1\"")
+        u.live_mouse("move", aimux.input.Mouse { kind: .Move, x: at.x + at.w, y: at.y })
+        assert told(mut u).contains("\"x\":400")
+        u.app.focus = .Page
+        assert u.focus_mode() == "live-page"
+        u.type_in_page(aimux.input.Key { chord: "é", text: "é" })
+        assert told(mut u).contains("\"text\":\"é\"")
+        u.paste_in_page("two\nlines")
+        assert told(mut u).contains("two\\nlines")
+        // Pointing, the keys are aimux's and nothing is pasted.
+        u.point_live_page(0, true)
+        assert u.focus_mode() == "live-page.pointing" && told(mut u).contains("\"on\":true")
+        u.paste_in_page("x")
+        assert told(mut u) == ""
+    } }
+}

@@ -15,6 +15,8 @@ The assistant gets:
   that matter
 - in a development build, the component and the file it is written in: React, Vue 3 and Svelte 5
 
+For a page of your own dev server, the [live page](live-page.md) does the same inside aimux, without an extension.
+
 ## Installing it
 
 It is off, and nothing listens for a browser, until you do this once:

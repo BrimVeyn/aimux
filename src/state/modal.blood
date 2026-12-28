@@ -34,6 +34,10 @@ pub enum ModalKind {
     TurnReview,
     /// The address of a page to take at several sizes; `about` is the tab the pictures are for.
     PageSizes,
+    /// The address of the live page, typed where it is shown; `about` is the workspace.
+    PageAddress,
+    /// What to say about an element picked on the live page, typed under it.
+    PageRemark,
     /// Pictures and recordings of the screen, as a grid.
     Captures,
     /// The frames of a recording; `stage` is `note` while its text is typed.
@@ -142,7 +146,7 @@ pub fn ModalKind.is_overlay(k: ModalKind) -> bool { k is .Help | .WorkspaceMove 
 pub fn ModalKind.is_plain(k: ModalKind) -> bool { k is .MoveConfirm | .DeleteConfirm | .UpdateAvailable | .BreakingUpdate | .Quotas | .Captures | .Recording | .Picture }
 
 pub fn App.open_modal(mut a: App, move m: Modal) {
-    if !m.kind.is_overlay() { m.back = if a.focus is .Settings | .Git { a.focus } else { .Navigation } }
+    if !m.kind.is_overlay() { m.back = if a.focus is .Settings | .Git | .Page { a.focus } else { .Navigation } }
     a.modal = move m
 }
 
@@ -255,7 +259,7 @@ pub fn App.option_count(a: App) -> u64 {
         .UpdateAvailable => 2,
         .PageSizes => m.count,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
-            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas | .TurnReview | .Picture => 0,
+            | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas | .TurnReview | .Picture | .PageAddress | .PageRemark => 0,
     }
 }
 
@@ -305,7 +309,7 @@ priv fn App.after_edit(mut a: App) {
         }
         .None | .ProjectName | .CreateProject | .RenameTab | .RenameWorkspace | .SnippetEditor | .WorkspaceMove
             | .MoveConfirm | .DeleteConfirm | .FlashJump | .UpdateAvailable | .BreakingUpdate | .GitFilter | .GitCommit
-            | .SettingText | .Quotas | .PageSizes | .TurnReview | .Captures | .Recording | .Picture => {}
+            | .SettingText | .Quotas | .PageSizes | .TurnReview | .Captures | .Recording | .Picture | .PageAddress | .PageRemark => {}
     }
 }
 

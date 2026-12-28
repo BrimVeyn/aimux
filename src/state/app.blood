@@ -2,9 +2,9 @@
 /// the keyboard is talking to. Nothing here touches the disk, the daemon or the screen.
 namespace aimux.state
 
-/// What the keyboard drives when no modal is open. The last three are full-screen views.
+/// What the keyboard drives when no modal is open. `Page` is the live page beside the panes; the ones after it are full-screen views.
 @derive(Copy, Eq, Show)
-pub enum Focus { Navigation, Insert, Git, Log, Settings, Stats }
+pub enum Focus { Navigation, Insert, Page, Git, Log, Settings, Stats }
 
 pub fn Focus.is_view(f: Focus) -> bool { f is .Git | .Log | .Settings | .Stats }
 

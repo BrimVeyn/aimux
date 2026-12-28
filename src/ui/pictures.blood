@@ -173,7 +173,7 @@ fn Pictures.disconnected(mut p: Pictures) {
     p.served = false
 }
 
-priv fn Pictures.find(p: Pictures, key: str) -> Option<u64> { p.held.find_index { h => h.key == key } }
+fn Pictures.find(p: Pictures, key: str) -> Option<u64> { p.held.find_index { h => h.key == key } }
 
 // Aimux's own ------------------------------------------------------------------------------------
 
@@ -296,7 +296,7 @@ fn overlap(a: aimux.state.Rect, b: aimux.state.Rect) -> aimux.state.Rect {
 }
 
 /// Gives it an id in the terminal, for the upload that comes with this frame.
-priv fn Pictures.name(mut p: Pictures, i: u64) {
+fn Pictures.name(mut p: Pictures, i: u64) {
     if p.held[i].id > 0 { return }
     p.held[i].id = FIRST_PANE_PICTURE + 1 + p.sent % PANE_PICTURES
     p.sent += 1
@@ -356,6 +356,7 @@ fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
     for id in std.mem.take(mut u.pictures.fresh) {
         for h in u.pictures.held {
             if h.id != id { continue }
+            if h.format == "file" { before.push_str("\u{1b}_Ga=t,t=t,f=100,i=$id,q=2;${h.data}\u{1b}\\"); continue }
             let raw = if h.format == "rgb" { "f=24" } else { "f=32" }
             let format = if h.format == "png" { "f=100" } else { "$raw,s=${h.width},v=${h.height}" }
             let then = if h.rows > 0 { "\u{1b}_Ga=p,U=1,i=$id,c=${h.cols},r=${h.rows},q=2;\u{1b}\\" } else { "" }
@@ -440,7 +441,7 @@ fn Canvas.left_of(c: Canvas, l: Spread) -> Vec<aimux.state.Rect> {
 
 // Letting go -------------------------------------------------------------------------------------
 
-priv fn Pictures.drop_where(mut p: Pictures, out: (Held) -> bool) {
+fn Pictures.drop_where(mut p: Pictures, out: (Held) -> bool) {
     for h in p.held { if h.id > 0 && out(h) { p.gone.push(h.id) } }
     p.held.retain { h => !out(h) }
 }

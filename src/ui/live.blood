@@ -1,0 +1,966 @@
+/// The live page: the site of a workspace's servers beside its panes. The page is open in a browser without a window,
+/// which a process of ours has (`aimux.live`); here is what that process is told, and what it says.
+///
+/// `tend_live` compares what the screen shows with what the helper was told, and tells it the difference. A resize, a
+/// switch of workspace, a dialog, a deleted workspace and a helper that died all come down to that.
+namespace aimux.ui
+
+@derive(Copy, Eq, Show)
+pub enum LiveAction { Picture, Edge, Back, Reload, Address, Use, Point, Width, Engine, Browser, Close, Choose, Remark }
+
+@derive(Eq, Show)
+enum LiveState {
+    /// There is no address yet.
+    Idle,
+    Loading,
+    Shown,
+    /// It does not open, and is tried again.
+    Down,
+    /// It crashed too often to go on by itself.
+    Crashed,
+    /// The browser does not run.
+    Gone { why: str },
+}
+
+/// How a page is laid out and drawn.
+@derive(Copy, Eq, Show)
+struct LiveSize {
+    /// In the page's own pixels, and how many of the screen's each of them has.
+    width: i64,
+    height: i64,
+    scale: i64,
+    /// The largest picture there is room for.
+    most_w: i64,
+    most_h: i64,
+    phone: bool = false,
+}
+
+const NO_LIVE_SIZE: LiveSize = LiveSize { width: 0, height: 0, scale: 1, most_w: 0, most_h: 0 }
+
+pub struct LivePage {
+    pub workspace: str,
+    pub project: str,
+    /// It is beside the panes when its workspace is on screen.
+    pub open: bool = false,
+    /// Where it was sent, and where it is now.
+    pub url: str = "",
+    pub here: str = "",
+    /// One of the sizes of `page_captures.sizes`, or empty for as wide as the pane.
+    pub size: str = "",
+    engine: Option<aimux.live.Kind> = .None,
+    state: LiveState = .Idle,
+    /// What the helper was told.
+    opened: bool = false,
+    shown: bool = false,
+    told: LiveSize = NO_LIVE_SIZE,
+    /// The last picture: its number and pixels; 0 for none. And the last one said to be drawn.
+    frame: i64 = 0,
+    frame_w: i64 = 0,
+    frame_h: i64 = 0,
+    drew: i64 = 0,
+    pointing: bool = false,
+    /// Chrome was given a page that Blood Browser showed nothing of.
+    fallback: bool = false,
+    /// The server menu was offered.
+    asked: bool = false,
+}
+
+/// An element on its way to a prompt, while the user says what about it.
+pub struct Picked { workspace: str, project: str, element: str, picture: str }
+
+pub struct Live {
+    pub pages: Vec<LivePage> = [],
+    /// The helper was asked for and has not ended.
+    busy: bool = false,
+    since: i64 = 0,
+    falls: i64 = 0,
+    due: i64 = 0,
+    /// The way to it, and what waits to be sent.
+    fd: i32 = -1,
+    out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Whether the terminal reads pictures from files; asked when the helper starts.
+    reads: Option<bool> = .None,
+    asked_at: i64 = 0,
+    /// The window or an edge moves: the page is laid out again once it holds still.
+    size_at: i64 = 0,
+    wanted: LiveSize = NO_LIVE_SIZE,
+    share: Option<f64> = .None,
+    picked: Option<Picked> = .None,
+    /// The remark, while the menu of assistants is open.
+    remark: Option<str> = .None,
+    /// The last cell of the page the pointer was on.
+    pointer: (i64, i64) = OFF_SCREEN,
+    dialog_at: i64 = 0,
+}
+
+/// Rows and columns below which there is nothing to see.
+const LIVE_LEAST: i64 = 24
+const SETTLE_MS: i64 = 90
+/// How long the terminal has to say that it read a file.
+const READS_MS: i64 = 400
+const WHEEL_PIXELS: i64 = 54
+const LIVE_FALLS: i64 = 4
+/// The question whether it reads files goes under this id, between those of `media.blood` and `pictures.blood`.
+const LIVE_QUESTION: u64 = 0x2fffff
+const DIALOG_MS: i64 = 10000
+
+// Which page ----------------------------------------------------------------------------------------
+
+/// The page beside the panes, if the workspace on screen has one.
+fn Ui.live_at(u: Ui) -> Option<u64> {
+    let w = u.app.active_workspace()?
+    u.live.pages.find_index { p => p.open && p.workspace == w.id }
+}
+
+/// The room a page takes of `middle` columns, 0 when both would be too narrow.
+fn Ui.live_columns(u: Ui, workspace: str, middle: i64) -> i64 {
+    if middle < LIVE_LEAST * 2 || !u.live.pages.any({ p => p.open && p.workspace == workspace }) { return 0 }
+    let share = u.live.share ?? u.prefs.live_share()
+    std.num.clamp(std.f64.round(middle.to_f64() * share).to_i64(), LIVE_LEAST, middle - LIVE_LEAST)
+}
+
+/// Where the picture goes: under the controls, right of the edge that can be dragged.
+fn live_body(r: aimux.state.Rect) -> aimux.state.Rect { area(r.x + 1, r.y + 1, std.num.max(0, r.w - 1), std.num.max(0, r.h - 1)) }
+
+/// Opens the page of the workspace on screen, or closes it.
+fn Ui.toggle_live(mut u: Ui) {
+    if u.live_at() is .Some(i) { u.close_live(i) } else { let _ = u.open_live("") }
+}
+
+/// `address` is empty for the server that runs. Whether it is open.
+fn Ui.open_live(mut u: Ui, address: str) -> bool {
+    let .Some(project) = u.project() else { u.toast(.Error, "Open a project first"); return false }
+    let .Some(w) = u.app.active_workspace() else { u.toast(.Error, "Open a workspace first"); return false }
+    if !u.draws_pictures() {
+        u.toast(.Warning, if u.pictures.answered { "The live page is a picture: turn on panes.pictures" } else { "The live page takes a terminal that draws pictures: Ghostty, Kitty or WezTerm, and not inside tmux" })
+        return false
+    }
+    let i = u.live.pages.find_index({ p => p.workspace == w.id }) ?? {
+        let (url, size) = u.prefs.live_page(w.id)
+        u.live.pages.push(LivePage { workspace: w.id.clone(), project: project.id.clone(), url, size })
+        u.live.pages.len() - 1
+    }
+    if u.live.falls >= LIVE_FALLS { u.live.falls = 0; u.live.due = 0 }
+    u.live.pages[i].open = true
+    u.live.pages[i].asked = false
+    let bars = u.app.bars.left.columns() + u.app.bars.right.columns()
+    if u.canvas.cols() - bars < LIVE_LEAST * 2 { u.toast(.Warning, "The window is too narrow for the page and the panes: hide a bar or widen it") }
+    if address != "" { u.send_live(i, address) }
+    true
+}
+
+fn Ui.close_live(mut u: Ui, i: u64) {
+    if u.live.pages[i].opened { u.tell_live(aimux.live.order("close", u.live.pages[i].workspace)) }
+    let key = live_key(u.live.pages[i].workspace)
+    u.pictures.drop_where { h => h.key.starts_with(key) }
+    let p = u.live.pages[i]
+    let here = if p.here != "" { p.here.clone() } else { p.url.clone() }
+    let next = LivePage { workspace: p.workspace.clone(), project: p.project.clone(), url: here, size: p.size.clone() }
+    u.live.pages[i] = move next
+    if u.app.focus is .Page { u.app.focus = if u.app.active is .Some(_) { .Insert } else { .Navigation } }
+}
+
+fn live_key(workspace: str) -> str { "live|$workspace|" }
+
+/// Remembers where the page is, for the next time.
+priv fn Ui.keep_live(mut u: Ui, i: u64) {
+    let p = u.live.pages[i]
+    let (workspace, url, size) = (p.workspace.clone(), if p.here != "" { p.here.clone() } else { p.url.clone() }, p.size.clone())
+    if u.prefs.live_page(workspace) == (url.clone(), size.clone()) { return }
+    u.prefs.set_live_page(workspace, url, size)
+    u.save()
+}
+
+/// The servers a page can be of: those of the run, else any the workspace has.
+fn Ui.live_servers(u: Ui) -> Vec<aimux.servers.Server> {
+    let run = u.run_servers()
+    if run.len() > 0 { return run }
+    if u.app.active_workspace() is .Some(w) { u.servers_of(w.id) } else { [] }
+}
+
+priv fn port_of(url: str) -> Option<u16> { aimux.picker.local_port(url).map { move p => p.1 } }
+
+/// Goes to a server that runs when there is no address yet, or the one there is stopped answering.
+priv fn Ui.find_live_server(mut u: Ui, i: u64) {
+    let p = u.live.pages[i]
+    if !(p.state is .Idle | .Down) { return }
+    let all = u.live_servers()
+    if all.len() == 0 {
+        // The last one may run without aimux knowing.
+        if p.state is .Idle && p.url != "" { u.send_live(i, p.url.clone()) }
+        return
+    }
+    let port: u16 = port_of(p.url) ?? 0
+    if p.url != "" && (port == 0 || all.any({ s => s.port == port })) {
+        if p.state is .Idle { u.send_live(i, p.url.clone()) }
+        return
+    }
+    if all.len() == 1 { u.send_live(i, all[0].address.clone()); return }
+    if p.asked { return }
+    u.live.pages[i].asked = true
+    u.choose_live()
+}
+
+/// The servers, to choose one.
+fn Ui.choose_live(mut u: Ui) {
+    let r = live_body(u.places().page)
+    let all: Vec<(str, Act)> = [("${s.address}  ${s.title}", .ShowLive { address: s.address.clone() }) for s in u.live_servers()]
+    u.open_menu(r.x + 1, r.y + 1, move all)
+}
+
+fn Ui.send_live(mut u: Ui, i: u64, address: str) {
+    let url = aimux.captures.page_address(address) ?? { u.toast(.Warning, "That is no web address"); return }
+    let other = u.server_name(i, url) != u.server_name(i, u.live.pages[i].url)
+    u.live.pages[i].url = url.clone()
+    u.live.pages[i].here = ""
+    u.live.pages[i].state = .Loading
+    u.keep_live(i)
+    if !u.live.pages[i].opened { return }
+    // Another server may need the other browser.
+    if other { u.live.pages[i].opened = false; u.live.pages[i].fallback = false; return }
+    let o = aimux.live.order("go", u.live.pages[i].workspace)
+    o.text("url", url)
+    u.tell_live(move o)
+}
+
+/// A server of a project, the same one in each of its workspaces: a run's by its place after the run's own port.
+priv fn Ui.server_name(u: Ui, i: u64, url: str) -> str {
+    let project = u.live.pages[i].project.clone()
+    let .Some(port) = port_of(url) else { return "$project|$url" }
+    if u.app.find_workspace(u.live.pages[i].workspace) is .Some((_, w)) && w.run_port is .Some(own) {
+        let after = port.to_i64() - own.to_i64()
+        if after >= 0 && after < 100 { return "$project|+$after" }
+    }
+    "$project|$port"
+}
+
+// Which browser -------------------------------------------------------------------------------------
+
+/// Has the helper open the page in the browser that is right for it.
+priv fn Ui.start_live(mut u: Ui, i: u64) needs { std.sys.Env, std.sys.Fs } {
+    let chrome = u.config.text("pageCaptures.browser")
+    let setting = u.config.text("livePage.engine")
+    let server = u.server_name(i, u.live.pages[i].url)
+    let known = if u.live.pages[i].fallback { "chrome" } else { u.prefs.live_engine(server) }
+    let blood = aimux.live.find(.Blood, "")
+    let other = aimux.live.find(.Chrome, chrome)
+    let .Some(kind) = aimux.live.choose(setting, known, blood is .Some(_), other is .Some(_)) else {
+        u.live.pages[i].state = .Gone { why: if setting == "blood" { "Blood Browser is not installed: install it, or set live_page.engine to auto" } else if setting == "chrome" { aimux.captures.no_browser() } else { "No browser to show the page with. Install Google Chrome or Blood Browser, or name one in page_captures.browser." } }
+        return
+    }
+    let size = u.live.wanted
+    u.live.pages[i].engine = .Some(kind)
+    u.live.pages[i].opened = true
+    u.live.pages[i].shown = true
+    u.live.pages[i].told = size
+    u.live.pages[i].pointing = false
+    // The helper counts from 1 again: a picture of before would pass for one of these.
+    u.live.pages[i].frame = 0
+    u.live.pages[i].drew = 0
+    u.live.pages[i].state = .Loading
+    let o = aimux.live.order("open", u.live.pages[i].workspace)
+    o.text("url", u.live.pages[i].url)
+    o.text("engine", kind.id())
+    o.text("program", (if kind is .Blood { blood } else { other }) ?? "")
+    put_size(mut o, size)
+    u.tell_live(move o)
+}
+
+priv fn put_size(mut o: aimux.ipc.Obj, s: LiveSize) {
+    o.number("width", s.width)
+    o.number("height", s.height)
+    o.number("scale", s.scale)
+    o.number("mostWidth", s.most_w)
+    o.number("mostHeight", s.most_h)
+    o.flag("phone", s.phone)
+}
+
+/// Shows the page in the other browser, and does from now on for this server.
+fn Ui.switch_live(mut u: Ui) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(i) = u.live_at() else { return }
+    let .Some(now) = u.live.pages[i].engine else { return }
+    let to = now.other()
+    if aimux.live.find(to, u.config.text("pageCaptures.browser")) is .None {
+        u.toast(.Info, if to is .Blood { "Blood Browser is not installed. It is optional: github.com/context-dot-dev/blood-browser" } else { aimux.captures.no_browser() })
+        return
+    }
+    u.prefs.set_live_engine(u.server_name(i, u.live.pages[i].url), to.id())
+    u.save()
+    u.reopen_live(i)
+}
+
+priv fn Ui.reopen_live(mut u: Ui, i: u64) {
+    if u.live.pages[i].here != "" { u.live.pages[i].url = u.live.pages[i].here.clone() }
+    u.live.pages[i].opened = false
+    u.live.pages[i].state = .Loading
+}
+
+/// Blood Browser shows nothing of the page. Chrome may; if it does, that is remembered.
+priv fn Ui.hear_blank(mut u: Ui, i: u64) needs { std.sys.Env, std.sys.Fs } {
+    if !(u.live.pages[i].engine is .Some(.Blood)) || u.config.text("livePage.engine") != "auto" { return }
+    let name = short_address(u.live.pages[i].url)
+    if aimux.live.find(.Chrome, u.config.text("pageCaptures.browser")) is .None {
+        u.toast(.Warning, "Blood Browser shows nothing of $name. Chrome might, and is not installed.")
+        return
+    }
+    u.live.pages[i].fallback = true
+    u.toast(.Info, "Blood Browser shows nothing of $name: Chrome takes over")
+    u.reopen_live(i)
+}
+
+// The helper ----------------------------------------------------------------------------------------
+
+fn Ui.tell_live(mut u: Ui, move o: aimux.ipc.Obj) {
+    if u.live.fd < 0 { return }
+    u.live.out.push_str(o.finish())
+    u.live.out.push_str("\n")
+}
+
+/// Sends what waits, as far as the socket takes it.
+fn Ui.flush_live(mut u: Ui) needs { std.sys.Net } {
+    if u.live.fd >= 0 && u.live.out.len() > 0 { let _ = aimux.ipc.write_some(u.live.fd, mut u.live.out) }
+}
+
+/// The page is drawn, and the picture on its way to the terminal.
+fn Ui.live_drawn(mut u: Ui) needs { std.sys.Net } {
+    let .Some(i) = u.live_at() else { return }
+    if u.live.pages[i].drew == u.live.pages[i].frame || !u.live.pages[i].shown { return }
+    u.live.pages[i].drew = u.live.pages[i].frame
+    let o = aimux.live.order("drew", u.live.pages[i].workspace)
+    o.number("n", u.live.pages[i].frame)
+    u.tell_live(move o)
+    u.flush_live()
+}
+
+/// How the page on screen is to be laid out, when there is room for one that can be seen.
+priv fn Ui.live_size(u: Ui, i: u64) -> Option<LiveSize> {
+    let r = live_body(u.places().page)
+    if r.w <= 0 || r.h <= 0 || !u.draws_pictures() { return .None }
+    // A dialog takes the pictures away; those of the page itself do not.
+    if u.app.modal.is_open() && !(u.app.modal.kind is .PageRemark | .PageAddress | .ThemePicker | .FlashJump) { return .None }
+    let (pw, ph) = u.media.pixels(r)
+    .Some(lay_out(pw.to_i64(), ph.to_i64(), u.media.cell.1 >= 26.0, u.live.pages[i].size))
+}
+
+/// A page for a room of `w` by `h` pixels, on a screen with fine pixels or not; `fixed` is the width it has to
+/// have, as `390x844`.
+fn lay_out(w: i64, h: i64, fine: bool, fixed: str) -> LiveSize {
+    let scale: i64 = if fine { 2 } else { 1 }
+    let sizes = aimux.captures.read_sizes(fixed)
+    if sizes.len() == 0 {
+        let (cw, ch) = ((w + scale - 1) / scale, (h + scale - 1) / scale)
+        return LiveSize { width: cw, height: ch, scale, most_w: cw * scale, most_h: ch * scale }
+    }
+    let width = sizes[0].width
+    // Never larger than it is, and smaller when it is wider than the room.
+    let share = std.num.min(scale.to_f64(), w.to_f64() / width.to_f64())
+    LiveSize { width, height: std.num.max(1, std.f64.floor(h.to_f64() / share).to_i64()), scale, most_w: std.f64.round(width.to_f64() * share).to_i64(), most_h: h, phone: sizes[0].name() == "mobile" }
+}
+
+fn Ui.tend_live(mut u: Ui) needs { Local, std.sys.Net } {
+    if u.live.pages.len() == 0 { return }
+    for i in 0..u.live.pages.len() {
+        if i >= u.live.pages.len() || u.app.find_workspace(u.live.pages[i].workspace) is .Some(_) { continue }
+        u.close_live(i)
+        u.prefs.set_live_page(u.live.pages[i].workspace.clone(), "", "")
+        u.live.pages.try_remove(i)
+        u.save()
+    }
+    if u.live.remark is .Some(_) && u.menu is .None { u.take_back_remark() }
+    // However the field was left.
+    if u.live.picked is .Some(_) && u.live.remark is .None && !(u.app.modal.kind is .PageRemark) { u.drop_picked() }
+    let at = u.live_at()
+    if u.app.focus is .Page && at is .None { u.app.focus = .Navigation }
+    if !u.live.pages.any({ p => p.open }) { u.hang_up(); u.flush_live(); return }
+    let size: Option<LiveSize> = if at is .Some(i) { u.live_size(i) } else { .None }
+    if at is .Some(i) && size is .Some(s) {
+        u.find_live_server(i)
+        // Not at each step of a drag.
+        if s != u.live.wanted { u.live.wanted = s; u.live.size_at = u.now + if u.live.pages[i].opened { SETTLE_MS } else { 0 } }
+        if !u.live.busy && u.now >= u.live.due && u.live.pages[i].url != "" { u.call_live() }
+        if u.live.fd >= 0 && u.live_reads() && u.live.pages[i].url != "" {
+            if !u.live.pages[i].opened && !(u.live.pages[i].state is .Gone { .. }) { u.start_live(i) } else if u.live.pages[i].opened {
+                if u.live.pages[i].told != s && u.now >= u.live.size_at {
+                    u.live.pages[i].told = s
+                    let o = aimux.live.order("size", u.live.pages[i].workspace)
+                    put_size(mut o, s)
+                    u.tell_live(move o)
+                }
+                if !u.live.pages[i].shown { u.live.pages[i].shown = true; u.tell_live(aimux.live.order("show", u.live.pages[i].workspace)) }
+            }
+        }
+    }
+    for k in 0..u.live.pages.len() {
+        if !u.live.pages[k].shown || at is .Some(i) && i == k && size is .Some(_) { continue }
+        u.live.pages[k].shown = false
+        if u.live.pages[k].pointing { u.point_live_page(k, false) }
+        u.tell_live(aimux.live.order("hide", u.live.pages[k].workspace))
+    }
+    u.flush_live()
+}
+
+/// When `tend_live` next has something to do.
+fn Ui.live_due(u: Ui) -> i64 {
+    let due = FAR
+    if u.live.out.len() > 0 { due = u.now + 10 }
+    if u.live.fd >= 0 && u.live.reads is .None { due = std.num.min(due, u.live.asked_at + READS_MS) }
+    let .Some(i) = u.live_at() else { return due }
+    if u.live.pages[i].opened && u.live.pages[i].shown && u.live.pages[i].told != u.live.wanted { due = std.num.min(due, u.live.size_at) }
+    if !u.live.busy && u.live.due > u.now { due = std.num.min(due, u.live.due) }
+    due
+}
+
+priv fn Ui.call_live(mut u: Ui) needs { std.sys.Fs, std.sys.Process } {
+    u.live.busy = true
+    u.live.since = u.now
+    let here = std.path.parent(aimux.proc.own_path()) ?? "."
+    // As `shipped`, or this repository's when it was built there.
+    let extension = shipped("extension") ?? "$here/extension"
+    u.start(.HoldLive { extension })
+}
+
+/// Lets go of the helper, which then ends, and the browsers with it.
+priv fn Ui.hang_up(mut u: Ui) needs { std.sys.Net } {
+    if u.live.fd < 0 { return }
+    u.flush_live()
+    std.sys.Net.close_quiet(move std.os.from_raw(u.live.fd))
+    u.live.fd = -1
+    u.live.out.clear()
+}
+
+/// Whether it is known how pictures get to the terminal: as files, which costs a line each, or whole.
+priv fn Ui.live_reads(mut u: Ui) -> bool {
+    if u.live.reads is .None && u.now >= u.live.asked_at + READS_MS { u.hear_live_reads(false) }
+    u.live.reads is .Some(_)
+}
+
+fn Ui.hear_live_reads(mut u: Ui, reads: bool) {
+    if u.live.reads is .Some(_) { return }
+    u.live.reads = .Some(reads)
+    if !reads { u.tell_live(aimux.live.order("direct", "")) }
+}
+
+fn Ui.hear_live(mut u: Ui, move s: aimux.live.Said) needs { Local, std.sys.Unix, std.sys.Net } {
+    if s.what == "ready" {
+        // Closed before it was up.
+        if !u.live.pages.any({ p => p.open }) { return }
+        let Ok(raw) = try {
+            let fd = std.sys.Unix.connect(s.socket)?
+            std.sys.Net.set_nonblocking(fd, true) ?? ()
+            std.os.into_raw(move fd)
+        } else { return }
+        u.live.fd = raw
+        u.live.reads = .None
+        u.live.asked_at = u.now
+        u.todo.push(.Host { bytes: "\u{1b}_Gi=$LIVE_QUESTION,s=1,v=1,a=q,t=t,f=24;${std.enc.base64_str(std.bytes.of_str(s.attempt).view_of(), .Standard)}\u{1b}\\" })
+        return
+    }
+    let .Some(i) = u.live.pages.find_index({ p => p.workspace == s.page }) else { return }
+    if !u.live.pages[i].opened { return }
+    match s.what {
+        "frame" => u.take_frame(i, move s),
+        "at" => {
+            u.live.pages[i].here = s.text.clone()
+            u.live.pages[i].state = .Shown
+            u.keep_live(i)
+        }
+        "down" => { u.live.pages[i].state = .Down; u.live.pages[i].pointing = false }
+        "crashed" => u.live.pages[i].state = if s.text == "" { .Loading } else { .Crashed },
+        "gone" => {
+            u.live.pages[i].pointing = false
+            u.live.pages[i].state = if s.text == "" { .Loading } else {
+                .Gone { why: if s.text == "stopped" { "The browser keeps ending. Reload starts it again." } else { "The browser ${s.text}" } }
+            }
+        }
+        "blank" => u.hear_blank(i),
+        "full" => if u.live.pages[i].fallback && s.text == "chrome" {
+            u.live.pages[i].fallback = false
+            u.prefs.set_live_engine(u.server_name(i, u.live.pages[i].url), "chrome")
+            u.save()
+        },
+        "dialog" => if u.now - u.live.dialog_at > DIALOG_MS {
+            u.live.dialog_at = u.now
+            u.toast(.Info, "The page asked, and was told no: ${s.text}")
+        },
+        "unpointed" => u.live.pages[i].pointing = false,
+        "picked" => u.hear_picked(i, s),
+        _ => {}
+    }
+}
+
+fn Ui.hear_live_end(mut u: Ui) needs { std.sys.Net } {
+    u.hang_up()
+    u.live.busy = false
+    if u.now - u.live.since > STEADY_MS { u.live.falls = 0 }
+    let wanted = u.live.pages.any { p => p.open }
+    if wanted { u.live.falls += 1 }
+    u.live.due = if u.live.falls >= LIVE_FALLS { FAR } else { u.now + 300 * u.live.falls }
+    for i in 0..u.live.pages.len() {
+        u.live.pages[i].opened = false
+        u.live.pages[i].shown = false
+        u.live.pages[i].pointing = false
+        if u.live.pages[i].here != "" { u.live.pages[i].url = u.live.pages[i].here.clone() }
+        if u.live.pages[i].open && u.live.falls >= LIVE_FALLS { u.live.pages[i].state = .Gone { why: "What runs the browser keeps ending. Reload starts it again." } }
+    }
+}
+
+/// Starts the helper the UI asks for and passes on what it says.
+fn serve_live(jobs: std.sync.Channel<Job>, tell: (move Answer) -> ()) needs { std.sys.Process } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
+        let .HoldLive { extension } = job else { continue }
+        let cmd = std.sys.command(aimux.proc.own_path())
+        cmd.args.push("live-helper")
+        cmd.args.push(extension.clone())
+        // Its stdin is ours to keep open: it ends when this process does, however that happens.
+        let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+        let started = try std.sys.spawn_io(cmd, how)
+        if move started is .Ok(child) {
+            let lines = aimux.live.Lines.new()
+            loop {
+                let n = child.read_stdout_some(mut lines.bytes) ?? 0
+                if n == 0 { break }
+                while lines.next() is .Some(l) { if aimux.live.read_said(l) is .Some(s) { tell(.Live { said: s.clone() }) } }
+            }
+            std.sys.IoChild.abort(move child)
+        }
+        tell(.LiveEnded)
+    }
+}
+
+// The picture ---------------------------------------------------------------------------------------
+
+/// Holds the new picture; the old one goes in the same frame.
+fn Ui.take_frame(mut u: Ui, i: u64, move s: aimux.live.Said) {
+    let key = live_key(u.live.pages[i].workspace)
+    if s.w <= 0 || s.h <= 0 { return }
+    u.pictures.drop_where { h => h.key.starts_with(key) }
+    let file = s.data == ""
+    let data = if file { std.enc.base64_str(std.bytes.of_str(s.path).view_of(), .Standard) } else { std.mem.take(mut s.data) }
+    u.pictures.held.push(Held {
+        key: "$key${s.n}", tab: "", name: 0, rows: 0, cols: 0, width: s.w.to_u32(), height: s.h.to_u32(), format: if file { "file" } else { "png" }, data: move data, whole: true,
+    })
+    u.live.pages[i].frame = s.n
+    u.live.pages[i].frame_w = s.w
+    u.live.pages[i].frame_h = s.h
+    if u.live.pages[i].state is .Loading { u.live.pages[i].state = .Shown }
+}
+
+/// The terminal no longer has the picture, and the file is gone: another is asked for.
+fn Ui.live_lost(mut u: Ui) {
+    u.pictures.drop_where { h => h.key.starts_with("live|") }
+    for i in 0..u.live.pages.len() {
+        if !u.live.pages[i].shown { continue }
+        u.live.pages[i].shown = false
+        u.tell_live(aimux.live.order("hide", u.live.pages[i].workspace))
+    }
+}
+
+/// The cells the picture takes, at its own size and in the middle.
+fn Ui.live_picture(u: Ui, i: u64, body: aimux.state.Rect) -> aimux.state.Rect {
+    let (cw, ch): (f64, f64) = if u.media.cell == CELL { (16.0, 32.0) } else { u.media.cell }
+    let p = u.live.pages[i]
+    let w = std.num.clamp(std.f64.round(p.frame_w.to_f64() / cw).to_i64(), 1, body.w)
+    let h = std.num.clamp(std.f64.round(p.frame_h.to_f64() / ch).to_i64(), 1, body.h)
+    area(body.x + (body.w - w) / 2, body.y, w, h)
+}
+
+priv fn Ui.draw_live_picture(mut u: Ui, i: u64, body: aimux.state.Rect) -> bool {
+    let key = "${live_key(u.live.pages[i].workspace)}${u.live.pages[i].frame}"
+    let .Some(k) = u.pictures.find(key) else { return false }
+    let at = u.live_picture(i, body)
+    let (pw, ph) = u.media.pixels(at)
+    // To the pixel: what is over by rounding is cut off, not squeezed in.
+    let (w, h) = (std.num.min(u.live.pages[i].frame_w, pw.to_i64()).to_u32(), std.num.min(u.live.pages[i].frame_h, ph.to_i64()).to_u32())
+    u.pictures.held[k].shown_at = u.pictures.frame
+    u.pictures.name(k)
+    let text = u.canvas.veil(at)
+    let shown = aimux.pictures.Shown {
+        name: 0, row: 0, col: 0, rows: at.h.to_u64(), cols: at.w.to_u64(), width: u.live.pages[i].frame_w.to_u32(), height: u.live.pages[i].frame_h.to_u32(),
+        part: .Pixels { x: 0, y: 0, w, h, z: 0 },
+    }
+    u.pictures.laid.push(Spread { at: k, area: at, whole: at, shown, text })
+    u.canvas.spot(at, .Live { action: .Picture })
+    true
+}
+
+// Drawing -------------------------------------------------------------------------------------------
+
+fn short_address(url: str) -> str {
+    let s = url.clone()
+    if s.starts_with("http://") { s = s[7..s.len()].clone() }
+    if s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    s
+}
+
+fn Ui.draw_live(mut u: Ui, r: aimux.state.Rect) {
+    let .Some(i) = u.live_at() else { return }
+    if r.w <= 0 || r.h <= 0 { return }
+    let p = u.palette()
+    u.canvas.spot(r, .Live { action: .Use })
+    u.draw_live_controls(i, area(r.x, r.y, r.w, 1))
+    let body = live_body(r)
+    if u.live.pages[i].state is .Shown | .Loading && u.draw_live_picture(i, body) {
+        u.canvas.spot(area(r.x, r.y + 1, 1, r.h - 1), .Live { action: .Edge })
+        u.draw_remark(body)
+        return
+    }
+    let (title, about) = u.live_words(i)
+    let width = std.num.min(56, body.w - 4)
+    let lines: Vec<Line> = [line(title, p.text)]
+    if about != "" { for l in paragraph(about, p.muted, width) { lines.push(l.clone()) } }
+    let y = body.y + std.num.max(0, (body.h - lines.len().to_i64()) / 2)
+    for n in 0..lines.len() {
+        if y + n.to_i64() >= body.y + body.h { break }
+        let w = std.num.min(width, width_of(lines[n].bits))
+        u.canvas.line(body.x + std.num.max(0, (body.w - w) / 2), y + n.to_i64(), w, lines[n])
+    }
+    if u.live.pages[i].state is .Idle { u.canvas.spot(body, .Live { action: .Choose }) }
+    u.canvas.spot(area(r.x, r.y + 1, 1, r.h - 1), .Live { action: .Edge })
+    u.draw_remark(body)
+}
+
+/// What there is to say while there is no picture.
+priv fn Ui.live_words(u: Ui, i: u64) -> (str, str) {
+    let p = u.live.pages[i]
+    let name = short_address(if p.here != "" { p.here } else { p.url })
+    let start = u.keys_of("toggle-run")
+    let there = if start == "" { "in the Run tab." } else { "in the Run tab, or with $start." }
+    match p.state {
+        .Idle => if u.live_servers().len() > 1 { ("Several servers run", "Click to choose the one to show.") } else { ("No web server runs in this workspace", "Start one $there Its page opens here by itself.") },
+        .Loading | .Shown => ("Opening $name", ""),
+        .Down => ("$name does not answer", if u.live_servers().len() == 0 { "Start its server $there It is tried again by itself." } else { "It is tried again by itself." }),
+        .Crashed => ("The page keeps crashing", "Reload opens it again."),
+        .Gone { why } => ("No page", why.clone()),
+    }
+}
+
+priv struct Control { text: str, action: LiveAction, ink: aimux.theme.Ink, back: Option<aimux.theme.Ink> = .None, rank: i64 }
+
+/// One row: where the page is on the left; how it is used, how wide it is and what shows it on the right.
+priv fn Ui.draw_live_controls(mut u: Ui, i: u64, r: aimux.state.Rect) {
+    let p = u.palette()
+    u.canvas.fill(r, p.panel)
+    let pointing = u.live.pages[i].pointing
+    let on: Option<aimux.theme.Ink> = .Some(p.element)
+    let size = aimux.captures.read_sizes(u.live.pages[i].size)
+    let all: Vec<Control> = [
+        Control { text: " Use ", action: .Use, ink: if pointing { p.muted } else { p.text }, back: if pointing { .None } else { on }, rank: 1 },
+        Control { text: " Point ", action: .Point, ink: if pointing { p.on_primary } else { p.muted }, back: if pointing { .Some(p.primary) } else { .None }, rank: 0 },
+        Control { text: " ${if size.len() > 0 { size[0].name() } else { "pane" }} ", action: .Width, ink: p.muted, rank: 2 },
+        Control { text: " ${if u.live.pages[i].engine is .Some(k) { if k is .Blood { "Blood" } else { "Chrome" } } else { "" }} ", action: .Engine, ink: p.muted, rank: 4 },
+        Control { text: " ↗ ", action: .Browser, ink: p.muted, rank: 3 },
+        Control { text: " ✕ ", action: .Close, ink: p.muted, rank: 0 },
+    ]
+    all.retain { c => c.text.trim() != "" }
+    // The address keeps some room; what matters least goes first.
+    loop {
+        let used: i64 = 0
+        let least: i64 = 0
+        for c in all { used += std.text.str_width(c.text).to_i64(); least = std.num.max(least, c.rank) }
+        if used + 6 + 14 <= r.w || least == 0 { break }
+        all.retain { c => c.rank != least }
+    }
+    let x = r.x + r.w
+    for n in 0..all.len() { x -= std.text.str_width(all[n].text).to_i64() }
+    let right = x
+    for c in all {
+        let w = std.text.str_width(c.text).to_i64()
+        if c.back is .Some(b) { u.canvas.fill(area(x, r.y, w, 1), b) }
+        let _ = u.canvas.text(x, r.y, w, c.text, c.ink, PLAIN)
+        u.canvas.spot(area(x, r.y, w, 1), .Live { action: c.action })
+        x += w
+    }
+    let _ = u.canvas.text(r.x, r.y, 3, " ‹ ", p.text, PLAIN)
+    u.canvas.spot(area(r.x, r.y, 3, 1), .Live { action: .Back })
+    let _ = u.canvas.text(r.x + 3, r.y, 3, " ↻ ", p.text, PLAIN)
+    u.canvas.spot(area(r.x + 3, r.y, 3, 1), .Live { action: .Reload })
+    let room = right - r.x - 7
+    if room <= 0 { return }
+    let here = u.live.pages[i]
+    let typed = u.app.modal.kind is .PageAddress
+    if typed {
+        u.canvas.fill(area(r.x + 6, r.y, room + 1, 1), p.element)
+        u.canvas.line(r.x + 7, r.y, room - 1, tail_entry(p, u.app.modal.fields[0], "localhost:5173", room - 1))
+    } else {
+        let _ = u.canvas.text(r.x + 6, r.y, room, cut(short_address(if here.here != "" { here.here } else { here.url }), room), p.muted, PLAIN)
+    }
+    u.canvas.spot(area(r.x + 6, r.y, room, 1), .Live { action: .Address })
+}
+
+/// A field on one line, its caret always in sight.
+priv fn tail_entry(p: aimux.theme.Palette, f: aimux.state.Field, hint: str, room: i64) -> Line {
+    let from: u64 = 0
+    while from < f.at && std.text.str_width(f.text[from..f.at]).to_i64() >= room { from = grapheme_end(f.text, from) }
+    if from == 0 { return entry(p, f, hint) }
+    let rest = aimux.state.field(f.text[from..f.text.len()].clone())
+    rest.at = f.at - from
+    entry(p, rest, hint)
+}
+
+/// The field for what to say about the picked element, under the page, which stays in sight.
+priv fn Ui.draw_remark(mut u: Ui, body: aimux.state.Rect) {
+    if !(u.app.modal.kind is .PageRemark) { return }
+    let .Some(k) = u.live.picked else { return }
+    let p = u.palette()
+    let page = std.json.Value.parse(k.element) ?? .Null
+    let name = aimux.picker.tame(aimux.json.get_text(page, "component") ?? "", 60)
+    if name == "" { name = aimux.picker.tame(aimux.json.get_text(page, "selector") ?? "", 60) }
+    // The page's own server goes without saying.
+    let source = aimux.picker.tame(aimux.json.get_text(page, "source") ?? "", 120)
+    let parts = source.split("/")
+    if source.starts_with("http") && parts.len() > 3 {
+        let own = source[parts[0].len() + parts[2].len() + 3..source.len()].clone()
+        source = own.replace(" (as served)", "")
+    }
+    // Of a long path the end says most.
+    let room = body.w - 9 - std.text.str_width(name).to_i64()
+    let from: u64 = 0
+    while from < source.len() && std.text.str_width(source[from..source.len()]).to_i64() > room { from = grapheme_end(source, from) }
+    if from > 0 { source = if room > 8 { "…${source[grapheme_end(source, from)..source.len()]}" } else { "" } }
+    let lines: Vec<Line> = [blank(), Line { bits: [bit(name, p.text), bit(if source == "" { "" } else { "  ·  $source" }, p.muted)] }]
+    for l in text_box(p, u.app.modal.fields[0], true, "What about it?", 1, body.w - 4) { lines.push(l.clone()) }
+    lines.push(blank())
+    let h = std.num.min(lines.len().to_i64(), body.h)
+    let r = area(body.x, body.y + body.h - h, body.w, h)
+    u.canvas.fill(r, p.panel)
+    u.canvas.spot(r, .Live { action: .Remark })
+    for n in 0..h.to_u64() { u.canvas.line(r.x + 2, r.y + n.to_i64(), r.w - 4, lines[n]) }
+}
+
+// Using it ------------------------------------------------------------------------------------------
+
+/// The place on the page under a cell of the screen, in the page's own pixels.
+priv fn Ui.on_live_page(u: Ui, i: u64, x: i64, y: i64) -> (i64, i64) {
+    let at = u.live_picture(i, live_body(u.places().page))
+    let p = u.live.pages[i]
+    let fx = std.f64.clamp((x - at.x).to_f64() + 0.5, 0.0, at.w.to_f64()) / at.w.to_f64()
+    let fy = std.f64.clamp((y - at.y).to_f64() + 0.5, 0.0, at.h.to_f64()) / at.h.to_f64()
+    // The picture may stop short of the page's height by a rounding, never of its width.
+    (std.f64.round(fx * p.told.width.to_f64()).to_i64(), std.f64.round(fy * p.frame_h.to_f64() * p.told.width.to_f64() / p.frame_w.to_f64()).to_i64())
+}
+
+priv fn mods_of(m: aimux.input.Mouse) -> i64 { (if m.alt { 1 } else { 0 }) + (if m.ctrl { 2 } else { 0 }) + if m.shift { 8 } else { 0 } }
+
+fn Ui.live_mouse(mut u: Ui, what: str, m: aimux.input.Mouse) {
+    let .Some(i) = u.live_at() else { return }
+    if u.live.pages[i].frame_w <= 0 { return }
+    let (x, y) = u.on_live_page(i, m.x, m.y)
+    let o = aimux.live.order(what, u.live.pages[i].workspace)
+    o.number("x", x)
+    o.number("y", y)
+    match what {
+        "press" | "release" => { o.number("button", m.button.to_i64()); o.number("mods", mods_of(m)); o.number("clicks", std.num.clamp(u.clicks.count.to_i64(), 1, 3)) }
+        "move" => { u.live.pointer = (m.x, m.y); o.flag("held", m.kind is .Drag) }
+        "wheel" => {
+            match m.kind {
+                .WheelUp => o.number("dy", 0 - WHEEL_PIXELS), .WheelDown => o.number("dy", WHEEL_PIXELS),
+                .WheelLeft => o.number("dx", 0 - WHEEL_PIXELS), .WheelRight => o.number("dx", WHEEL_PIXELS), _ => {}
+            }
+        }
+        _ => {}
+    }
+    u.tell_live(move o)
+}
+
+fn Ui.press_live(mut u: Ui, m: aimux.input.Mouse, action: LiveAction) needs { Local } {
+    match action {
+        .Picture => {
+            let _ = u.clicks.press(m.x, m.y, u.now)
+            u.app.focus = .Page
+            // Where it is pressed first, as a click without a way there means nothing to some pages.
+            if u.live.pointer != (m.x, m.y) { u.live_mouse("move", m) }
+            u.live_mouse("press", m)
+            u.drag = .Live
+        }
+        .Edge => u.drag = .LiveEdge,
+        .Use => { if u.live_at() is .Some(i) { u.point_live_page(i, false) }; u.app.focus = .Page }
+        .Point => u.run("point-live-page"),
+        .Back => u.run("live-page-back"),
+        .Reload => u.run("reload-live-page"),
+        .Address => u.run("live-page-address"),
+        .Width => u.run("live-page-width"),
+        .Engine => u.run("switch-live-page-engine"),
+        .Browser => u.run("open-live-page-in-browser"),
+        .Close => u.run("toggle-live-page"),
+        .Choose => u.choose_live(),
+        .Remark => {}
+    }
+}
+
+fn Ui.drag_live_edge(mut u: Ui, x: i64) {
+    let r = u.places()
+    let middle = r.panes.w + r.page.w
+    if middle > 0 { u.live.share = .Some(std.f64.clamp((r.panes.x + middle - x).to_f64() / middle.to_f64(), 0.15, 0.85)) }
+}
+
+fn Ui.drop_live_edge(mut u: Ui) {
+    if u.live.share is .Some(s) { u.prefs.set_live_share(s); u.save() }
+}
+
+fn Ui.hover_live(mut u: Ui, m: aimux.input.Mouse) {
+    if u.app.focus is .Page && u.live.pointer != (m.x, m.y) { u.live_mouse("move", m) }
+}
+
+/// A key for the page.
+fn Ui.type_in_page(mut u: Ui, k: aimux.input.Key) {
+    let .Some(i) = u.live_at() else { return }
+    if k.chord == "" && k.text == "" { return }
+    let o = aimux.live.order("key", u.live.pages[i].workspace)
+    o.text("chord", k.chord)
+    o.text("text", k.text)
+    u.tell_live(move o)
+}
+
+fn Ui.paste_in_page(mut u: Ui, text: str) {
+    let .Some(i) = u.live_at() else { return }
+    if u.live.pages[i].pointing { return }
+    let o = aimux.live.order("paste", u.live.pages[i].workspace)
+    o.text("text", text)
+    u.tell_live(move o)
+}
+
+fn Ui.point_live_page(mut u: Ui, i: u64, on: bool) {
+    if u.live.pages[i].pointing == on || on && !(u.live.pages[i].opened && u.live.pages[i].state is .Shown) { return }
+    u.live.pages[i].pointing = on
+    let o = aimux.live.order("point", u.live.pages[i].workspace)
+    o.flag("on", on)
+    u.tell_live(move o)
+    // What is under the pointer is outlined without it having to move first.
+    let r = live_body(u.places().page)
+    if on && r.has(u.pointer.0, u.pointer.1) { u.live.pointer = OFF_SCREEN; u.live_mouse("move", aimux.input.Mouse { kind: .Move, x: u.pointer.0, y: u.pointer.1 }) }
+}
+
+/// The actions of the page. False when `name` is none of them.
+fn Ui.run_live(mut u: Ui, name: str) -> bool needs { Local } {
+    if name == "toggle-live-page" { u.toggle_live(); return true }
+    if name == "confirm-live-page-address" { u.confirm_live_address(); return true }
+    if name == "attach-live-page-remark" { u.send_remark(); return true }
+    if name == "leave-live-page" { u.leave_live(.Navigation); return true }
+    let mine: Vec<str> = ["focus-live-page", "point-live-page", "stop-live-page-pointing", "live-page-parent", "live-page-pick", "live-page-back", "reload-live-page", "live-page-address", "live-page-width", "switch-live-page-engine", "open-live-page-in-browser"]
+    if !mine.contains(name) { return false }
+    if u.live_at() is .None && !u.open_live("") { return true }
+    let i = u.live_at() ?? { return true }
+    match name {
+        "focus-live-page" => u.app.focus = .Page,
+        "point-live-page" => {
+            u.app.focus = .Page
+            if !(u.live.pages[i].state is .Shown) { u.toast(.Info, "The page is not there yet"); return true }
+            u.point_live_page(i, !u.live.pages[i].pointing)
+        }
+        "stop-live-page-pointing" => u.point_live_page(i, false),
+        "live-page-parent" => u.type_in_page(aimux.input.Key { chord: "up" }),
+        "live-page-pick" => u.type_in_page(aimux.input.Key { chord: "return" }),
+        "live-page-back" => u.tell_live(aimux.live.order("back", u.live.pages[i].workspace)),
+        "reload-live-page" => {
+            if u.live.falls >= LIVE_FALLS { u.live.falls = 0; u.live.due = 0 }
+            let opened = u.live.pages[i].opened
+            if u.live.pages[i].state is .Gone { .. } | .Crashed { u.live.pages[i].state = .Loading }
+            if opened { u.tell_live(aimux.live.order("reload", u.live.pages[i].workspace)) }
+        }
+        "live-page-address" => {
+            let p = u.live.pages[i]
+            let all = aimux.state.field(short_address(if p.here != "" { p.here } else { p.url }))
+            u.app.open_modal(aimux.state.Modal { kind: .PageAddress, fields: [all], about: .Some(p.workspace.clone()) })
+        }
+        "live-page-width" => {
+            let out: Vec<(str, Act)> = [("As wide as the pane", .LiveWidth { size: "" })]
+            for s in aimux.captures.read_sizes(u.config.text("pageCaptures.sizes")) { out.push(("${s.name()}  ${s.width}", .LiveWidth { size: "${s.width}x${s.height}" })) }
+            let r = u.places().page
+            u.open_menu(std.num.max(r.x, r.x + r.w - 30), r.y + 1, move out)
+        }
+        "switch-live-page-engine" => u.switch_live(),
+        "open-live-page-in-browser" => {
+            let p = u.live.pages[i]
+            let url = if p.here != "" { p.here.clone() } else { p.url.clone() }
+            if url != "" { u.follow(aimux.input.aim_of(url), false) }
+        }
+        _ => {}
+    }
+    true
+}
+
+fn Ui.leave_live(mut u: Ui, to: aimux.state.Focus) {
+    if u.live_at() is .Some(i) { u.point_live_page(i, false) }
+    u.app.focus = to
+}
+
+fn Ui.set_live_width(mut u: Ui, size: str) {
+    let .Some(i) = u.live_at() else { return }
+    u.live.pages[i].size = size.clone()
+    u.keep_live(i)
+}
+
+priv fn Ui.confirm_live_address(mut u: Ui) {
+    let typed = u.app.modal.text().trim().clone()
+    let workspace = u.app.modal.about.clone() ?? ""
+    let .Some(url) = aimux.captures.page_address(typed) else { u.toast(.Warning, "That is no web address"); return }
+    u.app.close_modal()
+    if u.live.pages.find_index({ p => p.workspace == workspace }) is .Some(i) { u.send_live(i, url) }
+}
+
+// The picked element --------------------------------------------------------------------------------
+
+priv fn Ui.hear_picked(mut u: Ui, i: u64, s: aimux.live.Said) needs { std.sys.Fs } {
+    u.live.pages[i].pointing = false
+    u.drop_picked()
+    // Somewhere else by now: what was picked is let go of.
+    if u.app.modal.is_open() || u.live_at() != .Some(i) { if s.path != "" { std.sys.Fs.remove(s.path) ?? () }; return }
+    u.live.picked = .Some(Picked { workspace: s.page.clone(), project: u.live.pages[i].project.clone(), element: s.element.clone(), picture: s.path.clone() })
+    u.app.focus = .Page
+    u.app.open_modal(aimux.state.Modal { kind: .PageRemark, fields: [aimux.state.field("")] })
+}
+
+priv fn Ui.drop_picked(mut u: Ui) needs { std.sys.Fs } {
+    if u.live.picked.take() is .Some(p) && p.picture != "" { std.sys.Fs.remove(p.picture) ?? () }
+    u.live.remark = .None
+}
+
+/// The assistants of the page's workspace, the one in front first.
+priv fn Ui.live_takers(u: Ui) -> Vec<str> {
+    let .Some(p) = u.live.picked else { return [] }
+    let all: Vec<str> = [t.id.clone() for t in u.app.tabs if t.assistant != "terminal" && !t.hidden && t.workspace == .Some(p.workspace.clone())]
+    if u.app.active is .Some(a) && all.contains(a) {
+        let out: Vec<str> = [a.clone()]
+        for id in all { if id != a { out.push(id.clone()) } }
+        return out
+    }
+    all
+}
+
+priv fn Ui.send_remark(mut u: Ui) needs { Local } {
+    let takers = u.live_takers()
+    if takers.len() == 0 { u.toast(.Warning, "Not attached: this workspace has no assistant open"); return }
+    if takers.len() == 1 { u.send_element(takers[0], u.app.modal.text()); return }
+    let r = live_body(u.places().page)
+    let items: Vec<(str, Act)> = [(u.tab_label(id), .SendElement { tab: id.clone() }) for id in takers]
+    u.live.remark = .Some(u.app.modal.text())
+    u.app.close_modal()
+    u.open_menu(r.x + 2, r.y + r.h - items.len().to_i64() - 1, move items)
+}
+
+/// The menu was left without a choice: the remark is there still.
+priv fn Ui.take_back_remark(mut u: Ui) {
+    let .Some(text) = u.live.remark.take() else { return }
+    if u.live.picked is .None || u.app.modal.is_open() || u.live_at() is .None { return }
+    u.app.open_modal(aimux.state.Modal { kind: .PageRemark, fields: [aimux.state.field(text)] })
+}
+
+/// Puts the element in the prompt of an assistant, as `take_element` does for the browser's extension. It is not sent.
+fn Ui.send_element(mut u: Ui, tab: str, remark: str) needs { Local } {
+    if u.no_taker(.Some(tab.clone())) is .Some(why) {
+        u.toast(.Warning, "Not attached: $why")
+        if !u.app.modal.is_open() { u.live.remark = .Some(remark.clone()); u.take_back_remark() }
+        return
+    }
+    let .Some(p) = u.live.picked.take() else { return }
+    u.live.remark = .None
+    u.app.close_modal()
+    let page = std.json.Value.parse(p.element) ?? .Null
+    u.arriving.push(Arriving {
+        tab: tab.clone(), project: p.project.clone(), workspace: .Some(p.workspace.clone()), picture: p.picture.clone(),
+        text: aimux.picker.describe(page, remark, p.picture != ""), until: u.now + ARRIVAL_MS,
+    })
+    u.app.focus = .Insert
+    u.bring_elements()
+}

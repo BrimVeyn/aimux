@@ -6,6 +6,7 @@ pub fn Ui.focus_mode(u: Ui) -> str {
     match u.app.focus {
         .Navigation => "navigation",
         .Insert => "terminal-input",
+        .Page => if u.live_at() is .Some(i) && u.live.pages[i].pointing { "live-page.pointing" } else { "live-page" },
         .Git => "git-mode",
         .Log => "git-log",
         .Settings => "settings",
@@ -52,6 +53,8 @@ pub fn Ui.mode(u: Ui) -> str {
         .Quotas => "modal.quotas",
         .TurnReview => "modal.turn-review",
         .PageSizes => "modal.page-sizes",
+        .PageAddress => "modal.live-page-address",
+        .PageRemark => "modal.live-page-remark",
         .Captures => "modal.captures",
         .Picture => if u.app.modal.stage == "note" { "modal.picture.note" } else { "modal.picture" },
         .Recording => if u.app.modal.stage == "note" { "modal.recording.note" } else { "modal.recording" },
@@ -93,6 +96,8 @@ priv fn Ui.unbound(mut u: Ui, mode: str, k: aimux.input.Key) needs { Local } {
         if u.app.active.clone() is .Some(tab) && aimux.input.for_program(k) is .Some(bytes) { u.type_into(tab, bytes) }
         return
     }
+    if mode == "live-page" { u.type_in_page(k); return }
+    if mode == "live-page.pointing" { return }
     if k.chord == "C-c" { u.todo.push(.Quit); return }
     if !u.app.modal.takes_text() || !u.resolver.passthrough { return }
     if u.app.modal.kind is .FlashJump {
@@ -130,6 +135,7 @@ pub fn Ui.on_paste(mut u: Ui, text: str) {
         }
         return
     }
+    if u.app.focus is .Page { u.paste_in_page(text); return }
     if !(u.app.focus is .Insert) { return }
     if u.app.active.clone() is .Some(tab) {
         // A file dropped on the window comes as its path.
@@ -230,7 +236,7 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
             u.close_tab(id)
             if u.app.active.clone() is .Some(_) { u.app.focus = .Insert }
         },
-        "focus-pane" => { u.app.focus_pane(direction(first)); u.app.focus = .Insert }
+        "focus-pane" => u.focus_pane(first),
         "swap-pane" => { u.app.swap_pane(direction(first)); u.save() }
         "resize-pane" => { u.app.resize_pane(n, if second == "horizontal" { .Horizontal } else { .Vertical }); u.save() }
 
@@ -246,7 +252,7 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
             if typing { u.app.move_caret(if n > 0 { .LineDown } else { .LineUp }) } else { u.app.move_selection(n) }
         }
         "switch-field" | "switch-create-workspace-field" => u.app.next_field(),
-        "snippet-editor-newline" => if (u.app.modal.kind is .SnippetEditor && u.app.modal.part == 2) || u.app.modal.kind is .TurnReview { u.app.type_text("\n") },
+        "snippet-editor-newline" => if (u.app.modal.kind is .SnippetEditor && u.app.modal.part == 2) || u.app.modal.kind is .TurnReview | .PageRemark { u.app.type_text("\n") },
         "create-workspace-newline" => if u.app.modal.kind is .CreateWorkspace && u.app.modal.part == 0 { u.app.type_text("\n") },
 
         "launch-selected-assistant" => u.launch_selected(),
@@ -289,8 +295,16 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
             u.save()
         }
         "confirm-update-selection" => u.confirm_update(),
-        _ => if aimux.keymaps.is_of_plugin(name) { u.toast(.Info, "aimux 2.0 has no plugins: nothing answers to $name") } else if !u.run_settings(name, n) && !u.run_stats(name, n) && !u.run_log(name, n) && !u.run_share(name, first) && !u.run_viewer(name, first, second) { let _ = u.run_git(name, first) }
+        _ => if aimux.keymaps.is_of_plugin(name) { u.toast(.Info, "aimux 2.0 has no plugins: nothing answers to $name") } else if !u.run_settings(name, n) && !u.run_stats(name, n) && !u.run_log(name, n) && !u.run_share(name, first) && !u.run_viewer(name, first, second) && !u.run_live(name) { let _ = u.run_git(name, first) }
     }
+}
+
+/// The live page is right of the last pane.
+priv fn Ui.focus_pane(mut u: Ui, way: str) {
+    if u.app.focus is .Page { if way == "left" { u.leave_live(if u.app.active is .Some(_) { .Insert } else { .Navigation }) }; return }
+    let before = u.app.active.clone()
+    u.app.focus_pane(direction(way))
+    u.app.focus = if way == "right" && u.app.active == before && u.live_at() is .Some(_) { .Page } else { .Insert }
 }
 
 priv fn direction(name: str) -> aimux.state.Direction {

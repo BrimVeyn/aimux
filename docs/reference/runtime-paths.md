@@ -113,6 +113,7 @@ Inside the runtime directory:
 | `daemon.sock`           | app-facing daemon socket                   |
 | `terminal-manager.sock` | long-lived terminal manager socket         |
 | `daemon.pid`            | the daemon's process id                    |
+| `live-<pid>.sock`       | where the [live page](../guide/live-page.md)'s helper takes orders |
 | `daemon.log`            | errors and crashes of the daemon           |
 | `terminal-manager.log`  | errors and crashes of the terminal manager |
 
@@ -122,6 +123,13 @@ Examples for the default profile when `XDG_RUNTIME_DIR=/run/user/1000`:
 /run/user/1000/aimux-default/daemon.sock
 /run/user/1000/aimux-default/terminal-manager.sock
 ```
+
+## Live Page
+
+The browser profiles of the [live page](../guide/live-page.md), one per browser, are in
+`~/.local/state/aimux-<profile>/live-page/`: `blood` and `chrome`, with a number behind the name for a second aimux of the
+same profile. The pictures on their way to the terminal are in a folder of the temporary directory named
+`aimux-tty-graphics-protocol-…`, and leave it as the terminal reads them.
 
 ## Claude Hook URL File
 

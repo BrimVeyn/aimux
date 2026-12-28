@@ -75,3 +75,16 @@ test "loading does not undo what was saved while git was asked" {
         }
     }
 }
+
+test "what is remembered of a page is its workspace's, and what shows a server its project's" {
+    let p = empty_prefs()
+    p.set_live_page("w1", "http://localhost:5173/a", "390x844")
+    p.set_live_page("w2", "http://localhost:5174/", "")
+    assert p.live_page("w1") == ("http://localhost:5173/a", "390x844") && p.live_page("w2").0 == "http://localhost:5174/"
+    p.set_live_page("w1", "", "")
+    assert p.live_page("w1") == ("", "") && p.live_page("w2").0 != ""
+    p.set_live_engine("p|+0", "chrome")
+    assert p.live_engine("p|+0") == "chrome" && p.live_engine("p|+1") == ""
+    p.set_live_share(0.99)
+    assert p.live_share() == 0.85
+}

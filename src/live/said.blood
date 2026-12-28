@@ -1,0 +1,38 @@
+namespace aimux.live
+
+/// One thing the helper said; what each has is in `helper.blood`.
+pub struct Said {
+    pub what: str,
+    pub page: str = "",
+    pub text: str = "",
+    pub n: i64 = 0,
+    pub w: i64 = 0,
+    pub h: i64 = 0,
+    /// A picture for the terminal: a file, or the PNG in base64.
+    pub path: str = "",
+    pub data: str = "",
+    /// What a page says of a picked element, as JSON.
+    pub element: str = "",
+    pub socket: str = "",
+    /// A file for the terminal to try.
+    pub attempt: str = "",
+}
+
+pub fn read_said(line: str) -> Option<Said> {
+    let Ok(v) = try std.json.Value.parse(line) else { return .None }
+    let word = aimux.json.get_text(v, "what")?
+    .Some(Said {
+        what: word, page: aimux.json.get_text(v, "page") ?? "", text: aimux.json.get_text(v, "text") ?? "", n: int_of(v, "n"), w: int_of(v, "w"), h: int_of(v, "h"),
+        path: aimux.json.get_text(v, "path") ?? "", data: aimux.json.get_text(v, "data") ?? "",
+        element: if aimux.json.has(v, "element") { aimux.json.get(v, "element").encode() } else { "" },
+        socket: aimux.json.get_text(v, "socket") ?? "", attempt: aimux.json.get_text(v, "try") ?? "",
+    })
+}
+
+/// An order for the page of a workspace, to be added to.
+pub fn order(what: str, page: str) -> aimux.ipc.Obj {
+    let o = aimux.ipc.Obj.new()
+    o.text("do", what)
+    if page != "" { o.text("page", page) }
+    o
+}

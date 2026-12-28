@@ -56,13 +56,17 @@ pub struct Described {
 }
 
 /// The heading the help gives each mode.
-const LABELS: [(str, str); 25] = [
+const LABELS: [(str, str); 29] = [
     ("navigation", "Navigation"),
     ("terminal-input", "Terminal input"),
     ("git-mode", "Git mode"),
     ("git-log", "Git log"),
     ("settings", "Settings"),
     ("stats", "Stats"),
+    ("live-page", "Live page"),
+    ("live-page.pointing", "Pointing at the live page"),
+    ("modal.live-page-address", "Address of the live page"),
+    ("modal.live-page-remark", "Remark on the live page"),
     ("modal.captures", "Captures"),
     ("modal.recording", "Recording"),
     ("modal.picture", "Picture"),

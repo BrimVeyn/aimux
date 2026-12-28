@@ -1,0 +1,52 @@
+/// The live page without a browser. `release/smoke.sh` runs the helper with a made-up one.
+namespace aimux.live
+
+test "the browser is the one asked for, else the one known to work, else Blood Browser" {
+    assert choose("auto", "", true, true) == .Some(.Blood)
+    assert choose("auto", "", false, true) == .Some(.Chrome) && choose("auto", "", true, false) == .Some(.Blood)
+    assert choose("auto", "chrome", true, true) == .Some(.Chrome)
+    // What is known does not help when it is gone.
+    assert choose("auto", "chrome", true, false) == .Some(.Blood) && choose("auto", "blood", false, true) == .Some(.Chrome)
+    assert choose("chrome", "", true, false) is .None && choose("blood", "", false, true) is .None
+    assert choose("auto", "", false, false) is .None
+}
+
+test "keys reach the page as a keyboard sends them" {
+    let .Some((down, up)) = key_events("a", "a") else { assert false; return }
+    assert down.contains("\"text\":\"a\"") && down.contains("\"KeyA\"") && !up.contains("\"text\"")
+    let .Some((enter, _)) = key_events("return", "") else { assert false; return }
+    assert enter.contains("\"Enter\"") && enter.contains("\\r")
+    // With Control held it is a shortcut, and types nothing.
+    let .Some((short, _)) = key_events("C-a", "") else { assert false; return }
+    assert short.contains("\"modifiers\":2") && !short.contains("\"text\"")
+    let .Some((accent, _)) = key_events("é", "é") else { assert false; return }
+    assert accent.contains("\"text\":\"é\"")
+}
+
+test "a picture says its size, and anything else none" {
+    // The first bytes of a PNG of 1400 by 1800.
+    assert png_size("iVBORw0KGgoAAAANSUhEUgAABXgAAAcICAIAAAA=") == .Some((1400, 1800))
+    assert png_size("R0lGODlhAQABAAAAACwAAAAAAQABAAACAkQBADs=") is .None && png_size("") is .None
+}
+
+test "an element is cut out with a margin, within the page" {
+    // A page 500 wide in a picture of 1000.
+    assert cut_of(1000, 2000, 500.0, 100.0, 50.0, 200.0, 40.0) == .Some((176, 76, 448, 128))
+    // Against a corner there is no margin to have; out of sight there is nothing.
+    let .Some((x, y, _, _)) = cut_of(1000, 2000, 500.0, 0.0, 0.0, 50.0, 50.0) else { assert false; return }
+    assert x == 0 && y == 0
+    assert cut_of(1000, 2000, 500.0, 100.0, 5000.0, 50.0, 50.0) is .None
+}
+
+test "lines come whole, however they arrive" {
+    let l = Lines.new()
+    l.bytes.push_str("{\"what\":\"at\",\"page\":\"w\",\"text\":\"http://x/\"}\n{\"what\"")
+    let .Some(first) = l.next() else { assert false; return }
+    assert l.next() is .None && l.next() is .None
+    l.bytes.push_str(":\"frame\",\"n\":3,\"w\":10,\"h\":20,\"path\":\"/p\"}\n")
+    let .Some(second) = l.next() else { assert false; return }
+    assert l.next() is .None
+    assert read_said(first) is .Some(s) && s.what == "at" && s.page == "w" && s.text == "http://x/"
+    assert read_said(second) is .Some(s) && s.n == 3 && s.w == 10 && s.h == 20 && s.path == "/p" && s.element == ""
+    assert read_said("nonsense") is .None && read_said("{}") is .None
+}

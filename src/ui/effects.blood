@@ -13,6 +13,15 @@ fn program_size(r: aimux.state.Rect) -> (i64, i64) {
 /// The size of a pane that has the room to itself.
 pub fn Ui.pane_size(u: Ui) -> (i64, i64) { program_size(u.places().panes) }
 
+/// The room the panes of a workspace have, whose live page is open or not.
+priv fn Ui.room_of(u: Ui, workspace: Option<str>) -> aimux.state.Rect {
+    let at = u.places()
+    let both = at.panes.w + at.page.w
+    let r = at.panes
+    r.w = both - u.live_columns(workspace ?? "", both)
+    r
+}
+
 /// Tells the daemon every size that changed. Tabs behind the one shown are kept at the size they
 /// will have, so switching to them shows them whole at once.
 pub fn Ui.report_sizes(mut u: Ui) {
@@ -30,10 +39,14 @@ pub fn Ui.report_sizes(mut u: Ui) {
                 if d.tab == t.id { sizes.push((t.id.clone(), (std.num.max(MIN_COLS, d.area.w), std.num.max(MIN_ROWS, d.area.h)))) }
             }
         } else if u.app.group_of(t.id) is .None {
-            sizes.push((t.id.clone(), one))
+            sizes.push((t.id.clone(), program_size(u.room_of(t.workspace))))
         }
     }
-    for g in u.app.groups { for (tab, r) in g.tree.rects(room) { sizes.push((tab.clone(), program_size(r))) } }
+    for g in u.app.groups {
+        let first = g.tree.rects(room)
+        let workspace: Option<str> = if first.len() > 0 && u.app.tab_index(first[0].0) is .Some(i) { u.app.tabs[i].workspace.clone() } else { .None }
+        for (tab, r) in g.tree.rects(u.room_of(workspace)) { sizes.push((tab.clone(), program_size(r))) }
+    }
     for i in 0..sizes.len() {
         let (tab, size) = sizes[i].clone()
         let known = false

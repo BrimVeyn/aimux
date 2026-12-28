@@ -46,6 +46,7 @@ The most important modes are:
 - `git-log`
 - `settings`
 - `stats`
+- `live-page` (keys nobody bound go to the page) and `live-page.pointing`
 - `restart-prompt` (over a pane whose program failed)
 
 Windows that open over the interface have modes of their own:
@@ -57,6 +58,7 @@ Windows that open over the interface have modes of their own:
 - `modal.turn-review`, `modal.rename-tab`, `modal.split-picker`, `modal.flash-jump`
 - `modal.snippet-picker.filtering`, `modal.snippet-editor`
 - `modal.theme-picker.filtering`, `modal.help.filtering`, `modal.quotas`
+- `modal.live-page-address`, `modal.live-page-remark`
 - `modal.page-sizes`, `modal.captures`, `modal.recording`, `modal.recording.note`, `modal.picture`, `modal.picture.note`
 - `modal.settings-search.filtering`, `modal.setting-text`
 - `modal.git-file-filter`, `modal.git-commit`, `modal.git-commit.confirm`,

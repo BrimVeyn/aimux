@@ -72,6 +72,10 @@ pub enum Drag {
     Picture { tab: str, down: aimux.input.Mouse, listening: bool },
     /// On the picture in the viewer, from where it was pressed: a click, or a rectangle.
     Zone,
+    /// The live page has the mouse until the button comes up.
+    Live,
+    /// The edge between the panes and the live page.
+    LiveEdge,
 }
 
 pub struct Selection {
@@ -230,6 +234,7 @@ pub struct Ui {
     pub share: Share = Share {},
     pub shortcut: Shortcut = Shortcut {},
     pub viewer: Viewer = Viewer {},
+    pub live: Live = Live {},
     /// What deleting the workspace asked about would lose; `None` until it is known.
     pub loss: Option<(str, aimux.git.Loss)> = .None,
     pub asked: Vec<Asked> = [],

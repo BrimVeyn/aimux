@@ -334,3 +334,36 @@ pub fn had_usage_plugin() -> bool needs { std.sys.Env, std.sys.Fs } {
     let .Ok(v) = aimux.json.read_file(registry_path()) else { return false }
     aimux.json.get_bool(aimux.json.get(aimux.json.get(v, "overrides"), "aimux.ai-usage"), "enabled") ?? false
 }
+
+// The live page -----------------------------------------------------------------------------------
+
+/// The address and the size a workspace's page had last.
+pub fn Prefs.live_page(p: Prefs, workspace: str) -> (str, str) {
+    let v = aimux.json.get(aimux.json.get(p.raw, "livePages"), workspace)
+    (aimux.json.get_text(v, "url") ?? "", aimux.json.get_text(v, "size") ?? "")
+}
+
+/// An empty address forgets the workspace.
+pub fn Prefs.set_live_page(mut p: Prefs, workspace: str, url: str, size: str) {
+    let all = if aimux.json.has(p.raw, "livePages") { aimux.json.get(p.raw, "livePages") } else { aimux.json.obj() }
+    if url == "" { aimux.json.remove(mut all, workspace) } else {
+        let one = aimux.json.obj()
+        aimux.json.set_text(mut one, "url", url)
+        if size != "" { aimux.json.set_text(mut one, "size", size) }
+        aimux.json.set(mut all, workspace, move one)
+    }
+    aimux.json.set(mut p.raw, "livePages", move all)
+}
+
+/// The browser that shows a server, when that was found out or chosen; empty when not.
+pub fn Prefs.live_engine(p: Prefs, server: str) -> str { aimux.json.get_text(aimux.json.get(p.raw, "livePageEngines"), server) ?? "" }
+
+pub fn Prefs.set_live_engine(mut p: Prefs, server: str, engine: str) {
+    let all = if aimux.json.has(p.raw, "livePageEngines") { aimux.json.get(p.raw, "livePageEngines") } else { aimux.json.obj() }
+    aimux.json.set_text(mut all, server, engine)
+    aimux.json.set(mut p.raw, "livePageEngines", move all)
+}
+
+/// The share of the panes' width the live page takes.
+pub fn Prefs.live_share(p: Prefs) -> f64 { std.num.clamp(aimux.json.get_num(p.raw, "livePageShare") ?? 0.5, 0.15, 0.85) }
+pub fn Prefs.set_live_share(mut p: Prefs, share: f64) { aimux.json.set(mut p.raw, "livePageShare", aimux.json.num(share)) }

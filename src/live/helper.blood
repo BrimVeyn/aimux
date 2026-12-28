@@ -1,0 +1,919 @@
+/// The process behind the live pages, `aimux live-helper EXTENSION`: it has the browsers, and does all that takes time
+/// with what they send, so that the interface never waits for one.
+///
+/// It is the interface's child. It says things on its stdout, one JSON object to a line, and takes orders, written the
+/// same way, on a socket it names first, or on its stdin, as `release/smoke.sh` does. When either ends, however the
+/// interface ended, it closes the browsers. They in turn end when their pipe does, should it be killed itself.
+namespace aimux.live
+
+pub bundle Serving = { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, aimux.paths.Posix, std.os.Libc }
+
+const MS: u64 = 1000000
+/// The least time between two pictures of a page that moves: 20 a second look alive, and leave the terminal its time.
+const FRAME_NS: u64 = 45 * MS
+/// A page that does not open is tried again then.
+const RETRY_NS: u64 = 1500 * MS
+/// How long after it has loaded a page may take to show something, looked at twice.
+const BLANK_NS: u64 = 2500 * MS
+/// A window opened this long after a press was asked for by the user.
+const TOUCH_NS: u64 = 2000 * MS
+const CLOSING_NS: u64 = 2000 * MS
+/// A browser that lived this long was all right.
+const STEADY_NS: u64 = 30000 * MS
+/// The descriptor a browser's end of the socket is handed over on. A shell only knows those of one digit.
+const HAND: i32 = 8
+/// What is cut out of a page around an element, and its longest side.
+const MARGIN: f64 = 12.0
+const LONGEST: f64 = 1600.0
+const WORLD: str = "aimux"
+const TOLD: str = "aimuxPicked"
+
+/// What an answer of a browser is for.
+@derive(Copy, Eq, Show)
+enum Why { Nothing, Made, Joined, Went, Looked, Tree, Entered, Armed, Wheeled, Moved, Listed, Sourced, Shot }
+
+@derive(Copy)
+struct Asked { id: i64, view: u64, why: Why }
+
+/// A browser that runs.
+struct Engine {
+    kind: Kind,
+    fd: i32,
+    child: Vec<std.sys.IoChild>,
+    inbox: aimux.cdp.Inbox,
+    outbox: std.bytes.Bytes,
+    /// The empty page in front while none of ours is: one behind another is not drawn.
+    park: str = "",
+    since: u64,
+    asked: Vec<Asked> = [],
+    /// Holds the lock on its profile.
+    lock: i32,
+}
+
+/// The page of a workspace.
+struct View {
+    id: u64,
+    page: str,
+    kind: Kind,
+    program: str,
+    /// Where it was sent, and where it is.
+    url: str,
+    here: str,
+    title: str = "",
+    width: i64 = 0,
+    height: i64 = 0,
+    scale: i64 = 1,
+    /// It is laid out as a phone does, which a narrow window is not.
+    phone: bool = false,
+    /// The largest picture there is room for.
+    most_w: i64 = 0,
+    most_h: i64 = 0,
+    /// A browser was asked to make it.
+    making: bool = false,
+    target: str = "",
+    session: str = "",
+    shown: bool = false,
+    casting: bool = false,
+    /// Pictures told of, and seen by the user.
+    told: i64 = 0,
+    drawn: i64 = 0,
+    told_at: u64 = 0,
+    waiting: str = "",
+    /// Pictures the browser wants to hear about before it sends more.
+    owed: Vec<i64> = [],
+    down: bool = false,
+    retry_at: u64 = 0,
+    look_at: u64 = 0,
+    looks: u64 = 0,
+    pointing: bool = false,
+    world: i64 = 0,
+    picked: Option<std.json.Value> = .None,
+    wheel: Option<(i64, i64, i64, i64)> = .None,
+    wheeling: bool = false,
+    /// The last place of the pointer, and the button held.
+    pointer: Option<(i64, i64, bool)> = .None,
+    moving: bool = false,
+    /// When it crashed last.
+    crashed_at: u64 = 0,
+    /// When the user last pressed a button or a key on it.
+    touched_at: u64 = 0,
+}
+
+struct Helper {
+    poll: std.sys.Poller,
+    listener: i32,
+    ui: i32 = -1,
+    orders: Lines,
+    typed: Lines = Lines.new(),
+    engines: Vec<Engine> = [],
+    views: Vec<View> = [],
+    last: i64 = 0,
+    serial: u64 = 0,
+    /// Where pictures are left for the terminal; it only takes files with such a name.
+    dir: str,
+    /// Pictures go through the interface, as the terminal cannot read files here.
+    direct: bool = false,
+    pick: str,
+    source: str,
+    /// Browsers that ended soon after they started, by kind.
+    falls: Vec<(Kind, u64)> = [],
+    done: bool = false,
+    /// The last window that was opened in its page's place.
+    windows: Vec<str> = [],
+}
+
+pub fn run_helper(args: Vec<str>) -> u8 needs { Serving } {
+    // Kept from being anything else before the first browser takes it.
+    let _ = try aimux.paths.Posix.dup2(2, HAND)
+    let extension = args.get_cloned(1) ?? ""
+    let pick = aimux.files.read("$extension/pick.js") ?? ""
+    let source = (aimux.files.read("$extension/source.js") ?? "").replace("export function", "function")
+    let runtime = aimux.paths.runtime_dir()
+    aimux.paths.ensure_private_dir(runtime)
+    let path = "$runtime/live-${std.sys.Process.pid()}.sock"
+    std.sys.Fs.remove(path) ?? ()
+    let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/aimux-tty-graphics-protocol-${aimux.ids.random_below(1000000000000)}".replace("//", "/")
+    aimux.paths.ensure_private_dir(dir)
+    // The interface has the terminal try this one: a pixel.
+    std.sys.Fs.write("$dir/try", b"\x00\x00\x00") ?? ()
+    let code: u8 = 1
+    try {
+        let poll = std.sys.Poll.open()?
+        let listener = std.os.into_raw(std.sys.Unix.listen(path, 1)?)
+        aimux.paths.chmod(path, 384)
+        let h = Helper {
+            poll, listener, orders: Lines.new(), dir: dir.clone(), pick, source,
+        }
+        h.watch(0, false, true)
+        h.watch(h.listener, false, true)
+        let o = said("ready", "")
+        o.text("socket", path)
+        o.text("try", "$dir/try")
+        tell(move o)
+        if (try h.turn()).is_ok() { code = 0 }
+        let Helper { poll, engines, .. } = move h
+        for e in mut engines { e.say_bye() }
+        Vec.drain_with(move engines) { move e => bury(move e) }
+        std.sys.Poll.close(mut poll) ?? ()
+    } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("live-helper: ${aimux.files.why(kind)}") }
+    std.sys.Fs.remove(path) ?? ()
+    std.sys.Fs.remove_tree(dir) ?? ()
+    code
+}
+
+// What the interface hears --------------------------------------------------------------------------
+
+priv fn said(what: str, page: str) -> aimux.ipc.Obj {
+    let o = aimux.ipc.Obj.new()
+    o.text("what", what)
+    if page != "" { o.text("page", page) }
+    o
+}
+
+/// A failure to say it means that the interface is gone, which the socket tells as well.
+priv fn tell(move o: aimux.ipc.Obj) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${o.finish()}\n") ?? () }
+
+priv fn tell_text(what: str, page: str, text: str) needs { std.sys.Stdio } {
+    let o = said(what, page)
+    o.text("text", text)
+    tell(move o)
+}
+
+// The loop ------------------------------------------------------------------------------------------
+
+priv fn Helper.watch(mut h: Helper, fd: i32, writing: bool, new: bool) needs { std.sys.Poll } {
+    let interest = std.sys.Interest.of(.Readable)
+    if writing { interest = interest.with(.Writable) }
+    let token = std.sys.Token { raw: fd.to_u64() }
+    if new { std.sys.Poll.register(mut h.poll, fd, token, interest) ?? () } else { std.sys.Poll.modify(mut h.poll, fd, token, interest) ?? () }
+}
+
+priv fn Helper.turn(mut h: Helper) needs { Serving } fails { std.sys.IoError } {
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    while !h.done {
+        for i in 0..h.engines.len() {
+            let fd = h.engines[i].fd
+            let _ = aimux.ipc.write_some(fd, mut h.engines[i].outbox)
+            h.watch(fd, h.engines[i].outbox.len() > 0, false)
+        }
+        let now = std.sys.Clock.now()
+        let due = h.due()
+        let wait: Option<u64> = if due == std.u64.MAX { .None } else { .Some(if due > now { due - now } else { 0 }) }
+        let _ = std.sys.Poll.wait(mut h.poll, mut ready, wait)?
+        for i in 0..ready.len() {
+            let fd = ready[i].token.raw.to_i32()
+            if fd == 0 { h.hear_stdin() } else if fd == h.listener { h.welcome() } else if fd == h.ui { h.hear_orders() } else { h.hear_engine(fd) }
+        }
+        h.keep_time()
+    }
+}
+
+priv fn Helper.welcome(mut h: Helper) needs { Serving } {
+    let .Some(raw) = aimux.hooks.accept_one(h.listener) else { return }
+    // There is one interface.
+    if h.ui >= 0 { std.sys.Net.close_quiet(move std.os.from_raw(raw)); return }
+    h.ui = raw
+    h.watch(raw, false, true)
+}
+
+priv fn Helper.due(h: Helper) -> u64 {
+    let due = std.u64.MAX
+    for v in h.views {
+        if v.retry_at > 0 && v.shown { due = std.num.min(due, v.retry_at) }
+        if v.look_at > 0 && v.shown { due = std.num.min(due, v.look_at) }
+        if v.told == v.drawn && (v.waiting != "" || v.owed.len() > 0) { due = std.num.min(due, v.told_at + FRAME_NS) }
+    }
+    due
+}
+
+priv fn Helper.keep_time(mut h: Helper) needs { Serving } {
+    let now = std.sys.Clock.now()
+    for i in 0..h.views.len() {
+        h.pace(i, now)
+        if !h.views[i].shown { continue }
+        if h.views[i].retry_at > 0 && now >= h.views[i].retry_at {
+            h.views[i].retry_at = 0
+            // Its browser may be gone as well.
+            if h.views[i].session == "" { h.open(i) } else { h.go(i) }
+        }
+        if h.views[i].look_at > 0 && now >= h.views[i].look_at { h.views[i].look_at = 0; h.look(i) }
+    }
+}
+
+// Browsers ------------------------------------------------------------------------------------------
+
+priv fn Helper.engine(h: Helper, kind: Kind) -> Option<u64> { h.engines.find_index { e => e.kind == kind } }
+priv fn Helper.view(h: Helper, page: str) -> Option<u64> { h.views.find_index { v => v.page == page } }
+
+/// Takes a profile no other aimux is using: the first, unless two run at once.
+priv fn take_profile(kind: Kind) -> Option<(str, i32)> needs { Serving } {
+    for n in 1u64..9u64 {
+        let dir = "${profiles_dir()}/${kind.id()}${if n == 1 { "" } else { "-$n" }}"
+        aimux.paths.ensure_private_dir(dir)
+        let Ok(fd) = try std.sys.Fs.open("$dir.lock", .ReadWriteCreate) else { continue }
+        if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_ok() { return .Some((dir, std.os.into_raw(move fd))) }
+        std.sys.Fs.close_quiet(move fd)
+    }
+    .None
+}
+
+/// Starts a browser unless it runs. Why not, when it cannot.
+priv fn Helper.need(mut h: Helper, kind: Kind, program: str, scale: i64) -> Option<str> needs { Serving } {
+    if h.engine(kind) is .Some(_) { return .None }
+    let .Some((dir, lock)) = take_profile(kind) else { return .Some("no profile can be had for it") }
+    try {
+        let (ours, theirs) = std.sys.Unix.pair_nonblocking()?
+        // A browser reads and writes as it would a pipe, which waits.
+        std.sys.Net.set_nonblocking(theirs, false) ?? ()
+        let raw = std.os.into_raw(move theirs)
+        let _ = try aimux.paths.Posix.dup2(raw, HAND)
+        std.sys.Net.close_quiet(move std.os.from_raw(raw))
+        let cmd = std.sys.command("/bin/sh")
+        cmd.args.push("-c")
+        cmd.args.push("export BLOOD_BROWSER_NO_UPDATE_NOTIFIER=1; exec \"$$@\" 3<&$HAND 4>&$HAND $HAND>&-")
+        cmd.args.push("sh")
+        cmd.args.push(program.clone())
+        for a in start_args(kind, dir, scale) { cmd.args.push(a.clone()) }
+        let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })
+        // Not a copy of it is left here, or its end would never be heard.
+        let _ = try aimux.paths.Posix.dup2(2, HAND)
+        let fd = std.os.into_raw(move ours)
+        match move started {
+            .Err(e) => {
+                std.sys.Net.close_quiet(move std.os.from_raw(fd))
+                std.sys.Net.close_quiet(move std.os.from_raw(lock))
+                return .Some(aimux.files.why(e.kind))
+            }
+            .Ok(child) => {
+                let all: Vec<std.sys.IoChild> = []
+                all.push(move child)
+                h.engines.push(Engine { kind, fd, child: move all, inbox: aimux.cdp.Inbox.new(), outbox: std.bytes.Bytes.new(), since: std.sys.Clock.now(), lock })
+            }
+        }
+        h.watch(fd, false, true)
+        let e = h.engines.len() - 1
+        h.ask(e, 0, .Nothing, "", "Browser.setDownloadBehavior", "{\"behavior\":\"deny\"}")
+        // What would ask the user something is refused instead.
+        if kind is .Chrome {
+            for name in ["geolocation", "notifications", "camera", "microphone", "midi", "clipboard-read"] {
+                h.ask(e, 0, .Nothing, "", "Browser.setPermission", "{\"permission\":{\"name\":\"$name\"},\"setting\":\"denied\"}")
+            }
+        }
+        h.ask(e, 0, .Nothing, "", "Target.setDiscoverTargets", "{\"discover\":true}")
+        h.ask(e, 0, .Made, "", "Target.createTarget", "{\"url\":\"about:blank\"}")
+        .None
+    } catch { std.sys.IoError { kind, .. } => .Some(aimux.files.why(kind)) }
+}
+
+/// Asked, it writes down what it knows, such as who is signed in.
+priv fn Engine.say_bye(mut e: Engine) needs { Serving } {
+    e.outbox.push_bytes(aimux.cdp.question(999999999, "", "Browser.close", "{}"))
+    let until = std.sys.Clock.now() + CLOSING_NS
+    for i in 0..e.child.len() {
+        while std.sys.Clock.now() < until {
+            let _ = aimux.ipc.write_some(e.fd, mut e.outbox)
+            // What it still says has to go somewhere, or it cannot end.
+            let scrap = std.bytes.Bytes.new()
+            while aimux.ipc.read_some(e.fd, mut scrap, 65536) is .Some { scrap.clear() }
+            if (try e.child[i].wait_within(20 * MS)) is .Ok(.Some(_)) { return }
+        }
+    }
+}
+
+priv fn bury(move e: Engine) needs { Serving } {
+    let Engine { child, fd, lock, .. } = move e
+    std.sys.Net.close_quiet(move std.os.from_raw(fd))
+    // With its helpers, whether it has ended or not.
+    Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) }
+    std.sys.Net.close_quiet(move std.os.from_raw(lock))
+}
+
+priv fn Helper.drop_engine(mut h: Helper, at: u64) needs { Serving } {
+    std.sys.Poll.deregister(mut h.poll, h.engines[at].fd) ?? ()
+    let all: Vec<Engine> = []
+    std.mem.swap(mut all, mut h.engines)
+    let n: u64 = 0
+    Vec.drain_with(move all) { move e => { if n == at { bury(move e) } else { h.engines.push(move e) }; n += 1 } }
+}
+
+/// Closes a browser no page is in any more.
+priv fn Helper.let_go(mut h: Helper, kind: Kind) needs { Serving } {
+    if h.views.any({ v => v.kind == kind }) { return }
+    let .Some(at) = h.engine(kind) else { return }
+    h.engines[at].say_bye()
+    h.drop_engine(at)
+}
+
+priv fn Helper.ask(mut h: Helper, at: u64, view: u64, why: Why, session: str, method: str, params: str) {
+    h.last += 1
+    h.engines[at].asked.push(Asked { id: h.last, view, why })
+    h.engines[at].outbox.push_bytes(aimux.cdp.question(h.last, session, method, params))
+}
+
+/// Asks something of the page itself.
+priv fn Helper.ask_page(mut h: Helper, i: u64, why: Why, method: str, params: str) {
+    if h.views[i].session == "" { return }
+    let .Some(at) = h.engine(h.views[i].kind) else { return }
+    let session = h.views[i].session.clone()
+    h.ask(at, h.views[i].id, why, session, method, params)
+}
+
+priv fn Helper.hear_engine(mut h: Helper, fd: i32) needs { Serving } {
+    let .Some(at) = h.engines.find_index({ e => e.fd == fd }) else { return }
+    let kind = h.engines[at].kind
+    let open = true
+    loop {
+        match aimux.ipc.read_some(fd, mut h.engines[at].inbox.bytes, 1048576) {
+            .Some => {}
+            .Nothing => break
+            .Ended => { open = false; break }
+        }
+    }
+    loop {
+        // Closing the last page may have closed it.
+        let .Some(at) = h.engine(kind) else { return }
+        let .Some(v) = h.engines[at].inbox.next() else { break }
+        if aimux.json.get_num(v, "id") is .Some(id) { h.take_answer(at, id.to_i64(), v) } else { h.take_event(at, v) }
+    }
+    if !open { h.lost(kind) }
+}
+
+/// The browser ended by itself: its pages open again, in a new one, unless that keeps happening.
+priv fn Helper.lost(mut h: Helper, kind: Kind) needs { Serving } {
+    let .Some(at) = h.engine(kind) else { return }
+    let now = std.sys.Clock.now()
+    let falls: u64 = 1
+    for f in h.falls { if f.0 == kind { falls = f.1 + 1 } }
+    if now - h.engines[at].since > STEADY_NS { falls = 1 }
+    h.falls_forgotten(kind)
+    h.falls.push((kind, falls))
+    h.drop_engine(at)
+    for i in 0..h.views.len() {
+        if h.views[i].kind != kind { continue }
+        h.views[i].forget_browser()
+        if h.views[i].here != "" { h.views[i].url = h.views[i].here.clone() }
+        tell_text("gone", h.views[i].page, if falls > 3 { "stopped" } else { "" })
+        if falls <= 3 { h.views[i].retry_at = now + 300 * MS * falls }
+    }
+}
+
+priv fn View.forget_browser(mut v: View) {
+    v.making = false
+    v.target = ""
+    v.session = ""
+    v.casting = false
+    v.owed = []
+    v.waiting = ""
+    v.pointing = false
+    v.wheeling = false
+    v.moving = false
+    v.look_at = 0
+    v.retry_at = 0
+}
+
+// Pages ---------------------------------------------------------------------------------------------
+
+/// Makes the page, in its browser. The answers go on from there.
+priv fn Helper.open(mut h: Helper, i: u64) needs { Serving } {
+    if h.views[i].making || h.views[i].target != "" { return }
+    let kind = h.views[i].kind
+    let program = h.views[i].program.clone()
+    if h.need(kind, program, h.views[i].scale) is .Some(why) { tell_text("gone", h.views[i].page, "does not start: $why"); return }
+    let at = h.engine(kind) ?? { return }
+    h.views[i].making = true
+    h.ask(at, h.views[i].id, .Made, "", "Target.createTarget", "{\"url\":\"about:blank\"}")
+}
+
+priv fn Helper.close_page(mut h: Helper, i: u64) {
+    if h.views[i].target == "" { return }
+    let target = h.views[i].target.clone()
+    if h.engine(h.views[i].kind) is .Some(at) { h.ask(at, 0, .Nothing, "", "Target.closeTarget", target_of(target)) }
+    h.views[i].forget_browser()
+}
+
+/// It is tried again while anybody looks.
+priv fn Helper.is_down(mut h: Helper, i: u64, why: str) needs { std.sys.Clock, std.sys.Stdio } {
+    h.views[i].down = true
+    h.views[i].retry_at = std.sys.Clock.now() + RETRY_NS
+    if h.views[i].here != "" { h.views[i].url = h.views[i].here.clone() }
+    tell_text("down", h.views[i].page, why)
+}
+
+priv fn target_of(id: str) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.text("targetId", id)
+    o.finish()
+}
+
+priv fn Helper.go(mut h: Helper, i: u64) {
+    let o = aimux.ipc.Obj.new()
+    o.text("url", h.views[i].url)
+    h.views[i].looks = 0
+    h.views[i].look_at = 0
+    h.ask_page(i, .Went, "Page.navigate", o.finish())
+}
+
+/// Tells the page how large it is. On a screen of cells there is no size it would have by itself.
+priv fn Helper.measure(mut h: Helper, i: u64) {
+    let (w, height, scale) = (h.views[i].width, h.views[i].height, h.views[i].scale)
+    if w <= 0 || height <= 0 { return }
+    h.ask_page(i, .Nothing, "Emulation.setDeviceMetricsOverride", "{\"width\":$w,\"height\":$height,\"deviceScaleFactor\":$scale,\"mobile\":${h.views[i].phone && h.views[i].kind is .Chrome}}")
+}
+
+/// Has the browser send a picture each time something changed on the page, and none otherwise.
+priv fn Helper.cast(mut h: Helper, i: u64, on: bool) {
+    if h.views[i].session == "" || h.views[i].casting == on { return }
+    let .Some(at) = h.engine(h.views[i].kind) else { return }
+    h.views[i].casting = on
+    if on {
+        h.views[i].drawn = h.views[i].told
+        h.ask(at, 0, .Nothing, "", "Target.activateTarget", target_of(h.views[i].target))
+        h.ask_page(i, .Nothing, "Page.startScreencast", "{\"format\":\"png\",\"everyNthFrame\":1,\"maxWidth\":${h.views[i].most_w},\"maxHeight\":${h.views[i].most_h}}")
+        return
+    }
+    h.views[i].owed = []
+    h.views[i].waiting = ""
+    h.ask_page(i, .Nothing, "Page.stopScreencast", "{}")
+    let park = h.engines[at].park.clone()
+    if park != "" { h.ask(at, 0, .Nothing, "", "Target.activateTarget", target_of(park)) }
+}
+
+/// Passes on the last picture once the one before was seen, and lets the browser send more.
+priv fn Helper.pace(mut h: Helper, i: u64, now: u64) needs { Serving } {
+    if h.views[i].told != h.views[i].drawn || now < h.views[i].told_at + FRAME_NS { return }
+    if h.views[i].waiting != "" {
+        let data = std.mem.take(mut h.views[i].waiting)
+        h.tell_frame(i, data)
+        h.views[i].told_at = now
+        return
+    }
+    for n in std.mem.take(mut h.views[i].owed) { h.ask_page(i, .Nothing, "Page.screencastFrameAck", "{\"sessionId\":$n}") }
+}
+
+priv fn Helper.tell_frame(mut h: Helper, i: u64, data: str) needs { Serving } {
+    let .Some((w, height)) = png_size(data) else { return }
+    h.views[i].told += 1
+    let o = said("frame", h.views[i].page)
+    o.number("n", h.views[i].told)
+    o.number("w", w)
+    o.number("h", height)
+    if h.direct { o.text("data", data); tell(move o); return }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard) ?? { return }
+    let path = "${h.dir}/${h.views[i].id}-${h.views[i].told}.png"
+    if !(try std.sys.Fs.write(path, bytes)).is_ok() { return }
+    // The terminal removes what it reads. This is for one that did not.
+    if h.views[i].told > 4 { std.sys.Fs.remove("${h.dir}/${h.views[i].id}-${h.views[i].told - 4}.png") ?? () }
+    o.text("path", path)
+    tell(move o)
+}
+
+/// Whether anything can be seen on the page. A dev server's own error is something.
+const SEEN: str = r#"(() => { const b = document.body; if (!b) return false; if (b.innerText.trim() || document.querySelector('vite-error-overlay,nextjs-portal')) return true; for (const e of b.querySelectorAll('img,svg,canvas,video,input,button,iframe')) { const r = e.getBoundingClientRect(); if (r.width > 4 && r.height > 4) return true } return false })()"#
+
+priv fn evaluate(code: str, world: i64) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.text("expression", code)
+    o.flag("returnByValue", true)
+    if world > 0 { o.number("contextId", world) }
+    o.finish()
+}
+
+priv fn Helper.look(mut h: Helper, i: u64) { h.ask_page(i, .Looked, "Runtime.evaluate", evaluate(SEEN, 0)) }
+
+/// Puts the picker in the page, or takes it out.
+priv fn Helper.point(mut h: Helper, i: u64, on: bool) needs { std.sys.Stdio } {
+    if h.views[i].pointing == on { return }
+    if on && (h.pick == "" || h.views[i].session == "") { h.tell_unpointed(i); return }
+    h.views[i].pointing = on
+    if on { h.ask_page(i, .Tree, "Page.getFrameTree", "{}"); return }
+    // Run once more, it gives up.
+    if h.views[i].world > 0 { h.ask_page(i, .Nothing, "Runtime.evaluate", evaluate("globalThis.__aimuxPick?.()", h.views[i].world)) }
+    h.views[i].world = 0
+}
+
+priv fn Helper.tell_unpointed(h: Helper, i: u64) needs { std.sys.Stdio } { tell(move said("unpointed", h.views[i].page)) }
+
+// Answers and events --------------------------------------------------------------------------------
+
+priv fn Helper.take_answer(mut h: Helper, at: u64, id: i64, v: std.json.Value) needs { Serving } {
+    let .Some(k) = h.engines[at].asked.find_index({ a => a.id == id }) else { return }
+    let .Some(a) = h.engines[at].asked.try_remove(k) else { return }
+    let result = aimux.json.get(v, "result")
+    if a.view == 0 {
+        if a.why is .Made { h.engines[at].park = aimux.json.get_text(result, "targetId") ?? "" }
+        return
+    }
+    let .Some(i) = h.views.find_index({ x => x.id == a.view }) else {
+        // Closed while it was being made.
+        if a.why is .Made && aimux.json.get_text(result, "targetId") is .Some(t) { h.ask(at, 0, .Nothing, "", "Target.closeTarget", target_of(t)) }
+        return
+    }
+    match a.why {
+        .Nothing => {}
+        .Made => {
+            h.views[i].making = false
+            let .Some(target) = aimux.json.get_text(result, "targetId") else { tell_text("gone", h.views[i].page, aimux.cdp.refusal(v) ?? "makes no page"); return }
+            if h.views[i].kind != h.engines[at].kind || h.views[i].target != "" { h.ask(at, 0, .Nothing, "", "Target.closeTarget", target_of(target)); return }
+            h.views[i].target = target.clone()
+            let o = aimux.ipc.Obj.new()
+            o.text("targetId", target)
+            o.flag("flatten", true)
+            h.ask(at, a.view, .Joined, "", "Target.attachToTarget", o.finish())
+        }
+        .Joined => {
+            h.views[i].session = aimux.json.get_text(result, "sessionId") ?? ""
+            for m in ["Page.enable", "Runtime.enable", "Inspector.enable"] { h.ask_page(i, .Nothing, m, "{}") }
+            // The certificate a dev server makes for itself is nobody's to vouch for.
+            if aimux.picker.local_port(h.views[i].url) is .Some(_) { h.ask_page(i, .Nothing, "Security.setIgnoreCertificateErrors", "{\"ignore\":true}") }
+            h.measure(i)
+            h.go(i)
+            h.cast(i, h.views[i].shown)
+        }
+        .Went => {
+            let why = aimux.json.get_text(result, "errorText") ?? (aimux.cdp.refusal(v) ?? "")
+            // Asked to leave while it was on its way.
+            if why.contains("ERR_ABORTED") { return }
+            h.views[i].down = false
+            if why != "" { h.is_down(i, why) }
+        }
+        .Looked => h.take_look(i, aimux.json.get_bool(aimux.json.get(result, "result"), "value") ?? true),
+        .Tree => {
+            let o = aimux.ipc.Obj.new()
+            o.text("frameId", aimux.json.get_text(aimux.json.get(aimux.json.get(result, "frameTree"), "frame"), "id") ?? "")
+            o.text("worldName", WORLD)
+            h.ask_page(i, .Entered, "Page.createIsolatedWorld", o.finish())
+        }
+        .Entered => {
+            if !h.views[i].pointing { return }
+            h.views[i].world = (aimux.json.get_num(result, "executionContextId") ?? 0.0).to_i64()
+            if h.views[i].world <= 0 { h.views[i].pointing = false; h.tell_unpointed(i); return }
+            // Given to our world alone: the page cannot say that something was picked.
+            h.ask_page(i, .Nothing, "Runtime.addBinding", "{\"name\":\"$TOLD\",\"executionContextName\":\"$WORLD\"}")
+            h.ask_page(i, .Armed, "Runtime.evaluate", evaluate(h.pick, h.views[i].world))
+        }
+        .Armed => tell(move said("pointing", h.views[i].page)),
+        .Wheeled => { h.views[i].wheeling = false; h.roll(i) }
+        .Moved => { h.views[i].moving = false; h.move_on(i) }
+        .Listed => {
+            let n = (aimux.json.get_num(result, "currentIndex") ?? 0.0).to_i64() - 1
+            let all = aimux.json.items(aimux.json.get(result, "entries"))
+            // The first is the empty page it began as.
+            if n < 1 || n.to_u64() >= all.len() { return }
+            h.ask_page(i, .Nothing, "Page.navigateToHistoryEntry", "{\"entryId\":${(aimux.json.get_num(all[n.to_u64()], "id") ?? 0.0).to_i64()}}")
+        }
+        .Sourced => {
+            let .Some(p) = h.views[i].picked.take() else { return }
+            let made = aimux.json.get(aimux.json.get(result, "result"), "value")
+            let about = aimux.json.get(p, "page")
+            for key in ["component", "source"] { if aimux.json.get_text(made, key) is .Some(t) { aimux.json.set_text(mut about, key, t) } }
+            // Where the page is, from the browser and not from the page.
+            aimux.json.set_text(mut about, "url", h.views[i].here)
+            aimux.json.set(mut p, "page", move about)
+            h.views[i].picked = .Some(move p)
+            h.ask_page(i, .Shot, "Page.captureScreenshot", "{\"format\":\"png\"}")
+        }
+        .Shot => {
+            let .Some(p) = h.views[i].picked.take() else { return }
+            let o = said("picked", h.views[i].page)
+            o.raw("element", aimux.json.get(p, "page").encode())
+            o.text("path", cut_out(aimux.json.get_text(result, "data") ?? "", aimux.json.get(p, "rect")) ?? "")
+            tell(move o)
+        }
+    }
+}
+
+priv fn Helper.take_look(mut h: Helper, i: u64, full: bool) needs { Serving } {
+    h.views[i].looks += 1
+    if full { tell_text("full", h.views[i].page, h.views[i].kind.id()); return }
+    if h.views[i].looks < 2 { h.views[i].look_at = std.sys.Clock.now() + BLANK_NS; return }
+    tell_text("blank", h.views[i].page, h.views[i].kind.id())
+}
+
+priv fn Helper.take_event(mut h: Helper, at: u64, v: std.json.Value) needs { Serving } {
+    let what = aimux.json.get_text(v, "method") ?? ""
+    let p = aimux.json.get(v, "params")
+    if what == "Target.targetCreated" || what == "Target.targetInfoChanged" {
+        // A window the page opened: nobody would see it. Chrome says in `Page.windowOpen` where it was to go, and
+        // whether the user meant it to; Blood Browser only says here where it went.
+        let info = aimux.json.get(p, "targetInfo")
+        let opener = aimux.json.get_text(info, "openerId") ?? ""
+        let .Some(i) = h.views.find_index({ x => opener != "" && x.target == opener }) else { return }
+        let window = aimux.json.get_text(info, "targetId") ?? ""
+        let light = h.views[i].kind is .Blood
+        if light == (what == "Target.targetCreated") || h.windows.contains(window) { return }
+        let to = aimux.captures.page_address(aimux.json.get_text(info, "url") ?? "")
+        // Not on its way yet.
+        if light && to is .None { return }
+        h.ask(at, 0, .Nothing, "", "Target.closeTarget", target_of(window))
+        if !light || std.sys.Clock.now() - h.views[i].touched_at > TOUCH_NS { return }
+        // It goes on being told of until it is closed.
+        h.windows = [window]
+        h.views[i].url = to ?? { return }
+        h.go(i)
+        return
+    }
+    let session = aimux.json.get_text(v, "sessionId") ?? ""
+    if session == "" { return }
+    let .Some(i) = h.views.find_index({ x => x.session == session }) else { return }
+    match what {
+        "Page.screencastFrame" => {
+            let .Some(n) = aimux.json.get_num(p, "sessionId") else { return }
+            if !h.views[i].casting { return }
+            h.views[i].owed.push(n.to_i64())
+            // What a browser shows of a page that did not open is its own.
+            if !h.views[i].down { h.views[i].waiting = aimux.json.get_text(p, "data") ?? "" }
+            h.pace(i, std.sys.Clock.now())
+        }
+        "Page.frameNavigated" | "Page.navigatedWithinDocument" => {
+            let frame = aimux.json.get(p, "frame")
+            let whole = what == "Page.frameNavigated"
+            if whole && aimux.json.get_text(frame, "parentId") is .Some(_) { return }
+            let url = if whole { aimux.json.get_text(frame, "url") ?? "" } else { aimux.json.get_text(p, "url") ?? "" }
+            if url.starts_with("chrome-error:") || aimux.json.get_text(frame, "unreachableUrl") is .Some(_) {
+                // It went there by itself, or was reloaded: nobody else says that it failed.
+                if !h.views[i].down { h.is_down(i, "") }
+                return
+            }
+            if url == "about:blank" { return }
+            h.views[i].here = url.clone()
+            tell_text("at", h.views[i].page, url)
+            if whole && h.views[i].pointing { h.views[i].pointing = false; h.views[i].world = 0; h.tell_unpointed(i) }
+            if whole { h.views[i].down = false; h.views[i].looks = 0; h.views[i].look_at = 0 }
+        }
+        "Page.loadEventFired" => if !h.views[i].down && h.views[i].here != "" { h.views[i].looks = 0; h.views[i].look_at = std.sys.Clock.now() + BLANK_NS },
+        "Page.javascriptDialogOpening" => {
+            h.ask_page(i, .Nothing, "Page.handleJavaScriptDialog", aimux.cdp.dismissal(v))
+            if aimux.json.get_text(p, "type") != .Some("beforeunload") { tell_text("dialog", h.views[i].page, aimux.picker.tame(aimux.json.get_text(p, "message") ?? "", 200)) }
+        }
+        "Page.windowOpen" => {
+            if !(aimux.json.get_bool(p, "userGesture") ?? false) { return }
+            let .Some(url) = aimux.captures.page_address(aimux.json.get_text(p, "url") ?? "") else { return }
+            h.views[i].url = url
+            h.go(i)
+        }
+        "Inspector.targetCrashed" | "Target.targetCrashed" => {
+            let now = std.sys.Clock.now()
+            let again = h.views[i].crashed_at == 0 || now - h.views[i].crashed_at > STEADY_NS
+            h.views[i].crashed_at = now
+            if h.views[i].here != "" { h.views[i].url = h.views[i].here.clone() }
+            // A page of its own again: what was set for the one that crashed does not hold any more.
+            h.close_page(i)
+            if again { h.views[i].retry_at = now + 300 * MS }
+            tell_text("crashed", h.views[i].page, if again { "" } else { "stopped" })
+        }
+        "Runtime.bindingCalled" => {
+            if aimux.json.get_text(p, "name") != .Some(TOLD) || !h.views[i].pointing { return }
+            if (aimux.json.get_num(p, "executionContextId") ?? 0.0).to_i64() != h.views[i].world { return }
+            h.views[i].pointing = false
+            h.views[i].world = 0
+            h.tell_unpointed(i)
+            let picked = std.json.Value.parse(aimux.json.get_text(p, "payload") ?? "") ?? { return }
+            let .Some(selector) = aimux.json.get_text(aimux.json.get(picked, "page"), "selector") else { return }
+            h.views[i].picked = .Some(move picked)
+            h.ask_page(i, .Sourced, "Runtime.evaluate", evaluate("(${h.source.trim()})(${aimux.json.text(selector).encode()})", 0))
+        }
+        _ => {}
+    }
+}
+
+// Orders --------------------------------------------------------------------------------------------
+
+/// Read once at a time: it blocks.
+priv fn Helper.hear_stdin(mut h: Helper) needs { Serving } {
+    if !(aimux.ipc.read_some(0, mut h.typed.bytes, 65536) is .Some) { h.done = true; return }
+    while h.typed.next() is .Some(l) { if (try std.json.Value.parse(l)) is .Ok(v) { h.obey(v) } }
+}
+
+priv fn Helper.hear_orders(mut h: Helper) needs { Serving } {
+    loop {
+        match aimux.ipc.read_some(h.ui, mut h.orders.bytes, 65536) {
+            .Some => {}
+            .Nothing => break
+            .Ended => { h.done = true; return }
+        }
+    }
+    while h.orders.next() is .Some(l) { if (try std.json.Value.parse(l)) is .Ok(v) { h.obey(v) } }
+}
+
+priv fn int_of(v: std.json.Value, key: str) -> i64 { std.f64.round(aimux.json.get_num(v, key) ?? 0.0).to_i64() }
+
+priv fn Helper.obey(mut h: Helper, v: std.json.Value) needs { Serving } {
+    let what = aimux.json.get_text(v, "do") ?? ""
+    let page = aimux.json.get_text(v, "page") ?? ""
+    if what == "direct" { h.direct = true; return }
+    if what == "open" { h.obey_open(page, v); return }
+    let .Some(i) = h.view(page) else { return }
+    match what {
+        "close" => {
+            let kind = h.views[i].kind
+            h.close_page(i)
+            let _ = h.views.try_remove(i)
+            h.let_go(kind)
+        }
+        "size" => {
+            h.views[i].take_size(v)
+            h.measure(i)
+            // Told once more, for the largest picture it may send.
+            if h.views[i].casting { h.ask_page(i, .Nothing, "Page.stopScreencast", "{}"); h.views[i].casting = false; h.views[i].owed = []; h.cast(i, true) }
+        }
+        "show" => {
+            h.views[i].shown = true
+            if h.views[i].session == "" && h.views[i].retry_at == 0 { h.open(i) } else { h.cast(i, true) }
+        }
+        "hide" => { h.views[i].shown = false; h.cast(i, false) }
+        "drew" => { h.views[i].drawn = std.num.max(h.views[i].drawn, int_of(v, "n")); h.pace(i, std.sys.Clock.now()) }
+        "go" => {
+            h.views[i].url = aimux.json.get_text(v, "url") ?? h.views[i].url.clone()
+            h.views[i].here = ""
+            h.views[i].retry_at = 0
+            if h.views[i].session != "" { h.go(i) } else { h.open(i) }
+        }
+        "reload" => {
+            h.views[i].retry_at = 0
+            h.falls_forgotten(h.views[i].kind)
+            h.views[i].crashed_at = 0
+            if h.views[i].session == "" { h.open(i); return }
+            if h.views[i].here != "" { h.views[i].url = h.views[i].here.clone() }
+            // Only the way there says that it failed; but to a place on the same page there is none.
+            if h.views[i].down || !h.views[i].url.contains("#") { h.go(i) } else { h.ask_page(i, .Nothing, "Page.reload", "{}") }
+        }
+        "back" => h.ask_page(i, .Listed, "Page.getNavigationHistory", "{}"),
+        "point" => h.point(i, aimux.json.get_bool(v, "on") ?? false),
+        "key" => {
+            h.views[i].touched_at = std.sys.Clock.now()
+            let .Some((down, up)) = key_events(aimux.json.get_text(v, "chord") ?? "", aimux.json.get_text(v, "text") ?? "") else { return }
+            h.ask_page(i, .Nothing, "Input.dispatchKeyEvent", down)
+            h.ask_page(i, .Nothing, "Input.dispatchKeyEvent", up)
+        }
+        "paste" => {
+            let o = aimux.ipc.Obj.new()
+            o.text("text", aimux.json.get_text(v, "text") ?? "")
+            h.ask_page(i, .Nothing, "Input.insertText", o.finish())
+        }
+        "press" | "release" => {
+            h.views[i].touched_at = std.sys.Clock.now()
+            let o = mouse_event(if what == "press" { "mousePressed" } else { "mouseReleased" }, int_of(v, "x"), int_of(v, "y"), int_of(v, "mods"))
+            o.text("button", if int_of(v, "button") == 2 { "right" } else { "left" })
+            o.number("clickCount", std.num.max(1, int_of(v, "clicks")))
+            h.ask_page(i, .Nothing, "Input.dispatchMouseEvent", o.finish())
+        }
+        "move" => { h.views[i].pointer = .Some((int_of(v, "x"), int_of(v, "y"), aimux.json.get_bool(v, "held") ?? false)); h.move_on(i) }
+        "wheel" => {
+            let (x, y, dx, dy) = h.views[i].wheel ?? (0, 0, 0, 0)
+            x = int_of(v, "x")
+            y = int_of(v, "y")
+            h.views[i].wheel = .Some((x, y, dx + int_of(v, "dx"), dy + int_of(v, "dy")))
+            h.roll(i)
+        }
+        _ => {}
+    }
+}
+
+priv fn Helper.falls_forgotten(mut h: Helper, kind: Kind) { h.falls.retain { f => f.0 != kind } }
+
+priv fn View.take_size(mut v: View, o: std.json.Value) {
+    v.width = int_of(o, "width")
+    v.height = int_of(o, "height")
+    v.scale = std.num.max(1, int_of(o, "scale"))
+    v.most_w = int_of(o, "mostWidth")
+    v.most_h = int_of(o, "mostHeight")
+    v.phone = aimux.json.get_bool(o, "phone") ?? false
+}
+
+/// Opens a page, or has the one that is there shown by another browser.
+priv fn Helper.obey_open(mut h: Helper, page: str, v: std.json.Value) needs { Serving } {
+    let kind = kind_of(aimux.json.get_text(v, "engine") ?? "") ?? { return }
+    let url = aimux.json.get_text(v, "url") ?? { return }
+    let before: Option<Kind> = .None
+    if h.view(page) is .Some(i) {
+        before = .Some(h.views[i].kind)
+        h.close_page(i)
+        let _ = h.views.try_remove(i)
+    }
+    h.serial += 1
+    let one = View { id: h.serial, page: page.clone(), kind, program: aimux.json.get_text(v, "program") ?? "", url: url.clone(), here: "" }
+    one.take_size(v)
+    one.shown = true
+    h.falls_forgotten(kind)
+    h.views.push(move one)
+    h.open(h.views.len() - 1)
+    if before is .Some(k) { if k != kind { h.let_go(k) } }
+}
+
+priv fn mouse_event(kind: str, x: i64, y: i64, mods: i64) -> aimux.ipc.Obj {
+    let o = aimux.ipc.Obj.new()
+    o.text("type", kind)
+    o.number("x", x)
+    o.number("y", y)
+    o.number("modifiers", mods)
+    o
+}
+
+/// Turns the wheel by all that has come since the page answered: many small turns would queue up behind a slow one.
+priv fn Helper.roll(mut h: Helper, i: u64) {
+    if h.views[i].wheeling || h.views[i].session == "" { return }
+    let .Some((x, y, dx, dy)) = h.views[i].wheel.take() else { return }
+    h.views[i].wheeling = true
+    let o = mouse_event("mouseWheel", x, y, 0)
+    o.number("deltaX", dx)
+    o.number("deltaY", dy)
+    h.ask_page(i, .Wheeled, "Input.dispatchMouseEvent", o.finish())
+}
+
+priv fn Helper.move_on(mut h: Helper, i: u64) {
+    if h.views[i].moving || h.views[i].session == "" { return }
+    let .Some((x, y, held)) = h.views[i].pointer.take() else { return }
+    h.views[i].moving = true
+    let o = mouse_event("mouseMoved", x, y, 0)
+    if held { o.text("button", "left"); o.number("buttons", 1) }
+    h.ask_page(i, .Moved, "Input.dispatchMouseEvent", o.finish())
+}
+
+// Pictures ------------------------------------------------------------------------------------------
+
+/// The size of a PNG in base64, read off its start.
+pub fn png_size(data: str) -> Option<(i64, i64)> {
+    if data.len() < 32 || !data.starts_with("iVBORw0KGgo") { return .None }
+    let b = std.enc.base64_decode_vec(std.bytes.of_str(data[0..32]).view_of(), .Standard) ?? { return .None }
+    let w = b[16].to_i64() << 24 | b[17].to_i64() << 16 | b[18].to_i64() << 8 | b[19].to_i64()
+    let h = b[20].to_i64() << 24 | b[21].to_i64() << 16 | b[22].to_i64() << 8 | b[23].to_i64()
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 { .None } else { .Some((w, h)) }
+}
+
+/// The cells of the picture around a rectangle of the page: left, top, width and height.
+pub fn cut_of(w: i64, h: i64, across: f64, left: f64, top: f64, width: f64, height: f64) -> Option<(i64, i64, i64, i64)> {
+    if across <= 0.0 { return .None }
+    let scale = w.to_f64() / across
+    let x = std.num.clamp(std.f64.floor((left - MARGIN) * scale).to_i64(), 0, w)
+    let y = std.num.clamp(std.f64.floor((top - MARGIN) * scale).to_i64(), 0, h)
+    let right = std.num.clamp(std.f64.ceil((left + width + MARGIN) * scale).to_i64(), 0, w)
+    let bottom = std.num.clamp(std.f64.ceil((top + height + MARGIN) * scale).to_i64(), 0, h)
+    if right <= x || bottom <= y { .None } else { .Some((x, y, right - x, bottom - y)) }
+}
+
+/// A file with the part of the page the element is in, among the captures, where the assistants may read it.
+priv fn cut_out(data: str, rect: std.json.Value) -> Option<str> needs { Serving } {
+    let Ok(png) = try cut(data, rect) else { return .None }
+    let path = aimux.captures.new_path("element", ".png")
+    if png.len() == 0 || !(try std.sys.Fs.write(path, png)).is_ok() { return .None }
+    aimux.paths.chmod(path, 384)
+    aimux.captures.prune(aimux.ids.now_ms())
+    .Some(path)
+}
+
+/// The PNG of it; nothing when the element is out of sight.
+priv fn cut(data: str, rect: std.json.Value) -> Vec<u8> fails { image.Error } {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard) ?? { return [] }
+    let all = image.decode(bytes, image.Caps { max_pixels: 67108864 })?
+    let n = [aimux.json.get_num(rect, k) ?? 0.0 for k in ["across", "left", "top", "width", "height"]]
+    let .Some((x, y, w, h)) = cut_of(all.w.to_i64(), all.h.to_i64(), n[0], n[1], n[2], n[3], n[4]) else { return [] }
+    let pixels = std.bytes.Bytes.new()
+    for row in y..y + h {
+        let from = ((row * all.w.to_i64() + x) * 4).to_u64()
+        pixels.push_bytes(all.pixels[from..from + (w * 4).to_u64()])
+    }
+    let part = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: pixels.into_vec() }
+    let less = LONGEST / std.num.max(w, h).to_f64()
+    if less < 1.0 { part = image.resize(part, std.num.max(1, (w.to_f64() * less).to_i64()).to_u32(), std.num.max(1, (h.to_f64() * less).to_i64()).to_u32())? }
+    image.png_encode(part)?
+}

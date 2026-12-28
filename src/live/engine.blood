@@ -1,0 +1,50 @@
+/// The browsers a live page can be shown by: which are there, and how each is started. Both speak the DevTools
+/// protocol, on the descriptors 3 and 4.
+namespace aimux.live
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Blood, Chrome }
+
+pub fn Kind.id(k: Kind) -> str { if k is .Blood { "blood" } else { "chrome" } }
+pub fn Kind.name(k: Kind) -> str { if k is .Blood { "Blood Browser" } else { "Chrome" } }
+pub fn Kind.other(k: Kind) -> Kind { if k is .Blood { .Chrome } else { .Blood } }
+
+pub fn kind_of(id: str) -> Option<Kind> {
+    match id { "blood" => .Some(.Blood), "chrome" => .Some(.Chrome), _ => .None }
+}
+
+/// The program, if it is installed. aimux never installs one. `chrome` is what `page_captures.browser` says.
+pub fn find(k: Kind, chrome: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if k is .Chrome { return aimux.captures.browser(chrome) }
+    if std.sys.which("blood-browser", .BinaryOnly) is .Some(path) { return .Some(path.clone()) }
+    // Where its installer puts it, for an aimux whose PATH is older than that.
+    let home = std.sys.Env.var("HOME") ?? ""
+    for dir in ["$home/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
+        if aimux.files.exists("$dir/blood-browser") { return .Some("$dir/blood-browser") }
+    }
+    .None
+}
+
+/// Which one to use: what was found out about this server first, then what the setting says.
+pub fn choose(setting: str, known: str, blood: bool, chrome: bool) -> Option<Kind> {
+    // Asked for by name, it is not replaced by another behind the user's back.
+    if known == "" && kind_of(setting) is .Some(k) { return if (if k is .Blood { blood } else { chrome }) { .Some(k) } else { .None } }
+    if kind_of(known) is .Some(k) && (if k is .Blood { blood } else { chrome }) { return .Some(k) }
+    if kind_of(setting) is .Some(k) && (if k is .Blood { blood } else { chrome }) { return .Some(k) }
+    if blood { .Some(.Blood) } else if chrome { .Some(.Chrome) } else { .None }
+}
+
+/// Its arguments, with a profile in `dir` and `scale` pixels to each of the page's.
+fn start_args(k: Kind, dir: str, scale: i64) -> Vec<str> {
+    if k is .Blood { return ["serve", "--cdp", "--remote-debugging-pipe", "--no-first-page", "--shared", "--user-data-dir=$dir"] }
+    let out = aimux.cdp.chrome_args(dir)
+    // Its moving pictures are of the size of the page in its own pixels, whatever a page is told of the screen.
+    out.push("--force-device-scale-factor=$scale")
+    out.push("about:blank")
+    out
+}
+
+/// Where the profiles of the live page are, readable by nobody else: what is typed in the pane stays signed in.
+pub fn profiles_dir() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("HOME") ?? "."}/.local/state/aimux-${aimux.paths.profile()}/live-page"
+}

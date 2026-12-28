@@ -69,12 +69,10 @@ pub fn no_browser() -> str { "No Chrome was found. Install Google Chrome, or nam
 
 struct NoPage { message: str }
 
-/// A conversation with the browser: JSON messages, each ended by a zero byte.
+/// A conversation with the browser that waits for each answer.
 struct Talk {
     child: std.sys.IoChild,
-    input: std.bytes.Bytes,
-    /// How much of `input` is known to have no end in it.
-    seen: u64 = 0,
+    input: aimux.cdp.Inbox,
     last: i64,
     until: u64,
 }
@@ -82,20 +80,13 @@ struct Talk {
 /// The next message, or `None` when `by` is past.
 priv fn Talk.next(mut t: Talk, by: u64) -> Option<std.json.Value> needs { std.sys.Clock } fails { NoPage } {
     loop {
-        let size = t.input.len()
-        while t.seen < size && t.input.view_of()[t.seen] != 0 { t.seen += 1 }
-        if t.seen < size {
-            let text = std.text.from_utf8_lossy(t.input.view_of()[0..t.seen])
-            t.input.consume(t.seen + 1)
-            t.seen = 0
-            return .Some(std.json.Value.parse(text) ?? .Null)
-        }
+        if t.input.next() is .Some(v) { return .Some(v.clone()) }
         let now = std.sys.Clock.now()
         if now >= t.until { fail NoPage { message: "the browser took too long" } }
         if now >= by { return .None }
         let got = true
         try {
-            got = t.child.read_stdout_within(mut t.input, std.num.min(by, t.until) - now)? > 0
+            got = t.child.read_stdout_within(mut t.input.bytes, std.num.min(by, t.until) - now)? > 0
         } catch {
             std.sys.IoError { kind, .. } => if !(kind is .TimedOut) { fail NoPage { message: "the browser cannot be read" } },
         }
@@ -106,18 +97,12 @@ priv fn Talk.next(mut t: Talk, by: u64) -> Option<std.json.Value> needs { std.sy
 /// Asks for something and waits for its answer. Events that come before are let go.
 priv fn Talk.ask(mut t: Talk, session: str, method: str, params: str) -> std.json.Value needs { std.sys.Clock } fails { NoPage } {
     t.last += 1
-    let o = aimux.ipc.Obj.new()
-    o.number("id", t.last)
-    o.text("method", method)
-    o.raw("params", params)
-    if session != "" { o.text("sessionId", session) }
-    let out = std.bytes.of_str(o.finish())
-    out.push(0)
-    try { t.child.write_all(out.view_of())? } catch { std.sys.IoError { .. } => fail NoPage { message: "the browser does not listen" } }
+    let out = aimux.cdp.question(t.last, session, method, params)
+    try { t.child.write_all(out)? } catch { std.sys.IoError { .. } => fail NoPage { message: "the browser does not listen" } }
     loop {
         let v = t.next(t.until)? ?? { continue }
         if aimux.json.get_num(v, "id") != .Some(t.last.to_f64()) { continue }
-        if aimux.json.get_text(aimux.json.get(v, "error"), "message") is .Some(why) { fail NoPage { message: spoken(why) } }
+        if aimux.cdp.refusal(v) is .Some(why) { fail NoPage { message: spoken(why) } }
         return aimux.json.get(v, "result").clone()
     }
 }
@@ -135,17 +120,13 @@ pub fn take_page(program: str, url: str, sizes: Vec<Size>) -> Result<Vec<str>, s
     cmd.args.push("exec \"$$@\" 3<&0 4>&1 </dev/null >/dev/null 2>&1")
     cmd.args.push("sh")
     cmd.args.push(program.clone())
-    for a in [
-        "--headless=new", "--remote-debugging-pipe", "--user-data-dir=$dir", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
-        "--password-store=basic", "--disable-extensions", "--disable-sync", "--disable-background-networking", "--disable-component-update",
-        "--mute-audio", "--hide-scrollbars",
-    ] { cmd.args.push(a.clone()) }
+    for a in aimux.cdp.chrome_args(dir) { cmd.args.push(a.clone()) }
     // The certificate a dev server makes for itself is nobody's to vouch for.
     if aimux.picker.local_port(url) is .Some(_) { cmd.args.push("--ignore-certificate-errors") }
     cmd.args.push("about:blank")
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { kind, .. } => return .Err("the browser does not start: ${aimux.files.why(kind)}") }
-    let t = Talk { child: move child, input: std.bytes.Bytes.new(), last: 0, until: std.sys.Clock.now() + ALL_NS }
+    let t = Talk { child: move child, input: aimux.cdp.Inbox.new(), last: 0, until: std.sys.Clock.now() + ALL_NS }
     let out: Vec<str> = []
     let problem = try { t.shoot(url, sizes, mut out)?; "" } catch { NoPage { message } => message }
     t.until = std.sys.Clock.now() + 2000 * MS
@@ -183,11 +164,11 @@ priv fn Talk.shoot(mut t: Talk, url: str, sizes: Vec<Size>, mut out: Vec<str>) n
             let v = t.next(by)? ?? { break }
             let what = aimux.json.get_text(v, "method") ?? ""
             if what == "Page.loadEventFired" { break }
-            if what == "Page.javascriptDialogOpening" { let _ = t.ask(session, "Page.handleJavaScriptDialog", "{\"accept\":false}")? }
+            if what == "Page.javascriptDialogOpening" { let _ = t.ask(session, "Page.handleJavaScriptDialog", aimux.cdp.dismissal(v))? }
         }
         let rested = std.sys.Clock.now() + REST_NS
         while t.next(rested)? is .Some(v) {
-            if aimux.json.get_text(v, "method") == .Some("Page.javascriptDialogOpening") { let _ = t.ask(session, "Page.handleJavaScriptDialog", "{\"accept\":false}")? }
+            if aimux.json.get_text(v, "method") == .Some("Page.javascriptDialogOpening") { let _ = t.ask(session, "Page.handleJavaScriptDialog", aimux.cdp.dismissal(v))? }
         }
         let shot = aimux.json.get_text(t.ask(session, "Page.captureScreenshot", "{\"format\":\"png\"}")?, "data") ?? ""
         let bytes = std.enc.base64_decode_vec(std.bytes.of_str(shot).view_of(), .Standard) ?? { fail NoPage { message: "the browser gave no picture" } }

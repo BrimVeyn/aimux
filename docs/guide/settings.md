@@ -85,7 +85,8 @@ empty turns it off.
 **Pictures in the conversation** (`captures.conversation`) shows what Claude's tools answered between the lines
 of its classic screen, and is on; it takes the Claude Code hooks.
 **Page sizes** (`page_captures.sizes`) and **Browser for pages** (`page_captures.browser`) are for
-[web pages at three sizes](sharing-images.md#a-web-page-at-three-sizes).
+[web pages at three sizes](sharing-images.md#a-web-page-at-three-sizes) and the [live page](live-page.md), and
+**Browser of the live page** (`live_page.engine`) for the latter.
 See [Sharing images](sharing-images.md).
 
 ## New workspaces

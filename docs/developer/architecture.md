@@ -29,6 +29,20 @@ nothing and waits for nothing. It writes a line per press to its stdout, and end
 when the UI is gone for whatever reason. macOS lets any number of programs register one combination, so a locked
 file in `~/.local/state/aimux/` settles which aimux has it. What follows a press is what `aimux capture` starts.
 
+The [live page](../guide/live-page.md) has a helper of the same kind, `aimux live-helper`. It has the browsers and
+does all that takes time with what they send, so that neither drawing nor a key ever waits for one:
+
+- It is the UI's child and not the daemon's: a page is only drawn for whoever looks, its pictures would pass
+  through one process more, and the daemon has one thread and outlives the UI, where a browser must not.
+- It speaks DevTools (`src/cdp`, shared with the pictures of pages) over a pipe, so there is no port and no token, and
+  a browser ends with its pipe even when everything else was killed. Blood Browser and Chrome take the same messages.
+- The browser sends a picture when something changed (`Page.startScreencast`) and none otherwise. The next one is asked for
+  once the UI has drawn the last, and 45 ms after it: a slow terminal gets fewer, never a queue.
+- A picture is written to a file, of which the terminal gets the path (`t=t`): 300 bytes a frame. A terminal that cannot
+  read it, as over ssh, gets the PNG itself.
+- `extension/pick.js` and `extension/source.js` do the pointing, the first in a JavaScript world apart from the page's.
+- `tend_live` in `ui/live.blood` compares what is on screen with what the helper was told, and tells it the difference.
+
 They talk over Unix sockets in the [runtime directory](../reference/runtime-paths.md), which belongs to
 one profile and one user. Two profiles share nothing.
 
@@ -47,6 +61,8 @@ The code is under `src/`:
 | `hooks/`                            | Claude Code's hooks, naming tabs and branches                 |
 | `picker/`                            | The browser extension's door, and what a page may say         |
 | `ready/`                            | What each turn of an assistant changed                        |
+| `cdp/`                              | The DevTools protocol, for whatever drives a browser          |
+| `live/`                             | The live page's helper: browsers, pictures, pointing          |
 | `servers/`                          | The ports the tabs' programs listen on, and what they speak   |
 | `shortcut/`                         | The capture shortcut of macOS: its notation, and the helper   |
 | `tm/`                               | The terminal manager                                          |

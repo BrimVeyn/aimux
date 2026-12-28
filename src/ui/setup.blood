@@ -9,6 +9,8 @@ pub enum SetupAction {
     /// Starts the dev servers, or stops them.
     Toggle,
     OpenServer,
+    /// Opens the live page, or closes it.
+    Page,
 }
 
 priv struct Button {
@@ -219,6 +221,7 @@ priv fn Ui.draw_run(mut u: Ui, r: aimux.state.Rect, project: str, workspace: str
         if found.len() > 0 {
             // With several it asks which; a longer word would cost Stop its own.
             buttons.push(Button { icon: ":${found[0].port}${if found.len() > 1 { "+" } else { "" }}", action: .OpenServer, ink: p.accent })
+            buttons.push(Button { icon: "◨", word: "Page", action: .Page, ink: p.text })
         }
     } else if script {
         buttons.push(Button { icon: "▶", word: "Start", action: .Toggle, ink: p.primary })

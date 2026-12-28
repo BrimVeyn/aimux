@@ -85,3 +85,68 @@ aimux tab close --project smoke "$tab" >/dev/null || fail "tab close"
 said=$(aimux restart-terminal-manager) || fail "restart-terminal-manager" "$said"
 case $said in *"pid $manager"*) ;; *) fail "restart-terminal-manager did not find pid $manager" "$said" ;; esac
 ok "the terminal manager restarts"
+
+# The live page's helper, with a made-up browser: one that shows a pixel, asks a question and crashes once.
+cat >"$root/bin/made-up-browser" <<'BROWSER'
+#!/bin/sh
+# Speaks the DevTools protocol on 3 and 4: messages that end with a zero.
+say() { printf '%s\0' "$1" >&4; }
+event() { say "{\"method\":\"$1\",\"sessionId\":\"s\",\"params\":$2}"; }
+crashed=$HOME/crashed
+while asked=$(dd bs=65536 count=1 <&3 2>/dev/null | tr '\0' '\n') && [ -n "$asked" ]; do
+  printf '%s\n' "$asked" >>"$HOME/asked"
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\).*/\1/p')
+    case $line in
+      *'"Target.createTarget"'*) say "{\"id\":$id,\"result\":{\"targetId\":\"t$id\"}}" ;;
+      *'"Target.attachToTarget"'*) say "{\"id\":$id,\"result\":{\"sessionId\":\"s\"}}" ;;
+      *'"Page.navigate"'*)
+        say "{\"id\":$id,\"sessionId\":\"s\",\"result\":{\"frameId\":\"f\"}}"
+        event Page.frameNavigated '{"frame":{"id":"f","url":"http://localhost:5173/"}}'
+        ;;
+      *'"Page.startScreencast"'*)
+        say "{\"id\":$id,\"sessionId\":\"s\",\"result\":{}}"
+        event Page.screencastFrame '{"sessionId":1,"data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}'
+        if [ ! -e "$crashed" ]; then
+          : >"$crashed"
+          event Page.javascriptDialogOpening '{"type":"alert","message":"made up"}'
+          event Inspector.targetCrashed '{}'
+        fi
+        ;;
+      *'"Browser.close"'*) exit 0 ;;
+      *) say "{\"id\":$id,\"result\":{}}" ;;
+    esac
+  done <<LINES
+$asked
+LINES
+done
+BROWSER
+chmod +x "$root/bin/made-up-browser"
+order="{\"do\":\"open\",\"page\":\"w\",\"engine\":\"chrome\",\"program\":\"$root/bin/made-up-browser\",\"url\":\"http://localhost:5173/\",\"width\":400,\"height\":300,\"scale\":1,\"mostWidth\":400,\"mostHeight\":300}"
+# It ends with its stdin, as when the interface does.
+{ printf '%s\n' "$order"; while [ ! -e "$root/enough" ]; do sleep 0.1; done; } |
+  env -i PATH="$PATH" HOME="$root/home" XDG_RUNTIME_DIR="$root/run" TMPDIR="$root/run" AIMUX_PROFILE=smoke \
+    "$binary" live-helper "$root" >"$root/said" 2>"$root/errors" &
+helper=$!
+says() {
+  tries=0
+  while [ "$(grep -c "\"what\":\"$1\"" "$root/said")" -lt "$2" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || fail "the live page never said '$1' $2 time(s)" "$(cat "$root/said" "$root/errors")"
+    sleep 0.1
+  done
+}
+says frame 1
+picture=$(sed -n 's/.*"path":"\([^"]*\)".*/\1/p' "$root/said" | head -n 1)
+[ -s "$picture" ] || fail "the live page's picture is not at $picture"
+says dialog 1
+says crashed 1
+says frame 2
+grep -q '"Page.handleJavaScriptDialog"' "$root/home/asked" || fail "the page's question was never answered"
+ok "the live page shows, and opens again after a crash"
+: >"$root/enough"
+wait "$helper" || fail "the live page's helper ended badly" "$(cat "$root/errors")"
+left=$(ps -A -o pid= -o command= | awk -v b="$root/bin/made-up-browser" '$3 == b') || :
+[ -z "$left" ] || fail "the live page left its browser" "$left"
+[ ! -e "$picture" ] || fail "the live page left its pictures"
+ok "and leaves no browser behind"

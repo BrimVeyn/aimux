@@ -9,6 +9,7 @@ priv fn Ui.mode_name(u: Ui) -> str {
     if u.modal_focus() { return if u.app.modal.kind.is_plain() { "MODAL" } else { "EDIT" } }
     match u.app.focus {
         .Insert => "INSERT",
+        .Page => if u.live_at() is .Some(i) && u.live.pages[i].pointing { "POINT" } else { "PAGE" },
         .Git => "GIT",
         .Log => "LOG",
         .Settings => "SET",
@@ -20,7 +21,7 @@ priv fn Ui.mode_ink(u: Ui) -> aimux.theme.Ink {
     let p = u.palette()
     if u.modal_focus() { return p.warning }
     match u.app.focus {
-        .Insert => p.primary,
+        .Insert | .Page => p.primary,
         .Git | .Log => p.success,
         .Settings => p.secondary,
         _ => p.text,
