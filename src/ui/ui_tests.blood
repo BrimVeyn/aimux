@@ -65,7 +65,7 @@ test "a commit message is read whatever comes around it" {
 test "pages are listed in runs and compared one by one" {
     assert runs_of([2, 3, 4, 7]) == "2–4, 7"
     assert runs_of([]) == ""
-    assert differing(["a", "b"], ["a", "c", "d"]) == [2u64, 3]
+    assert differing([1, 2], [1, 3, 4]) == [2u64, 3]
 }
 
 test "sizes read like sizes" {

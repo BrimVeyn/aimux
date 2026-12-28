@@ -16,19 +16,49 @@ pub struct Diff {
     /// Bytes on both sides, for what is not shown as text.
     pub size_before: u64 = 0,
     pub size_after: u64 = 0,
-    /// Both sides of an image or a PDF, in base64; read them with `bytes_before` and `bytes_after`.
-    pub before: Option<str> = .None,
-    pub after: Option<str> = .None,
+    /// Where both sides of an image or a PDF are.
+    pub before: Option<Side> = .None,
+    pub after: Option<Side> = .None,
 }
 
-priv fn decoded(s: Option<str>) -> Option<Vec<u8>> {
-    let .Some(text) = s else { return .None }
-    (try std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard))
+/// One side of an image or a PDF. The contents are read by whoever draws them, with `read`: here they would be
+/// copied from hand to hand.
+@derive(std.Json, Eq, Show)
+pub struct Side {
+    pub repo: str,
+    /// The object's name in git; empty for the file on the disk.
+    pub object: str = "",
+    /// From the top of the repository.
+    pub path: str,
+    pub size: u64,
+    /// Of a file on the disk: another one when it was written since.
+    pub stamp: str = "",
 }
 
-pub fn Diff.bytes_before(d: Diff) -> Option<Vec<u8>> { decoded(d.before) }
+/// The same name is the same contents.
+pub fn Side.name(s: Side) -> str { if s.object != "" { s.object.clone() } else { "${s.repo}/${s.path} ${s.stamp}" } }
 
-pub fn Diff.bytes_after(d: Diff) -> Option<Vec<u8>> { decoded(d.after) }
+pub fn Side.read(s: Side) -> Option<std.bytes.Bytes> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if s.object != "" { return aimux.proc.run_bytes(reading(s.repo, ["cat-file", "blob", s.object.clone()]), byte_limit(s.path), PATIENCE_MS) }
+    read_inside(s.repo, s.path, byte_limit(s.path))
+}
+
+/// The regular file at a path of the repository, links followed as long as they stay inside: a link may lead to
+/// anything the user can read.
+priv fn inside(repo: str, path: str) -> Option<(str, std.sys.Stat)> needs { std.sys.Fs } {
+    try {
+        let top = std.sys.Fs.resolve(repo)?
+        let real = std.sys.Fs.resolve("$repo/$path")?
+        if !real.starts_with(if top.ends_with("/") { top } else { "$top/" }) { return .None }
+        let s = std.sys.Fs.lstat(real)?
+        if s.kind is .File { .Some((real, s)) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+pub fn read_inside(repo: str, path: str, most: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let .Some((real, _)) = inside(repo, path) else { return .None }
+    (try std.sys.Fs.read_regular_bounded_nofollow(real, most))
+}
 
 /// The extension in lower case, empty when there is none.
 priv fn extension(path: str) -> str {
@@ -60,7 +90,7 @@ pub fn image_label(path: str) -> str {
 
 /// The most bytes of a file that are read to be shown.
 pub fn byte_limit(path: str) -> u64 {
-    if is_pdf(path) { MAX_PDF_BYTES } else if image_type(path) is .Some(_) { MAX_DIFF_BYTES } else { MAX_TEXT_BYTES }
+    if is_pdf(path) { MAX_PDF_BYTES } else if image_type(path) is .Some(_) { MAX_IMAGE_BYTES } else { MAX_TEXT_BYTES }
 }
 
 /// Of a longer diff only so much is read: nobody scrolls further, and git is stopped there.
@@ -73,22 +103,43 @@ priv fn size_in(cwd: str, ref: str, path: str) -> u64 needs { std.sys.Process, s
     std.num.parse_u64(ask(cwd, ["cat-file", "-s", "$ref:$path"]) ?? "0") ?? 0
 }
 
-/// The size of a regular file, links followed.
-priv fn size_on_disk(path: str) -> Option<u64> needs { std.sys.Fs } {
-    try {
-        let real = std.sys.Fs.resolve(path)?
-        let s = std.sys.Fs.stat(real)?
-        if s.kind is .File { .Some(s.len) } else { .None }
-    } catch { std.sys.IoError { .. } => .None }
+/// What a commit has at a path: `Link` for what is not a file there.
+priv enum There { Nothing, Link, File { side: Side } }
+
+priv fn in_commit(cwd: str, ref: str, path: str) -> There needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    // `mode type object   size<tab>path`
+    let said = ask(cwd, [LITERAL, "ls-tree", "-l", "-z", "--full-tree", ref.clone(), "--", path.clone()]) ?? { return .Nothing }
+    let head = said.split("\t").get_cloned(0) ?? ""
+    let words = head.split(" ").filter { w => w != "" }
+    if words.len() != 4 || words[1] == "tree" { return .Nothing }
+    if !words[0].starts_with("100") { return .Link }
+    .File { side: Side { repo: cwd.clone(), object: words[2].clone(), path: path.clone(), size: std.num.parse_u64(words[3]) ?? 0 } }
 }
 
-priv fn read_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
-    (try std.sys.Fs.read_regular_bounded(path, MAX_PDF_BYTES))
+priv fn on_disk(cwd: str, path: str) -> There needs { std.sys.Fs } {
+    if inside(cwd, path) is .Some((_, s)) {
+        return .File { side: Side { repo: cwd.clone(), path: path.clone(), size: s.len, stamp: "${s.inode} ${s.modified.ns} ${s.changed.ns} ${s.len}" } }
+    }
+    if at_path("$cwd/$path") is .Some(s) && s.kind is .Symlink { .Link } else { .Nothing }
 }
 
-priv fn encoded(bytes: Option<std.bytes.Bytes>) -> Option<str> {
-    let .Some(b) = bytes else { return .None }
-    .Some(std.enc.base64_str(b.view_of(), .Standard))
+/// Both sides of an image or a PDF. `false` when one is a link git compares by where it leads.
+priv fn sides(mut d: Diff, cwd: str, file: FileChange, kind: DiffKind, ref: str, old: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if kind != .New {
+        match in_commit(cwd, ref, old) { .Link => return false, .Nothing => {}, .File { side } => d.before = .Some(side.clone()) }
+    }
+    if kind != .Deleted {
+        match on_disk(cwd, file.path) { .Link => { d.before = .None; return false }, .Nothing => {}, .File { side } => d.after = .Some(side.clone()) }
+    }
+    d.size_before = if d.before is .Some(b) { b.size } else { 0 }
+    d.size_after = if d.after is .Some(a) { a.size } else { 0 }
+    let limit = byte_limit(file.path)
+    if d.size_before > limit || d.size_after > limit {
+        d.before = .None
+        d.after = .None
+        d.kind = .TooLarge
+    } else { d.kind = if is_pdf(file.path) { .Pdf } else { .Image } }
+    true
 }
 
 priv enum Found { Nothing, Binary, Text { text: str, cut: bool } }
@@ -126,27 +177,18 @@ pub fn diff(cwd: str, file: FileChange, head_offset: i64, compare_ref: str) -> D
     } else if file.status == "D" { .Deleted } else { .Modified }
     let ref = if compare_ref.len() > 0 { compare_ref.clone() } else if head_offset > 0 { "HEAD~$head_offset" } else { "HEAD" }
     let old = file.renamed_from.clone() ?? file.path.clone()
-    let on_disk = "$cwd/${file.path}"
     let d = Diff { path: file.path.clone(), old_path: file.renamed_from.clone(), kind }
     if file.is_folder() {
         d.kind = .Folder
         return d
     }
     let limit = byte_limit(file.path)
-    let bytes = is_pdf(file.path) || image_type(file.path) is .Some(_)
+    if (is_pdf(file.path) || image_type(file.path) is .Some(_)) && sides(mut d, cwd, file, kind, ref, old) { return d }
     // The state told the size of the larger side already, when it counted the lines.
-    if kind != .New && (bytes || !file.counted) { d.size_before = size_in(cwd, ref, old) } else if file.size > limit { d.size_before = file.size }
-    if kind != .Deleted { d.size_after = if bytes { size_on_disk(on_disk) ?? 0 } else { size_of_text(on_disk) } }
+    if kind != .New && !file.counted { d.size_before = size_in(cwd, ref, old) } else if file.size > limit { d.size_before = file.size }
+    if kind != .Deleted { d.size_after = size_of_text("$cwd/${file.path}") }
     if d.size_before > limit || d.size_after > limit {
         d.kind = .TooLarge
-        return d
-    }
-    if bytes {
-        d.kind = if is_pdf(file.path) { .Pdf } else { .Image }
-        if d.size_before > 0 {
-            d.before = encoded(aimux.proc.run_bytes(["git", "-C", cwd.clone(), "cat-file", "blob", "$ref:$old"], limit))
-        }
-        if kind != .Deleted { d.after = encoded(read_bytes(on_disk)) }
         return d
     }
     let large = std.num.max(file.size, std.num.max(d.size_before, d.size_after)) > WHOLE_BYTES

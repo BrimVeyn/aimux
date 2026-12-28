@@ -190,7 +190,7 @@ pub fn run(version: str) -> u8 needs {
 }
 
 priv fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker, stopped: std.sync.Atomic<u64>)
-    needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net, terminal.TermWakeSys }
+    needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Unix, std.sys.Net, std.tasks.Tasks, terminal.TermWakeSys }
 {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
@@ -320,6 +320,7 @@ priv fn turn_until_done(
                         u.fit(h.size())
                         terminal.redraw(mut u.canvas.grid, mut encoder)
                         u.pictures.lost()
+                        u.media.lost()
                         if code != 0 { u.toast(.Error, "editor exited with code $code") }
                         dirty = true
                     }
@@ -335,6 +336,7 @@ priv fn turn_until_done(
                 u.pictures.begin()
                 u.draw()
                 let (before, after) = u.settle_pictures()
+                if before != "" || after != "" { let _ = h.write(std.bytes.of_str(u.media.rest())) }
                 // The terminal would scroll the pictures placed on it along with the text.
                 encoder.hard_scroll = u.pictures.placed.len() == 0 && !u.media.pictures.any({ p => p.at is .Some(_) })
                 u.look_at_log()
@@ -353,11 +355,17 @@ priv fn turn_until_done(
             if u.todo.len() == 0 { break }
         }
         if ending is .Some(_) { break }
+        if u.media.parcels.len() > 0 {
+            let (part, whole) = u.media.next_part()
+            let _ = h.write(std.bytes.of_str(part))
+            if whole { dirty = true; hurry = true }
+        }
 
         let due = u.next_due(wire)
         if settle_at is .Some(t) { due = std.num.min(due, t) }
         if !palette_heard && palette_by > u.now { due = std.num.min(due, palette_by) }
-        if dirty { due = std.num.min(due, drawn_at + FRAME_MS) }
+        if dirty { due = std.num.min(due, if hurry { u.now } else { drawn_at + FRAME_MS }) }
+        if u.media.parcels.len() > 0 { due = u.now }
         if u.usage_on() { due = std.num.min(due, if watch.busy() { u.now + ASKING_MS } else { watch.next_due() }) }
         let wait = if due == FAR { -1 } else { std.num.max(0, due - aimux.ids.now_ms()) * 1000000 }
         let fd = if wire.client is .Some(c) { c.fd() } else { -1 }
@@ -366,7 +374,7 @@ priv fn turn_until_done(
         if ready < 0 && ready != 0 - std.os.EINTR { ending = .Some(.Quit); break }
         if ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED) != 0 {
             u.fit(h.size())
-            if ready & terminal.WAIT_RESUMED != 0 { terminal.redraw(mut u.canvas.grid, mut encoder); u.pictures.lost() }
+            if ready & terminal.WAIT_RESUMED != 0 { terminal.redraw(mut u.canvas.grid, mut encoder); u.pictures.lost(); u.media.lost() }
             dirty = true
             hurry = true
         }
@@ -392,6 +400,7 @@ priv fn turn_until_done(
                 .Ok(a) => {
                     // The folder of captures is looked at all day long, mostly for nothing.
                     let news = !(a is .Captures { seen, .. } && seen.found is .None)
+                    if a is .Drawn { .. } { hurry = true }
                     u.take_or_connect(mut wire, move a)
                     if news { dirty = true }
                 }

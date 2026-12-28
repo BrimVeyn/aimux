@@ -36,7 +36,8 @@ pub struct Movie {
 /// What one cell of the grid shows.
 struct Tile {
     pub picture: str,
-    pub source: Source,
+    pub path: str,
+    pub film: bool = false,
     pub mark: str = "",
     pub caption: str,
     pub right: str = "",
@@ -91,7 +92,8 @@ priv fn Ui.pick_captures(mut u: Ui) {
 }
 
 fn Ui.close_captures(mut u: Ui) {
-    u.media.drop(SHOWN)
+    // Its frames go; the captures are there again when it opens the next time.
+    if u.share.movie is .Some(_) { u.media.drop(SHOWN) }
     u.app.close_modal()
     if u.share.movie.take() is .Some(m) {
         u.todo.push(.StopMovie { number: m.number })
@@ -273,8 +275,10 @@ priv fn Ui.draw_grid(mut u: Ui, r: aimux.state.Rect, tiles: Vec<Tile>) {
         u.canvas.line(cell.x + 1, y, cell.w - 2, Line { bits: [bit(cut("$mark${tiles[n].caption}", room), ink)], right: [bit(tiles[n].right, if on { p.on_primary } else { p.muted })] })
         u.canvas.spot(cell, .Option { index: n })
         if tile_h > 1 {
-            u.want_picture(tiles[n].picture, tiles[n].source)
-            u.place_picture(tiles[n].picture, area(cell.x + 1, cell.y, cell.w - 2, cell.h - 1), true)
+            let to = area(cell.x + 1, cell.y, cell.w - 2, cell.h - 1)
+            let room = u.media.pixels(to)
+            u.want_picture(tiles[n].picture, room, .Small { path: tiles[n].path.clone(), film: tiles[n].film, room })
+            u.place_picture(tiles[n].picture, to, true)
         }
     }
     let bar = scroll_bar(r.h, rows * tile_h, top * tile_h)
@@ -306,7 +310,7 @@ fn Ui.draw_captures(mut u: Ui) {
     for c in g.all {
         let film = c.kind is .Recording
         tiles.push(Tile {
-            picture: "$SHOWN${c.path}|${c.at}", source: .Small { path: c.path.clone(), film }, mark: if g.chosen.contains(c.path) { "✓" } else { "" },
+            picture: "$SHOWN${c.path}|${c.at}", path: c.path.clone(), film, mark: if g.chosen.contains(c.path) { "✓" } else { "" },
             caption: if u.media.draws { age(c.at / 1000, u.now) } else { aimux.captures.spoken(aimux.state.last_part(c.path)) }, right: if film { "▶ recording" } else if c.tab != "" { "assistant" } else { "" },
         })
     }
@@ -338,7 +342,7 @@ fn Ui.draw_recording(mut u: Ui) {
     let tiles: Vec<Tile> = []
     for f in m.frames {
         let is_out = m.dropped.contains(f.path)
-        tiles.push(Tile { picture: "$SHOWN${f.path}", source: .Small { path: f.path.clone(), film: false }, mark: if is_out { "✗" } else { "✓" }, caption: aimux.captures.clock(f.at), is_out })
+        tiles.push(Tile { picture: "$SHOWN${f.path}", path: f.path.clone(), mark: if is_out { "✗" } else { "✓" }, caption: aimux.captures.clock(f.at), is_out })
     }
     let r = u.grid_panel(m.name, "${n - m.dropped.len()} of $n frames · ${aimux.captures.clock(m.film.length_ms)}")
     let typing = u.app.modal.stage == "note"

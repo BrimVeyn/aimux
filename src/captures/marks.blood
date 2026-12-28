@@ -133,7 +133,7 @@ pub fn read_picture(path: str) -> Option<image.Image> needs { std.sys.Fs, std.sy
     let made: Option<image.Image> = try image.decode(bytes.view_of(), caps)
     if made is .Some(p) { return .Some(p) }
     let copy = new_path("copy", ".png")
-    if !as_png(path, copy, 0) { return .None }
+    if !as_png(path, copy, 0, false) { return .None }
     let again: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(copy, 134217728)
     std.sys.Fs.remove(copy) ?? ()
     let png = again ?? { return .None }

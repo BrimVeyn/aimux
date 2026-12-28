@@ -11,6 +11,8 @@ pub struct PageRow {
 const PICTURE_ROWS: u64 = 12
 
 const NOT_MADE: (i64, bool, bool) = (0, false, false)
+/// Names of the pictures here begin with it.
+const ON_PAGE: str = "page|"
 
 pub struct Page {
     /// The document it was made from; empty when it has to be made again.
@@ -19,11 +21,15 @@ pub struct Page {
     /// The long unchanged runs opened, by where they start.
     pub opened: Vec<u64> = [],
     pub rows: Vec<PageRow> = [],
+    /// The files its pictures are in, by their address in the document.
+    pub files: Map<str, str> = Map.new(),
     /// The pictures: their row, on the new side or not, and their address.
     pub art: Vec<(u64, bool, str)> = [],
     pub first: i64 = 0,
-    /// The width, side by side or not, everything opened or not.
+    /// The width of the room, side by side or not, everything opened or not.
     pub made_for: (i64, bool, bool) = NOT_MADE,
+    /// The rows left for it then.
+    pub room: i64 = 0,
     /// The theme the rows are in.
     pub theme: str = "",
 }
@@ -80,7 +86,7 @@ struct PageInks {
     rule: aimux.theme.Ink,
     item: aimux.theme.Ink,
     number: aimux.theme.Ink,
-    /// Pictures that can be shown.
+    /// Pictures that get room.
     ready: Vec<str> = [],
     image: aimux.theme.Ink,
     image_text: aimux.theme.Ink,
@@ -416,31 +422,32 @@ fn Ui.draw_page(mut u: Ui, r: aimux.state.Rect, key: str, path: str) {
         let entries: Vec<aimux.diff.Entry> = []
         if u.git.mode.docs.get_view_str(key) is .Some(d) { if d.patch is .Some(p) { entries = aimux.diff.compare_markdown(p) } }
         u.git.page = Page { key: key.clone(), entries: move entries }
-        u.want_page_pictures(path)
+        u.find_page_pictures(path)
     }
     let changes: u64 = 0
     for e in u.git.page.entries { if e.change != .Same { changes += 1 } }
     let summary = if changes == 0 { "no changes in the rendered document" } else if changes == 1 { "1 block changed" } else { "$changes blocks changed" }
     let i = u.page_inks()
-    i.ready = u.ready_pictures()
     u.canvas.line(r.x + 1, r.y, r.w - 2, Line { bits: [bit("rendered · $summary · ", i.code.muted), bit("r", i.code.primary), bit(" source", i.code.muted)] })
 
     let room = r.h - 1
     let all = u.git.mode.unfolded.contains_str(key)
     let look = "${u.themes.id} ${u.themes.light}"
-    // Its bar takes a column once the page is longer than the room.
-    for bar in [true, false] {
-        let wide = r.w - if bar { 1 } else { 0 }
-        let made = (wide, split, all)
-        if u.git.page.made_for != made || u.git.page.theme != look {
-            let (rows, first, art) = page_rows(i, u.git.page.entries, u.git.page.opened, all, split, wide)
+    let made = (r.w, split, all)
+    // Laid out once, and not at every frame.
+    if u.git.page.made_for != made || u.git.page.theme != look || u.git.page.room != room {
+        if u.media.draws { i.ready = u.git.page.files.keys_view().to_vec() }
+        // Its bar takes a column once the page is longer than the room.
+        for bar in [true, false] {
+            let (rows, first, art) = page_rows(i, u.git.page.entries, u.git.page.opened, all, split, r.w - if bar { 1 } else { 0 })
             u.git.page.rows = rows
             u.git.page.first = first
             u.git.page.art = art
-            u.git.page.made_for = made
-            u.git.page.theme = look.clone()
+            if u.git.page.rows.len().to_i64() > room { break }
         }
-        if u.git.page.rows.len().to_i64() > room { break }
+        u.git.page.made_for = made
+        u.git.page.theme = look.clone()
+        u.git.page.room = room
     }
     let total = u.git.page.rows.len().to_i64()
     u.git.last = std.num.max(0, total - room)
@@ -459,11 +466,17 @@ fn Ui.draw_page(mut u: Ui, r: aimux.state.Rect, key: str, path: str) {
     }
     for (row, new, src) in u.git.page.art.clone() {
         let y = row.to_i64() - u.git.top
-        // The terminal draws over the cells and clips nothing: one that sticks out is left out.
-        if y < 0 || y + PICTURE_ROWS.to_i64() > room { continue }
+        // Made a little before they are scrolled to; the others not at all.
+        if y < 0 - room || y > room * 2 { continue }
+        let .Some(file) = u.git.page.files.lookup_str(src) else { continue }
         let x = if new { left + 1 } else { 0 } + 2
         let w = (if new { wide - left - 1 } else if split { left } else { wide }) - 2
-        u.place_picture("page|$src", area(r.x + x, r.y + 1 + y, w, PICTURE_ROWS.to_i64()), true)
+        let to = area(r.x + x, r.y + 1 + y, w, PICTURE_ROWS.to_i64())
+        let pixels = u.media.pixels(to)
+        u.want_picture("$ON_PAGE$file", pixels, .File { repo: u.git.path.clone(), path: file.clone(), room: pixels })
+        // The terminal draws over the cells and clips nothing: one that sticks out is left out.
+        if y < 0 || y + PICTURE_ROWS.to_i64() > room { continue }
+        u.place_picture("$ON_PAGE$file", to, true)
     }
     if total > room {
         let pieces = scroll_bar(room, total, u.git.top)
@@ -471,26 +484,17 @@ fn Ui.draw_page(mut u: Ui, r: aimux.state.Rect, key: str, path: str) {
     }
 }
 
-priv fn Ui.want_page_pictures(mut u: Ui, path: str) {
-    let all: Vec<str> = []
+/// Which addresses are files of the repository. Whether they are there is seen when they are shown.
+priv fn Ui.find_page_pictures(mut u: Ui, path: str) {
+    let files: Map<str, str> = Map.new()
     for e in u.git.page.entries {
         for one in [e.old.clone(), e.new.clone()] {
-            if one is .Some(shown) && shown.kind == .Image { all.push(shown.src.clone()) }
+            let .Some(shown) = one else { continue }
+            if shown.kind != .Image || files.contains_str(shown.src) { continue }
+            if aimux.diff.image_path("", path, shown.src) is .Some(file) { files.insert(shown.src.clone(), file[1..file.len()].clone()) }
         }
     }
-    for src in all {
-        let .Some(file) = aimux.diff.image_path(u.git.path, path, src) else { continue }
-        u.want_picture("page|$src", .File { path: file.clone() })
-    }
-}
-
-/// The addresses of the pictures that were drawn.
-priv fn Ui.ready_pictures(u: Ui) -> Vec<str> {
-    let out: Vec<str> = []
-    for p in u.media.pictures {
-        if p.name.starts_with("page|") && p.drawing is .Some(d) && d is .Ready { .. } { out.push(p.name[5..p.name.len()].clone()) }
-    }
-    out
+    u.git.page.files = move files
 }
 
 pub fn Ui.open_page_fold(mut u: Ui, run: u64) {

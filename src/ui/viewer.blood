@@ -36,8 +36,6 @@ const CORNER: (i64, i64) = (0, 0)
 const NO_ROOM: aimux.state.Rect = aimux.state.Rect { x: 0, y: 0, w: 0, h: 0 }
 /// Pictures held for the panes and the viewer. Their keys begin with it.
 const VIEWED: str = "view:"
-/// As large as a whole high-density screen: a smaller copy would blur the text in it.
-const VIEW_SIDE: u64 = 4096
 
 /// The number of a mark on the picture is ` 1 `, about a pointer's reach.
 priv fn mark_width(n: u64) -> i64 { "$n".len().to_i64() + 2 }
@@ -121,7 +119,6 @@ priv fn Ui.comment_picture(mut u: Ui) {
         let all = u.share.gallery.all.filter { c => c.kind is .Picture }
         let path = u.share.gallery.all[at].path.clone()
         let tab = u.taker_of(u.share.gallery.all[at])
-        u.media.drop(SHOWN)
         u.viewer.from_gallery = true
         u.viewer.gallery_at = at
         u.viewer.note = ""
@@ -494,7 +491,8 @@ fn Ui.draw_viewer(mut u: Ui) {
         for i in 0..lines.len() { let _ = u.canvas.text(room.x, room.y + i.to_i64(), room.w, lines[i], p.muted, PLAIN) }
     } else {
         let key = "$VIEWED$path"
-        match u.held_picture(key, .Scaled { path: path.clone(), side: VIEW_SIDE }) {
+        let pixels = u.media.pixels(room)
+        match u.held_picture(key, pixels, .Small { path: path.clone(), film: false, room: pixels }) {
             .None => { let _ = u.canvas.text(room.x, room.y, room.w, "${u.spinner()} reading…", p.muted, PLAIN) }
             .Some(.Err(why)) => { let _ = u.canvas.text(room.x, room.y, room.w, why, p.warning, PLAIN) }
             .Some(.Ok((w, h))) => u.draw_marked(key, u.media.fit(area(room.x, room.y, std.num.min(room.w, 290), std.num.min(room.h, 290)), w, h, true), marks),

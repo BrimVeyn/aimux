@@ -240,7 +240,8 @@ pub fn Ui.hear_git(mut u: Ui, path: str, about: About, said: aimux.git.Answer) n
                 if u.git.mode.is_same(key, diff) { u.git.mode.gave_up(key); return }
                 let stale = if u.git.laid is .Some(l) { l.key == key } else { false }
                 if stale { u.git.laid = .None }
-                u.forget_pictures(key)
+                // Those of a document go by its path, and may have changed with it.
+                u.media.drop(ON_PAGE)
                 u.git.mode.set_diff(key, diff.clone())
             } else { u.git.mode.gave_up(key) }
         }
@@ -371,7 +372,7 @@ pub fn Ui.leave_git(mut u: Ui) {
     u.git.shown = ""
     u.git.laid = .None
     u.media.pages = .None
-    u.media.drop("")
+    u.media.drop(ON_PAGE)
     if elsewhere { u.reread_git() }
 }
 

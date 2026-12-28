@@ -36,6 +36,6 @@ test "patterns match names" {
 test "requests and answers survive the way to another process" {
     let r = Request.AddWorktree { repo: "/r", path: "/w", branch: "b", base: "main", refresh: true, copy: [".env"] }
     assert std.json.decode<Request>(std.json.encode(r))? == r
-    let a = Answer.Diff { diff: Diff { path: "a", kind: .New, text: "é\n", after: .Some("AA==") } }
+    let a = Answer.Diff { diff: Diff { path: "a", kind: .New, text: "é\n", after: .Some(Side { repo: "/r", path: "a", size: 1, stamp: "2 3" }) } }
     assert std.json.decode<Answer>(std.json.encode(a))? == a
 }

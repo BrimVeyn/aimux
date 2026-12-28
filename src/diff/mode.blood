@@ -155,7 +155,7 @@ priv fn GitMode.is_now(m: GitMode) -> bool { m.head_offset == 0 && !m.against_ba
 /// The diffs stay to be shown, but may no longer be true.
 priv fn GitMode.age_diffs(mut m: GitMode) {
     let bytes: u64 = 0
-    for d in m.docs.values_view() { bytes += d.diff.text.len() + (d.diff.before ?? "").len() + (d.diff.after ?? "").len() }
+    for d in m.docs.values_view() { bytes += d.diff.text.len() }
     if bytes > KEPT_BYTES { m.drop_diffs(); return }
     m.loading = Set.new()
     for k in m.docs.keys_view() { let _ = m.old.insert(k.clone()) }

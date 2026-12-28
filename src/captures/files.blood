@@ -212,8 +212,9 @@ pub fn is_common(bytes: [u8]) -> bool {
     starts(bytes, png) || starts(bytes, jpeg) || starts(bytes, gif)
 }
 
-/// A PNG of a picture in any format the machine can read, no side longer than `most` (0: any).
-pub fn as_png(from: str, to: str, most: u64) -> bool needs { std.sys.Process, std.sys.Env } {
+/// A PNG of a picture in any format the machine can read, no side longer than `most` (0: any). Of a `film`, which only
+/// one of them reads, its first picture.
+pub fn as_png(from: str, to: str, most: u64, film: bool) -> bool needs { std.sys.Process, std.sys.Env } {
     let ways: Vec<Vec<str>> = [["sips", "-s", "format", "png"], ["magick", "$from[0]"], ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", from.clone(), "-frames:v", "1"]]
     if most > 0 {
         ways[0].push("-Z")
@@ -226,8 +227,8 @@ pub fn as_png(from: str, to: str, most: u64) -> bool needs { std.sys.Process, st
     ways[0].push(from.clone())
     ways[0].push("--out")
     for w in mut ways { w.push(to.clone()) }
-    for argv in ways {
-        if aimux.proc.run_spec(aimux.proc.Spec { argv: argv.clone(), timeout_ms: 20000 }).ok() { return true }
+    for i in (if film { 2u64 } else { 0 })..ways.len() {
+        if aimux.proc.run_spec(aimux.proc.Spec { argv: ways[i].clone(), timeout_ms: 20000 }).ok() { return true }
     }
     false
 }
@@ -251,7 +252,7 @@ pub fn ready(path: str) -> Result<str, str>
     let common = is_common(bytes.view_of())
     if common && is_plain(path) { return .Ok(path.clone()) }
     let to = new_path("copy", if common { extension_of(bytes.view_of()) } else { ".png" })
-    let made = if common { try { let _ = std.sys.Fs.copy_file(path, to)?; true } catch { std.sys.IoError { .. } => false } } else { as_png(path, to, 0) }
+    let made = if common { try { let _ = std.sys.Fs.copy_file(path, to)?; true } catch { std.sys.IoError { .. } => false } } else { as_png(path, to, 0, false) }
     if !made { return .Err("${spoken(name)} could not be turned into a picture assistants read") }
     aimux.paths.chmod(to, 384)
     .Ok(to)

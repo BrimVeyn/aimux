@@ -9,26 +9,35 @@ const INLINE: str = "inline:"
 const OFFERED: str = "conversationPicturesOffered"
 /// Out of sight for this long, a picture is let go of; it is read again when it comes back.
 const INLINE_MS: i64 = 60000
-const INLINE_SIDE: u64 = 800
 const WIDEST: i64 = 60
 
 /// A picture asked for by its key, and what is known of it.
 pub struct Asked {
     pub key: str,
+    /// The pixels it was asked for, and whether there is more to it than was drawn.
+    pub room: (u64, u64),
+    pub reduced: bool = false,
     pub size: Option<(i64, i64)> = .None,
     pub why: str = "",
     pub seen_at: i64 = 0,
 }
 
-/// The size of a held picture. `None` while it is being read.
-fn Ui.held_picture(mut u: Ui, key: str, move source: Source) -> Option<Result<(i64, i64), str>> {
+/// The size of a held picture. `None` while it is being read. For a room that has grown it is read again, and shown as
+/// it is until then.
+fn Ui.held_picture(mut u: Ui, key: str, room: (u64, u64), move source: Source) -> Option<Result<(i64, i64), str>> {
     for i in 0..u.asked.len() {
         if u.asked[i].key != key { continue }
         u.asked[i].seen_at = u.now
+        let had = u.asked[i].room
+        if u.asked[i].reduced && room.0 * 10 > had.0 * 11 && room.1 * 10 > had.1 * 11 {
+            u.asked[i].room = room
+            u.asked[i].reduced = false
+            u.start(.Draw { name: key.clone(), source: source.clone() })
+        }
         if u.asked[i].size is .Some(s) { return .Some(.Ok(s)) }
         return if u.asked[i].why != "" { .Some(.Err(u.asked[i].why.clone())) } else { .None }
     }
-    u.asked.push(Asked { key: key.clone(), seen_at: u.now })
+    u.asked.push(Asked { key: key.clone(), room, seen_at: u.now })
     u.start(.Draw { name: key.clone(), source: move source })
     .None
 }
@@ -39,11 +48,12 @@ fn Ui.hear_held(mut u: Ui, key: str, drawing: Drawing) -> bool {
     for i in 0..u.asked.len() {
         if u.asked[i].key != key { continue }
         match drawing {
-            .Ready { data, width, height } => {
+            .Ready { data, width, height, real } => {
+                u.asked[i].reduced = (width, height) != real
                 u.asked[i].size = .Some((width, height))
                 hold_picture(mut u, key, data, width.to_u32(), height.to_u32())
             }
-            .Refused { reason } => u.asked[i].why = reason.clone(),
+            .Refused { reason } => if u.asked[i].size is .None { u.asked[i].why = reason.clone() },
         }
     }
     true
@@ -87,7 +97,8 @@ fn Ui.fill_rows(mut u: Ui, i: u64, screen: aimux.ipc.Screen, r: aimux.state.Rect
         let room = area(0, 0, std.num.min(WIDEST, r.w - left - 1), aimux.captures.ROWS.to_i64())
         if room.w < 4 { continue }
         let label = if !shown { "(a picture)" } else {
-            match u.held_picture(key, .Kept { tab: tab.clone(), session: u.app.tabs[i].session.clone(), id, side: INLINE_SIDE }) {
+            let pixels = u.media.pixels(area(0, 0, WIDEST, aimux.captures.ROWS.to_i64()))
+            match u.held_picture(key, pixels, .Kept { tab: tab.clone(), session: u.app.tabs[i].session.clone(), id, room: pixels }) {
                 .None => "",
                 .Some(.Err(why)) => "($why)",
                 .Some(.Ok((w, h))) => {

@@ -350,6 +350,7 @@ fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
     u.fetch_picture()
 
     let before = std.text.Builder.new()
+    for id in u.pictures.gone { u.media.parcels.retain { p => p.id != id || p.at > 0 } }
     for id in u.pictures.gone { before.push_str("\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\") }
     u.pictures.gone = []
     for id in std.mem.take(mut u.pictures.fresh) {
@@ -357,8 +358,11 @@ fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
             if h.id != id { continue }
             let raw = if h.format == "rgb" { "f=24" } else { "f=32" }
             let format = if h.format == "png" { "f=100" } else { "$raw,s=${h.width},v=${h.height}" }
+            let then = if h.rows > 0 { "\u{1b}_Ga=p,U=1,i=$id,c=${h.cols},r=${h.rows},q=2;\u{1b}\\" } else { "" }
+            // The cells of one drawn by placeholders fill whenever it comes.
+            if h.rows > 0 && h.data.len() > PART { u.media.parcels.push(Parcel { id, data: h.data.clone(), format, then }); continue }
             upload(mut before, h.data, id, format, false)
-            if h.rows > 0 { before.push_str("\u{1b}_Ga=p,U=1,i=$id,c=${h.cols},r=${h.rows},q=2;\u{1b}\\") }
+            before.push_str(then)
         }
     }
     let after = std.text.Builder.new()
@@ -476,7 +480,7 @@ fn Ui.picture_leftovers(u: Ui) -> str {
     let ids: Vec<u64> = u.media.gone.clone()
     for id in u.pictures.gone { ids.push(id) }
     for h in u.pictures.held { if h.id > 0 { ids.push(h.id) } }
-    for p in u.media.pictures { if p.id > 0 { ids.push(p.id) } }
+    for p in u.media.pictures { for id in [p.id, p.old] { if id > 0 { ids.push(id) } } }
     for id in ids { out.push_str(wrapped(u.media.tmux, "\u{1b}_Ga=d,d=I,i=$id,q=2;\u{1b}\\")) }
     if u.sprites is .Some(all) {
         for s in all { for n in 0..s.frames.len() { out.push_str("\u{1b}_Ga=d,d=I,i=${s.first + n},q=2;\u{1b}\\") } }
