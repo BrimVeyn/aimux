@@ -48,6 +48,7 @@ pub struct Git {
     pub turn: u64 = 0,
     pub asking: bool = false,
     pub ask_at: i64 = 0,
+    pub asked_at: i64 = 0,
     pub wait: i64 = 0,
     /// The list was read at least once, so a passing failure does not wipe it.
     pub known: bool = false,
@@ -134,7 +135,9 @@ pub fn Ui.look_at_git(mut u: Ui) {
         let compare = if u.git.mode.against_base { u.git.base.clone() } else { "" }
         u.ask(.Status { turn: u.git.turn }, .Status {
             project: path.clone(), repos: u.git.repos.clone(), head_offset: u.git.mode.head_offset, compare_ref: compare,
+            known: u.git.mode.files.clone(), quick: !u.git.known && u.git.mode.files.len() == 0,
         })
+        u.git.asked_at = u.now
     }
     if !u.git.pull_busy && u.now >= u.git.pull_at {
         u.git.pull_busy = true
@@ -270,7 +273,7 @@ pub fn Ui.hear_git(mut u: Ui, path: str, about: About, said: aimux.git.Answer) n
             if !here { return }
             u.git.mode.message = ""
             if said is .Failed { message } { u.git.mode.message = message.clone() } else {
-                if file != "" { u.git.mode.forget_path(file) } else { for f in u.git.mode.files.clone() { u.git.mode.forget_path(f.path) } }
+                if file != "" { u.git.mode.forget_path(file) } else { u.git.mode.forget_all() }
             }
             u.reread_git()
         }
@@ -307,12 +310,12 @@ priv fn Ui.hear_status(mut u: Ui, said: aimux.git.Answer) {
     if said is .Status { result } {
         match result {
             .Got { status } => {
-                let before = u.git.mode.files.clone()
-                u.git.mode.refresh(status)
-                if u.git.mode.files != before { u.git.laid = .None; u.tree_moved(); if u.git.known || !u.git.measured { u.measure_now() } }
+                if u.git.mode.refresh(status) { u.git.laid = .None; u.tree_moved(); if u.git.known || !u.git.measured { u.measure_now() } }
                 u.git.known = true
-                u.git.wait = POLL
-                u.git.ask_at = u.now + POLL
+                // Counted next, at once. A repository that takes long is not asked all the time.
+                let counted = !(status.files.any { f => !f.counted })
+                u.git.wait = if counted { std.num.clamp((u.now - u.git.asked_at) * 4, POLL, POLL_MOST) } else { 0 }
+                u.git.ask_at = u.now + u.git.wait
                 return
             }
             .OutOfRange { max_offset } => {
@@ -393,6 +396,18 @@ priv fn cwd_of(f: aimux.git.FileChange, path: str) -> str { if f.repo == "" { pa
 
 priv fn after_unstage(f: aimux.git.FileChange) -> str { if f.status == "A" { "untracked" } else { "unstaged" } }
 
+/// The repositories with files of a section, or of any but the staged one, and their paths.
+priv fn Ui.by_repo(u: Ui, section: str) -> Vec<(str, Vec<str>)> {
+    let out: Vec<(str, Vec<str>)> = []
+    for f in u.git.mode.files {
+        if if section == "" { f.section == "staged" } else { f.section != section } { continue }
+        let cwd = cwd_of(f, u.git.path)
+        let at = out.find_index({ o => o.0 == cwd }) ?? { out.push((cwd, [])); out.len() - 1 }
+        out[at].1.push(f.path.clone())
+    }
+    out
+}
+
 /// Runs an action of git mode. Whether it was one.
 pub fn Ui.run_git(mut u: Ui, name: str, first: str) -> bool needs { Local } {
     let n = std.num.parse_i64(first) ?? 0
@@ -453,19 +468,14 @@ pub fn Ui.run_git(mut u: Ui, name: str, first: str) -> bool needs { Local } {
             if u.is_past() { return true }
             u.git.mode.pending_delete = ""
             if u.git.mode.files.len() == 0 { return true }
-            for f in u.git.mode.files.clone() { if f.section != "staged" { let _ = u.git.mode.move_file(f.path, f.section, "staged") } }
-            u.change(.Change { path: "" }, .StageAll { cwd: u.git.path.clone() })
+            for (cwd, _) in u.by_repo("") { u.change(.Change { path: "" }, .StageAll { cwd: cwd.clone() }) }
+            u.git.mode.move_all { f => if f.section == "staged" { .None } else { .Some("staged") } }
         }
         "git-unstage-all" => {
             if u.is_past() { return true }
             u.git.mode.pending_delete = ""
-            let paths: Vec<str> = []
-            for f in u.git.mode.files.clone() {
-                if f.section != "staged" { continue }
-                paths.push(f.path.clone())
-                let _ = u.git.mode.move_file(f.path, "staged", after_unstage(f))
-            }
-            if paths.len() > 0 { u.change(.Change { path: "" }, .Unstage { cwd: u.git.path.clone(), paths }) }
+            for (cwd, paths) in u.by_repo("staged") { u.change(.Change { path: "" }, .Unstage { cwd: cwd.clone(), paths: paths.clone() }) }
+            u.git.mode.move_all { f => if f.section == "staged" { .Some(after_unstage(f)) } else { .None } }
         }
         "git-push" => {
             if u.is_past() || u.git.path == "" { return true }
@@ -525,6 +535,7 @@ priv fn Ui.unstage_or_discard(mut u: Ui) {
         u.change(.Change { path: f.path.clone() }, .Unstage { cwd, paths: [f.path.clone()] })
         return
     }
+    if f.is_folder() { u.git.mode.message = "a whole folder: delete it yourself"; return }
     if u.git.mode.pending_delete != f.path { u.git.mode.pending_delete = f.path.clone(); return }
     let _ = u.git.mode.move_file(f.path, f.section, "")
     u.change(.Change { path: f.path.clone() }, .Discard { cwd, paths: [f.path.clone()] })

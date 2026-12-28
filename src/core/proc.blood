@@ -163,6 +163,23 @@ pub fn Job.cancel(move j: Job) needs { std.sys.Process } {
     Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) }
 }
 
+/// The first `most` bytes `argv` writes to stdout, and whether that is all of it: the program is stopped as soon as it
+/// writes more. `None` when it could not be started or read.
+pub fn first_bytes(argv: Vec<str>, most: u64) -> Option<(std.bytes.Bytes, bool)> needs { std.sys.Process, std.sys.Env } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let out = std.bytes.Bytes.new()
+    try {
+        let child = std.sys.spawn_io(command_of(Spec { argv: argv.clone() }), options)?
+        let going = true
+        while going && out.len() <= most {
+            let n = child.read_stdout_some(mut out) ?? 0
+            going = n > 0
+        }
+        if going { child.abort() } else { let _ = child.wait()? }
+        .Some((move out, !going))
+    } catch { std.sys.IoError { .. } => .None }
+}
+
 /// What `argv` writes to stdout, byte for byte: `None` when it fails or writes more than `max`.
 pub fn run_bytes(argv: Vec<str>, max: u64) -> Option<std.bytes.Bytes> needs { std.sys.Process, std.sys.Env } {
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }

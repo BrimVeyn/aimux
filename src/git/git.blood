@@ -43,9 +43,21 @@ priv fn look(cwd: str, args: Vec<str>) -> aimux.proc.Captured needs { std.sys.Pr
 
 /// The same in the background.
 priv fn begin(cwd: str, args: Vec<str>) -> aimux.proc.Job needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let argv: Vec<str> = [reader(), "-C", cwd.clone()]
+    begin_with(cwd, args, "")
+}
+
+/// Longer than any of these takes: a disk that went away must not hold a view for ever.
+const PATIENCE_MS: u64 = 60000
+
+/// Without the lock git would take to note what it found: it must not be in the way of a commit elsewhere.
+priv fn reading(cwd: str, args: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let argv: Vec<str> = [reader(), "--no-optional-locks", "-C", cwd.clone()]
     for a in args { argv.push(a.clone()) }
-    aimux.proc.Job.start(aimux.proc.Spec { argv })
+    argv
+}
+
+priv fn begin_with(cwd: str, args: Vec<str>, stdin: str) -> aimux.proc.Job needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    aimux.proc.Job.start(aimux.proc.Spec { argv: reading(cwd, args), stdin: stdin.clone(), timeout_ms: PATIENCE_MS })
 }
 
 /// What it printed, trimmed; `None` when it failed or printed nothing.

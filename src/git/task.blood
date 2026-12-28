@@ -10,7 +10,7 @@ namespace aimux.git
 
 @derive(std.Json, Eq, Show)
 pub enum Request {
-    Status { project: str, repos: Vec<Repo> = [], head_offset: i64 = 0, compare_ref: str = "" },
+    Status { project: str, repos: Vec<Repo> = [], head_offset: i64 = 0, compare_ref: str = "", known: Vec<FileChange> = [], quick: bool = false },
     Diff { cwd: str, file: FileChange, head_offset: i64 = 0, compare_ref: str = "" },
     Discover { project: str, max_depth: i64 = 1 },
     Branches { cwd: str },
@@ -70,7 +70,10 @@ pub fn answer(r: Request) -> Answer needs { std.sys.Process, std.sys.Env, std.sy
 
 priv fn perform(r: Request) -> Answer needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
     match r {
-        .Status { project, repos, head_offset, compare_ref } => return .Status { result: status_of(project, repos, head_offset, compare_ref) }
+        .Status { project, repos, head_offset, compare_ref, known, quick } => {
+            let q = Asked { head_offset, compare_ref: compare_ref.clone(), known: known.clone(), quick }
+            return .Status { result: status_of(project, repos, q) }
+        }
         .Diff { cwd, file, head_offset, compare_ref } => return .Diff { diff: diff(cwd, file, head_offset, compare_ref) }
         .Discover { project, max_depth } => return .Repos { repos: discover(project, max_depth) }
         .Branches { cwd } => return .Names { names: branches(cwd) }

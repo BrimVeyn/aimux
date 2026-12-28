@@ -38,6 +38,15 @@ Two list layouts are available and the choice is persisted per profile:
 - `flat` — one row per file, with the directory shown dimmed after the
   basename
 
+In a large repository the files are listed first, and their line counts (`…`
+until then) follow. A folder git does not track with more than 1000 files is a
+single row, `out/`, marked _folder_: `s` stages it whole, and `d` refuses to
+delete it. If it is a build, add it to `.gitignore`.
+
+A file over 1 MB is shown with 50 lines around each change rather than whole,
+and of an immense diff only the first 2 MB, which a line at the top says. Files
+over 32 MB are listed without counts or a diff.
+
 Toggle between them with `t`.
 
 ## The Diff View

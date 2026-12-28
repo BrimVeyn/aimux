@@ -166,4 +166,8 @@ project, git's views, the command line. It fails when the second is slower. What
 - `look`, `ask` and `begin` are for questions. On macOS they call the git Xcode selected rather than
   `/usr/bin/git`, which looks for it each time. What changes something or runs a hook goes through `run` or `must`.
 - The first output after a key is sent and drawn at once, when it is small; the rest is gathered for 8 ms.
+- The list of changed files comes first and their lines are counted after it. Each file has a stamp (what git says of
+  it, its time, its size): asked again with the last answer in `known`, a state counts only the files whose stamp moved.
+- Nothing about git is unbounded: `MAX_OPEN` files of a folder it does not track, `MAX_TEXT_BYTES` a file,
+  `MAX_SHOWN` of a diff, a minute a question. Questions take no lock, so they are never in the way of a commit.
 - What was read of the last 8 workspaces (changed files, diffs, log) is shown at once on coming back, and read again.

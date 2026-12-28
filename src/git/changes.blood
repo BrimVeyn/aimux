@@ -16,14 +16,27 @@ priv fn act(cwd: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.En
     must(cwd, named, "git ${args[0]} failed")?
 }
 
+/// `act` on many paths, a few hundred at a time: a system takes only so long a command.
+priv fn act_on(cwd: str, args: Vec<str>, paths: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
+    if paths.len() == 0 { let _ = with_paths(args, paths)? }
+    let at: u64 = 0
+    while at < paths.len() {
+        let to = std.num.min(at + A_BATCH, paths.len())
+        let some: Vec<str> = []
+        for p in paths[at..to] { some.push(p.clone()) }
+        let _ = act(cwd, with_paths(args, some)?)?
+        at = to
+    }
+}
+
 pub fn stage(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
-    let _ = act(cwd, with_paths(["add"], paths)?)?
+    act_on(cwd, ["add"], paths)?
 }
 
 pub fn stage_all(cwd: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } { let _ = act(cwd, ["add", "-A"])? }
 
 pub fn unstage(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
-    let _ = act(cwd, with_paths(["restore", "--staged"], paths)?)?
+    act_on(cwd, ["restore", "--staged"], paths)?
 }
 
 /// Brings files back to the index; deletes those git does not track.
@@ -32,6 +45,8 @@ pub fn discard(cwd: str, paths: Vec<str>) needs { std.sys.Process, std.sys.Env, 
     let back: Vec<str> = []
     let gone: Vec<str> = []
     for p in paths {
+        // Every file in it would go, and none of them was shown.
+        if p.ends_with("/") { fail Failed { message: "$p is a whole folder: delete it yourself" } }
         if p.len() == 0 { continue }
         if tracked.contains(p) { back.push(p.clone()) } else { gone.push(p.clone()) }
     }

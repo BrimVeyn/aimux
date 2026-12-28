@@ -2,15 +2,17 @@
 namespace aimux.git
 
 @derive(std.Json, Copy, Eq, Show)
-pub enum DiffKind { Modified, New, Deleted, Renamed, Binary, Image, Pdf, TooLarge }
+pub enum DiffKind { Modified, New, Deleted, Renamed, Binary, Image, Pdf, TooLarge, Folder }
 
 @derive(std.Json, Eq, Show)
 pub struct Diff {
     pub path: str,
     pub old_path: Option<str> = .None,
     pub kind: DiffKind,
-    /// A unified diff with the whole file as context; empty for what is not text.
+    /// A unified diff, with the whole file as context unless it is a large one; empty for what is not text.
     pub text: str = "",
+    /// `text` is only the beginning of it.
+    pub cut: bool = false,
     /// Bytes on both sides, for what is not shown as text.
     pub size_before: u64 = 0,
     pub size_after: u64 = 0,
@@ -57,7 +59,15 @@ pub fn image_label(path: str) -> str {
 }
 
 /// The most bytes of a file that are read to be shown.
-pub fn byte_limit(path: str) -> u64 { if is_pdf(path) { MAX_PDF_BYTES } else { MAX_DIFF_BYTES } }
+pub fn byte_limit(path: str) -> u64 {
+    if is_pdf(path) { MAX_PDF_BYTES } else if image_type(path) is .Some(_) { MAX_DIFF_BYTES } else { MAX_TEXT_BYTES }
+}
+
+/// Of a longer diff only so much is read: nobody scrolls further, and git is stopped there.
+pub const MAX_SHOWN: u64 = 2000000
+/// A file up to this size comes whole around its changes, a larger one with so many lines around each.
+const WHOLE_BYTES: u64 = 1000000
+const AROUND: u64 = 50
 
 priv fn size_in(cwd: str, ref: str, path: str) -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     std.num.parse_u64(ask(cwd, ["cat-file", "-s", "$ref:$path"]) ?? "0") ?? 0
@@ -81,43 +91,29 @@ priv fn encoded(bytes: Option<std.bytes.Bytes>) -> Option<str> {
     .Some(std.enc.base64_str(b.view_of(), .Standard))
 }
 
-/// git says so by counting a binary file's lines as dashes.
-priv fn is_binary(cwd: str, ref: str, path: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let tracked = look(cwd, [LITERAL, "diff", ref.clone(), "--numstat", "--", path.clone()])
-    if tracked.ok() && tracked.stdout.trim().len() > 0 { return tracked.stdout.trim().starts_with("-\t-\t") }
-    // `git diff REF` does not mention a file git does not track: compare it with nothing.
-    look(cwd, ["diff", "--no-index", "--numstat", "/dev/null", "--", path.clone()]).stdout.trim().starts_with("-\t-\t")
-}
+priv enum Found { Nothing, Binary, Text { text: str, cut: bool } }
 
-/// The counts and the text of a diff in one answer. `None` when it is binary, longer than `most` or anything
-/// else than a plain diff. Every line of both sides is in it, so neither can be longer than it is.
-priv fn text_in(out: aimux.proc.Captured, most: u64) -> Option<str> {
-    let all = out.stdout.clone()
-    if all.len() > most || all.starts_with("-\t-\t") { return .None }
-    let at = pos(all, "\n\n", 0) ?? { return .None }
-    let text = all[at + 2..all.len()].clone()
-    if text.starts_with("diff --git ") { .Some(text) } else { .None }
-}
-
-/// The text of a diff, whole, by asking git once.
-priv fn quick(cwd: str, ref: str, file: FileChange, is_new: bool, most: u64) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let how: Vec<str> = ["--numstat", "--patch", "--no-color", "--no-textconv"]
-    let whole: Vec<str> = [LITERAL, "diff", ref.clone()]
-    for h in how { whole.push(h.clone()) }
-    // A new file is all there is to it.
-    if !is_new { whole.push("--unified=99999") }
-    whole.push("--")
-    whole.push(file.path.clone())
-    if !is_new { return text_in(look(cwd, whole), most) }
-    // Whether the commit has it is known afterwards; it seldom does.
-    let tracked = begin(cwd, whole)
-    let alone: Vec<str> = ["diff", "--no-index"]
-    for h in how { alone.push(h.clone()) }
-    for w in ["/dev/null", "--", file.path.clone()] { alone.push(w.clone()) }
-    let other = look(cwd, alone)
-    let known = aimux.proc.Job.finish(move tracked)
-    if known.ok() && known.stdout.len() > 0 { return text_in(known, most) }
-    text_in(other, most)
+/// The counts and the text of a diff in one answer, no more of it than is shown.
+priv fn patch(cwd: str, args: Vec<str>) -> Found needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let all: Vec<str> = [LITERAL, "diff", "--numstat", "--patch", "--no-color", "--no-ext-diff", "--no-textconv"]
+    for a in args { all.push(a.clone()) }
+    let .Some((bytes, whole)) = aimux.proc.first_bytes(reading(cwd, all), MAX_SHOWN) else { return .Nothing }
+    let said = std.text.from_utf8_lossy(bytes.view_of())
+    if said.starts_with("-\t-\t") { return .Binary }
+    let from: u64 = 0
+    if !said.starts_with("diff --git ") {
+        let at = pos(said, "\n\n", 0) ?? { return .Nothing }
+        from = at + 2
+    }
+    let to = said.len()
+    // Up to its last whole line, unless that would leave next to nothing.
+    if !whole {
+        let k = to
+        while k > from && said.byte(k - 1) != '\n' { k -= 1 }
+        if k - from > MAX_SHOWN / 2 { to = k }
+    }
+    let text = said[from..to].clone()
+    if text.starts_with("diff --git ") { .Text { text, cut: !whole } } else { .Nothing }
 }
 
 /// The difference of one file between a commit and the working tree: HEAD, the commit `head_offset`
@@ -132,11 +128,15 @@ pub fn diff(cwd: str, file: FileChange, head_offset: i64, compare_ref: str) -> D
     let old = file.renamed_from.clone() ?? file.path.clone()
     let on_disk = "$cwd/${file.path}"
     let d = Diff { path: file.path.clone(), old_path: file.renamed_from.clone(), kind }
+    if file.is_folder() {
+        d.kind = .Folder
+        return d
+    }
     let limit = byte_limit(file.path)
     let bytes = is_pdf(file.path) || image_type(file.path) is .Some(_)
-    // What is read whole is measured before; `quick` stops reading a text that is too long.
-    if bytes && kind != .New { d.size_before = size_in(cwd, ref, old) }
-    if kind != .Deleted { d.size_after = size_on_disk(on_disk) ?? 0 }
+    // The state told the size of the larger side already, when it counted the lines.
+    if kind != .New && (bytes || !file.counted) { d.size_before = size_in(cwd, ref, old) } else if file.size > limit { d.size_before = file.size }
+    if kind != .Deleted { d.size_after = if bytes { size_on_disk(on_disk) ?? 0 } else { size_of_text(on_disk) } }
     if d.size_before > limit || d.size_after > limit {
         d.kind = .TooLarge
         return d
@@ -149,34 +149,31 @@ pub fn diff(cwd: str, file: FileChange, head_offset: i64, compare_ref: str) -> D
         if kind != .Deleted { d.after = encoded(read_bytes(on_disk)) }
         return d
     }
-    if quick(cwd, ref, file, kind == .New, limit) is .Some(text) {
-        d.size_before = 0
-        d.size_after = 0
-        d.text = text.clone()
-        return d
-    }
-    // Something rare: each thing is asked for by itself.
-    if kind != .New { d.size_before = size_in(cwd, ref, old) }
-    if d.size_before > limit {
-        d.kind = .TooLarge
-        return d
-    }
-    if is_binary(cwd, ref, file.path) {
-        d.kind = .Binary
-        return d
-    }
-    d.size_before = 0
-    d.size_after = 0
-    if kind == .New {
-        let tracked = look(cwd, [LITERAL, "diff", ref, "--no-color", "--no-textconv", "--", file.path.clone()])
-        d.text = if tracked.ok() && tracked.stdout.len() > 0 { tracked.stdout } else {
-            look(cwd, ["diff", "--no-index", "--no-color", "--no-textconv", "/dev/null", "--", file.path.clone()]).stdout
+    let large = std.num.max(file.size, std.num.max(d.size_before, d.size_after)) > WHOLE_BYTES
+    let args: Vec<str> = [ref.clone(), if kind == .New { "--unified=3" } else if large { "--unified=$AROUND" } else { "--unified=99999" }, "--", file.path.clone()]
+    if file.renamed_from is .Some(from) { args.push(from.clone()) }
+    let found = patch(cwd, args)
+    // `git diff REF` does not mention a file git does not track: it is compared with nothing.
+    if found is .Nothing && kind == .New { found = patch(cwd, ["--no-index", "--", "/dev/null", file.path.clone()]) }
+    match found {
+        .Binary => {
+            d.kind = .Binary
+            if kind != .New { d.size_before = size_in(cwd, ref, old) }
         }
-        return d
+        .Text { text, cut } => {
+            d.text = text.clone()
+            d.cut = cut
+            d.size_before = 0
+            d.size_after = 0
+        }
+        .Nothing => {}
     }
-    let whole = look(cwd, [LITERAL, "diff", ref, "--unified=99999", "--no-color", "--no-textconv", "--", file.path.clone()])
-    if whole.ok() { d.text = whole.stdout }
     d
+}
+
+/// The size of what git compares at a path, links not followed: of anything but a file it reads nothing.
+priv fn size_of_text(path: str) -> u64 needs { std.sys.Fs } {
+    if at_path(path) is .Some(s) && s.kind is .File { s.len } else { 0 }
 }
 
 /// FNV-1a of a diff's UTF-16 units, in hex: how reviewed marks and caches know a diff again.
