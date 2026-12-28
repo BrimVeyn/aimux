@@ -126,7 +126,9 @@ priv fn Ui.run_setting(mut u: Ui, id: str) needs { Local } {
         },
         "webPicker.pair" => u.copy_pairing(),
         _ => if id.starts_with("setup.script.") {
-            u.edit_setup(id["setup.script.".len()..id.len()])
+            u.edit_script(.Setup, id["setup.script.".len()..id.len()])
+        } else if id.starts_with("run.script.") {
+            u.edit_script(.Run, id["run.script.".len()..id.len()])
         },
     }
 }
@@ -154,11 +156,12 @@ priv fn Ui.tell_setting(mut u: Ui, id: str, value: str) needs { Local } {
         _ => {
             let dot = std.text.find_from(id, ".", (std.text.find(id, ".") ?? 0) + 1) ?? id.len() - 1
             let about = id[dot + 1..id.len()].clone()
-            if id.starts_with("setup.script.") {
-                try { aimux.catalog.set_setup_command(about, value)? } catch {
+            if id.starts_with("setup.script.") || id.starts_with("run.script.") {
+                let script = if id.starts_with("run.") { aimux.catalog.Script.Run } else { aimux.catalog.Script.Setup }
+                try { aimux.catalog.set_script_command(script, about, value)? } catch {
                     std.sys.IoError { kind, .. } => u.toast(.Error, "could not save: ${aimux.files.why(kind)}"),
                 }
-                aimux.state.put(mut u.setup_scripts, about, aimux.catalog.has_setup(about))
+                let _ = u.look_for_scripts(about)
             } else if id.starts_with("workspace.defaultBaseRef.") {
                 if u.app.project_index(about) is .Some(i) {
                     u.app.projects[i].default_base_ref = if value == "" { .None } else { .Some(value.clone()) }

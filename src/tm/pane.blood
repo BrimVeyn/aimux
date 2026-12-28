@@ -309,6 +309,8 @@ pub fn Pane.exit_code(mut p: Pane) -> Option<u64> needs { pty.PtySys } {
     }
 }
 
+pub fn Pane.pid(p: Pane) -> i32 { p.pty.process_id().raw().to_i32() }
+
 /// Asks the program to go, as closing its terminal window would.
 pub fn Pane.hang_up(mut p: Pane) needs { pty.PtySys } {
     p.pty.signal(.Hangup) ?? ()

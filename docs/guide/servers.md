@@ -24,6 +24,8 @@ So with several agents at work you can tell which port is which branch.
   screen. With several, it asks which. The action is `open-server`; see [Keymaps](keymaps.md) to
   give it other keys.
 
+The servers started with the [Run tab](workspaces.md#run-script) of the setup widget also have a button there.
+
 Four lines show at most; the last then counts the others, and a click on it lists them all.
 
 ## What is found

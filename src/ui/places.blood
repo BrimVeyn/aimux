@@ -240,9 +240,9 @@ pub fn Ui.finish_launch(mut u: Ui) needs { Local } {
     }
     let prompt = l.pending.prompt.clone()
     if prompt.trim() == "" { u.launch_tab(l.assistant, "", .Some(w.id.clone())); return }
-    let preparing = u.has_script(l.pending.project)
+    let preparing = u.has_script(.Setup, l.pending.project)
     for t in u.app.tabs {
-        if t.hidden && t.workspace == .Some(w.id.clone()) { preparing = t.status is .Running | .Starting && w.setup_ran_at is .None }
+        if t.hidden && !t.is_run() && t.workspace == .Some(w.id.clone()) { preparing = t.status is .Running | .Starting && w.setup_ran_at is .None }
     }
     let text = if preparing {
         "Note: a setup script is currently installing this workspace's dependencies in the background. Wait for it to finish before running builds, tests, or anything that reads installed dependencies.\n\n$prompt"
@@ -322,6 +322,8 @@ fn Ui.delete_workspace(mut u: Ui, project: str, workspace: str) needs { std.sys.
     if why != "" { u.toast(.Error, "Could not delete workspace: $why"); return }
     let repo = checkout_for(all, w)
     u.deleting.push(workspace.clone())
+    // Its servers would go on writing in the folder while it is removed.
+    if u.stop_before_delete(project, workspace) { return }
     u.start(.Remove { project: project.clone(), workspace: w.clone(), repo })
 }
 
@@ -330,6 +332,7 @@ pub fn Ui.drop_workspace(mut u: Ui, project: str, workspace: str) {
     let gone: Vec<str> = []
     for t in u.app.tabs { if t.workspace == .Some(workspace.clone()) { gone.push(t.id.clone()) } }
     for id in gone { u.send(.CloseTab { tab: id.clone() }); u.forget_tab(id) }
+    u.runs.retain { r => r.workspace != workspace }
     u.app.remove_workspace(project, workspace)
     u.save()
 }
@@ -394,26 +397,32 @@ fn Ui.moved(mut u: Ui, project: str, source: aimux.catalog.WorkspaceRecord, targ
 
 // Setup -----------------------------------------------------------------------------------------
 
+/// Does what a button of the setup widget says, for the tab the widget is on.
 pub fn Ui.setup(mut u: Ui, a: SetupAction) needs { Local } {
     let .Some(project) = u.project() else { u.toast(.Error, "Open a project first"); return }
+    let script = if u.shows_run { aimux.catalog.Script.Run } else { aimux.catalog.Script.Setup }
     match a {
+        .Show { run } => u.show_run_tab(run),
+        .Toggle => u.toggle_run(),
+        .OpenServer => u.open_run_server(),
         .Run => {
             let .Some(w) = u.app.active_workspace() else { u.toast(.Error, "Open a workspace first"); return }
             u.run_setup(project.id, w)
         }
         .Stop => if u.setup_tab() is .Some(i) { u.close_tab(u.app.tabs[i].id.clone()) },
-        .Edit => u.edit_setup(project.id),
+        .Edit => u.edit_script(script, project.id),
         .AskAgent => {
-            let path = try { aimux.catalog.ensure_setup(project.id)? } catch {
+            let path = try { aimux.catalog.ensure_script(script, project.id)? } catch {
                 std.sys.IoError { kind, .. } => { u.toast(.Error, aimux.files.why(kind)); return }
             }
             let m = aimux.state.list_modal(.NewTab)
-            m.prompt = SETUP_PROMPT.trim().replace("@PATH@", path)
+            m.prompt = (if script is .Run { RUN_PROMPT } else { SETUP_PROMPT }).trim().replace("@PATH@", path)
             u.app.open_modal(move m)
         }
-        .Promote => if u.setup_tab() is .Some(i) {
+        .Promote => if (if u.shows_run { u.run_tab() } else { u.setup_tab() }) is .Some(i) {
             u.app.tabs[i].hidden = false
             u.app.open_tab(u.app.tabs[i].id.clone())
+            u.save()
         },
     }
 }
@@ -421,11 +430,11 @@ pub fn Ui.setup(mut u: Ui, a: SetupAction) needs { Local } {
 /// Runs the project's setup script in a workspace, in a tab only the widget shows.
 pub fn Ui.run_setup(mut u: Ui, project: str, w: aimux.catalog.WorkspaceRecord) needs { Local } {
     let old: Vec<str> = []
-    for t in u.app.tabs { if t.hidden && t.workspace == .Some(w.id.clone()) { old.push(t.id.clone()) } }
+    for t in u.app.tabs { if t.hidden && !t.is_run() && t.workspace == .Some(w.id.clone()) { old.push(t.id.clone()) } }
     for id in old { u.close_tab(id) }
     u.change_workspace(w.id) { (mut x) -> () => { x.setup_ran_at = .None; x.setup_exit_code = .None } }
     let id = aimux.ids.prefixed("tab")
-    let command = "bash ${aimux.assistants.shell_quote(aimux.catalog.setup_path(project))}"
+    let command = "bash ${aimux.assistants.shell_quote(aimux.catalog.script_path(.Setup, project))}"
     u.app.add_tab(aimux.state.Tab {
         id: id.clone(), assistant: "terminal", title: "Setup", command, workspace: .Some(w.id.clone()), hidden: true,
     })
@@ -433,7 +442,7 @@ pub fn Ui.run_setup(mut u: Ui, project: str, w: aimux.catalog.WorkspaceRecord) n
 }
 
 /// Whether a tab runs a setup script, shown among the others or not.
-fn is_setup(t: aimux.state.Tab) -> bool { t.hidden || t.command.starts_with("bash '") && t.command.ends_with("/setup.sh'") }
+fn is_setup(t: aimux.state.Tab) -> bool { !t.is_run() && (t.hidden || t.command.starts_with("bash '") && t.command.ends_with("/setup.sh'")) }
 
 const SETUP_PROMPT: str = """
 Write the setup script for this project.
@@ -460,9 +469,35 @@ Requirements:
 When you are done, print the script's path and a one-line summary of what it does. Do not run it.
 """
 
-/// Opens the setup script of a project in the editor, making it first if need be.
-pub fn Ui.edit_setup(mut u: Ui, project: str) needs { Local } {
-    let path = try { aimux.catalog.ensure_setup(project)? } catch {
+const RUN_PROMPT: str = """
+Write the run script for this project: the one that starts its dev servers.
+
+aimux starts it with a button in the Run tab of its side bar, in the root of the selected workspace, and stops it with the same button. A workspace is either the main checkout or a `git worktree` of it, and several can run at the same time.
+
+Inspect this repository and work out what a developer runs to work on it: package scripts, Procfile, docker compose files, Makefile targets, the README. Find out how each server is told its port.
+
+A stub may already exist at exactly this absolute path. Read it, then replace its contents:
+
+    @PATH@
+
+It lives outside the repository on purpose, so every workspace of this project shares one script. Do not move it into the repo.
+
+Requirements:
+- `#!/usr/bin/env bash` and `set -euo pipefail`. Stay within bash 3.2, which macOS has: no `wait -n`.
+- Runs with the working directory set to the workspace root. Use relative paths; never hardcode a worktree path, they differ per workspace.
+- Stay in the foreground: the run lasts as long as the script. No daemon, no `nohup`, no `docker compose up -d`.
+- One server: `exec` it. Several: start each with `&`, then `wait`. Stopping sends SIGTERM to the script and to everything it started, and kills what is left after three seconds, so no trap is needed for ordinary processes. What runs elsewhere, such as a container, needs a trap that stops it.
+- `$$AIMUX_PORT` is a free port that belongs to this workspace, and the nine after it are given to no other workspace. Use it for the main web server and `$$((AIMUX_PORT + 1))` and up for the others, so that two workspaces can run at once. Pass those ports on where one server has to find another. Leave a port fixed only when something outside depends on it, such as an OAuth redirect, and say so in a comment.
+- Do not open a browser: aimux finds the servers and offers a button for them.
+- Do not install dependencies: the setup script does. If they are missing, say so and exit with 1.
+- Non-interactive: no prompts, no sudo. Never write a secret into the script.
+
+When you are done, print the script's path and a one-line summary of what it starts. Do not run it.
+"""
+
+/// Opens a script of a project in the editor, making it first if need be.
+pub fn Ui.edit_script(mut u: Ui, script: aimux.catalog.Script, project: str) needs { Local } {
+    let path = try { aimux.catalog.ensure_script(script, project)? } catch {
         std.sys.IoError { kind, .. } => { u.toast(.Error, "editor: ${aimux.files.why(kind)}"); return }
     }
     let cwd = u.app.project_index(project).and_then { move i => u.app.projects[i].active_path() }

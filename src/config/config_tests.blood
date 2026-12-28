@@ -15,6 +15,7 @@ test "an empty file is the defaults" {
     assert c.keymaps.leader_chord() == "C-w"
     assert c.flag("autoRename.enabled") && !c.flag("autoCommit.enabled")
     assert c.number("notifications.volume") == 35.0
+    assert c.flag("run.animation") && c.flag("run.sound")
     assert c.commit_model("claude") == .Some("claude-haiku-4-5")
     for r in ROWS { assert r.within(r.default_value()) == r.default_value() }
 }
@@ -91,6 +92,11 @@ test "a full file is read, and wins over what the settings screen stored" {
 }
 
 priv fn problems(text: str) -> Vec<str> { [i.format() for i in parse(text).issues] }
+
+test "the button of the run is still, or silent, on its own" {
+    let c = parse("[run]\nanimation = false\n")
+    assert c.issues.len() == 0 && !c.flag("run.animation") && c.flag("run.sound")
+}
 
 test "problems name their line and the nearest thing that exists" {
     assert problems("\n[auto_commit]\nenabeld = true\nenabled = \"yes\"\n") == [

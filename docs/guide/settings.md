@@ -113,6 +113,13 @@ you confirm.
 The row re-reads the file as you move around the screen, so a script you changed
 in your editor shows its new state when you come back to it.
 
+## Run
+
+The **Run** section has two switches for the button that starts and stops the dev
+servers, **Animate the button** and **Sound of the button**, both on. Below them is
+one row per project, over its [run script](workspaces.md#run-script), which works
+as those of the setup do.
+
 ## Notification sound
 
 The **Notifications** section has one **Sound**, played when an assistant asks

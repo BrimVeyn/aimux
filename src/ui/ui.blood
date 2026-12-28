@@ -165,7 +165,16 @@ pub struct Ui {
     /// The steps of the workspace being created, and how many are done.
     pub steps: Vec<str> = [],
     pub steps_done: u64 = 0,
+    /// Whether each project has its scripts.
     pub setup_scripts: Vec<(str, bool)> = [],
+    pub run_scripts: Vec<(str, bool)> = [],
+    /// The dev servers of the workspaces, as far as this aimux saw them.
+    pub runs: Vec<Run> = [],
+    /// The manager that runs is an older one, which ends a script and not all it started.
+    pub leaks_runs: bool = false,
+    pub told_leaks: bool = false,
+    /// The setup widget is on its Run tab.
+    pub shows_run: bool = false,
     /// The projects and workspaces met so far. A workspace new in a known project gets its setup.
     pub seen: Vec<str> = [],
     pub pulses: Vec<(str, str, i64)> = [],

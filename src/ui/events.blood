@@ -5,6 +5,7 @@ pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
     match e {
         .TabRender { tab, viewport, modes } => u.show_screen(tab, viewport, modes),
         .TabExit { tab, exit_code } => u.tab_ended(tab, exit_code),
+        .TabError { tab, message } if aimux.project.is_run(tab) => u.run_failed(tab, message),
         .TabError { tab, message } => {
             u.app.forget_activity(tab)
             u.app.fail_tab(tab, message)
@@ -46,6 +47,7 @@ pub fn Ui.hear(mut u: Ui, e: aimux.ipc.Event) needs { Local } {
         .ProjectCloseRequested { project } => u.delete_project(project, false),
         .WorkspaceAdded { project, workspace } => u.workspace_added(project, workspace),
         .WorkspaceRemoved { project, workspace_id } => {
+            u.runs.retain { r => r.workspace != workspace_id }
             if u.app.find_workspace(workspace_id) is .Some(_) { u.app.remove_workspace(project, workspace_id); u.save() }
         }
         .UiAsked { call, verb, payload } => {
@@ -65,13 +67,14 @@ priv fn Ui.show_screen(mut u: Ui, tab: str, viewport: str, modes: str) {
     if u.drag is .Select { tab: held, .. } && held == tab { u.edge_busy = false; u.extend_selection() }
 }
 
-priv fn Ui.tab_ended(mut u: Ui, tab: str, code: i64) {
+priv fn Ui.tab_ended(mut u: Ui, tab: str, code: i64) needs { Local } {
+    if aimux.project.is_run(tab) { u.run_ended(tab, code); return }
     let .Some(i) = u.app.tab_index(tab) else { return }
     u.app.forget_activity(tab)
     u.forget_tab(tab)
     if !is_setup(u.app.tabs[i]) { u.app.close_tab(tab); u.save(); return }
     u.app.tabs[i].status = .Exited
-    let newer = !u.app.tabs[i].hidden && u.app.tabs.any { t => t.hidden && t.workspace == u.app.tabs[i].workspace }
+    let newer = !u.app.tabs[i].hidden && u.app.tabs.any { t => t.hidden && !t.is_run() && t.workspace == u.app.tabs[i].workspace }
     let .Some((_, w)) = u.app.find_workspace(u.app.tabs[i].workspace ?? "") else { return }
     if newer { return }
     let now = u.app.now.clone()
@@ -231,6 +234,7 @@ pub fn Ui.take_attached(mut u: Ui, project: str, a: aimux.ipc.Attached) needs { 
         let done = aimux.state.flags(u.app.project_flags, id).done
         aimux.state.put(mut u.app.project_flags, id, aimux.state.Flags { working: s.working, waiting: s.waiting, done })
     }
+    u.find_runs(project, a.tabs)
     u.attached = true
     u.sizes = []
     u.client_size = (0, 0)
@@ -238,6 +242,7 @@ pub fn Ui.take_attached(mut u: Ui, project: str, a: aimux.ipc.Attached) needs { 
 
 pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
     match a {
+        .PortPicked { workspace, port } => u.launch_run(workspace, port),
         .Measured { asked, drift } => u.take_measures(asked, drift),
         .Bases { project, branches, preferred } => {
             if u.app.current != .Some(project.clone()) { return }
@@ -278,6 +283,8 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         } },
         .Removed { project, workspace } => {
             u.deleting.retain { id => id != workspace }
+            // Only its own project's tabs can be closed from here; the daemon knows those of the others.
+            if u.app.current != .Some(project.clone()) { u.send(.RemoveWorkspace { project: project.clone(), workspace_id: workspace.clone() }) }
             u.drop_workspace(project, workspace)
         }
         .NotRemoved { project, workspace, reason } => {
@@ -340,8 +347,7 @@ pub fn Ui.start_setups(mut u: Ui) needs { Local } {
         }
     }
     for (project, w) in fresh {
-        let there = aimux.catalog.has_setup(project)
-        aimux.state.put(mut u.setup_scripts, project, there)
-        if there && !(u.app.tabs.any { t => t.hidden && t.workspace == .Some(w.id.clone()) }) { u.run_setup(project, w) }
+        u.look_for_scripts(project)
+        if u.has_script(.Setup, project) && !(u.app.tabs.any { t => t.hidden && !t.is_run() && t.workspace == .Some(w.id.clone()) }) { u.run_setup(project, w) }
     }
 }

@@ -60,3 +60,22 @@ test "an assistant is no server, however it was installed" {
     assert mac_words(told.view_of()) == ["node", "/bin/claude"]
     assert mac_words(std.bytes.of_str("\x02").view_of()) == []
 }
+
+test "a run is its program, all that came of it, and nothing else" {
+    let all: Vec<Process> = [
+        Process { pid: 10, parent: 1, name: "bash", since: 100 }, Process { pid: 11, parent: 10, name: "npm", since: 101 },
+        Process { pid: 12, parent: 11, name: "node", since: 102 }, Process { pid: 13, parent: 12, name: "esbuild", since: 103 },
+        Process { pid: 20, parent: 1, name: "node", since: 104 },
+    ]
+    let found = with_children([Member { pid: 11, since: 101 }], all)
+    assert [m.pid for m in found] == [11, 12, 13]
+}
+
+test "a workspace keeps its port, or takes the next that nobody has" {
+    let usual = usual_port("w1")
+    assert usual == usual_port("w1") && usual >= FIRST_PORT && usual < FIRST_PORT + PORT_SLOTS * PORT_STEP && usual % PORT_STEP == 0
+    assert pick_port(20050, [], { _ => false }) == 20050
+    assert pick_port(20050, [20050, 20060], { p => p == 20070 }) == 20080
+    // The last one is followed by the first.
+    assert pick_port(29990, [29990], { _ => false }) == 20000
+}

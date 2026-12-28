@@ -147,7 +147,8 @@ pub fn Ui.launch_tab(mut u: Ui, assistant: str, prompt: str, workspace: Option<s
 }
 
 pub fn Ui.restart_tab(mut u: Ui, id: str) needs { Local } {
-    if u.app.tab_index(id) is .None { return }
+    let .Some(i) = u.app.tab_index(id) else { return }
+    if u.app.tabs[i].is_run() { u.restart_run(u.app.tabs[i].workspace ?? "", !u.app.tabs[i].hidden); return }
     let typing = u.app.focus is .Insert
     let was_open = u.app.active == .Some(id.clone())
     u.send(.CloseTab { tab: id.clone() })
@@ -164,6 +165,7 @@ pub fn Ui.restart_tab(mut u: Ui, id: str) needs { Local } {
 }
 
 pub fn Ui.close_tab(mut u: Ui, id: str) {
+    if aimux.project.is_run(id) && u.put_away_run(id) { return }
     u.app.close_tab(id)
     u.app.forget_activity(id)
     u.forget_tab(id)

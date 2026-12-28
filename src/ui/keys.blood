@@ -165,6 +165,7 @@ pub fn Ui.run(mut u: Ui, action: str) needs { Local } {
         "open-flash-jump" => u.app.open_flash_jump(),
         "follow-link" => u.open_link_labels(),
         "open-server" => u.open_server(),
+        "toggle-run" => u.toggle_run(),
         "capture-device" => u.capture_device(false),
         "record-device" => u.capture_device(true),
         "capture-page" => u.open_page_sizes(),

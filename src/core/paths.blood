@@ -14,6 +14,7 @@ pub shareable extern service Posix {
     @target(os: "macos")
     fn sysctl(name: [i32], @ptr mut out: [u8], mut size: u64, new: u64, new_size: u64) -> i32 = "sysctl";
     fn getuid() -> u32 = "getuid";
+    fn getsid(pid: i32) -> i32 = "getsid";
     @target(os: "macos")
     fn getxattr(path: std.ffi.CStr, name: std.ffi.CStr, mut value: [u8], position: u32, options: i32) -> i64 fails { std.os.Errno } = "getxattr";
 }

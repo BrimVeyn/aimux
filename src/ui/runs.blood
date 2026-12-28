@@ -1,0 +1,292 @@
+/// The dev servers of the workspaces: starting them, stopping them with all they started, and finding them again.
+namespace aimux.ui
+
+/// How long a stop is waited for. The manager ends a run within four seconds, and says so; an older one says nothing.
+const STOP_MS: i64 = 6000
+
+/// The second click of a double one would undo the first.
+const TWICE_MS: i64 = 500
+
+@derive(Copy, Eq, Show)
+pub enum RunPhase {
+    /// Asked for; a port is being found.
+    Asked,
+    Running,
+    Stopping,
+    Stopped,
+    /// It ended without being told to.
+    Ended,
+}
+
+/// What to do once a run has stopped.
+@derive(Copy, Eq, Show)
+pub enum AfterRun { Nothing, Start, Delete }
+
+pub struct Run {
+    pub workspace: str,
+    pub project: str,
+    /// Empty before there is one.
+    pub tab: str = "",
+    pub phase: RunPhase = .Asked,
+    /// When it was last started or stopped; 0 for a run that was found.
+    pub since: i64 = 0,
+    /// How it ended; `None` when nobody saw it.
+    pub code: Option<i64> = .None,
+    /// Its tab goes among the others.
+    pub shown: bool = false,
+    pub after: AfterRun = .Nothing,
+}
+
+/// The port in a run's command, which is all that tells it once aimux was closed.
+pub fn port_in(command: str) -> Option<i64> {
+    let at = std.text.find(command, "AIMUX_PORT=") ?? { return .None }
+    let end = std.text.find_from(command, " ", at) ?? command.len()
+    (try std.num.parse_i64(command[at + "AIMUX_PORT=".len()..end])).ok()
+}
+
+pub fn Ui.run_of(u: Ui, workspace: str) -> Option<u64> { u.runs.find_index { r => r.workspace == workspace } }
+
+/// The tab of the active workspace's dev servers, there still or on its last screen.
+pub fn Ui.run_tab(u: Ui) -> Option<u64> {
+    let w = u.app.active_workspace()?
+    u.app.tabs.find_index { t => t.is_run() && t.workspace == .Some(w.id.clone()) }
+}
+
+/// Reads which scripts a project has. Answers whether that changed.
+fn Ui.look_for_scripts(mut u: Ui, project: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let setup = aimux.catalog.has_script(.Setup, project)
+    let run = aimux.catalog.has_script(.Run, project)
+    let known = u.setup_scripts.any({ s => s.0 == project && s.1 == setup }) && u.run_scripts.any({ s => s.0 == project && s.1 == run })
+    aimux.state.put(mut u.setup_scripts, project, setup)
+    aimux.state.put(mut u.run_scripts, project, run)
+    !known
+}
+
+pub fn Ui.show_run_tab(mut u: Ui, on: bool) {
+    if u.shows_run == on { return }
+    u.shows_run = on
+    u.prefs.set_shows_run(on)
+    u.save()
+}
+
+/// Starts the dev servers of the workspace on screen, or stops them.
+pub fn Ui.toggle_run(mut u: Ui) needs { Local } {
+    let .Some(project) = u.project() else { u.toast(.Error, "Open a project first"); return }
+    let .Some(w) = u.app.active_workspace() else { u.toast(.Error, "Open a workspace first"); return }
+    u.show_run_tab(true)
+    let seen = u.app.bars.left.shows("setup") || u.app.bars.right.shows("setup")
+    if u.run_of(w.id) is .Some(i) {
+        if !(u.runs[i].phase is .Ended) && u.now - u.runs[i].since < TWICE_MS { return }
+        match u.runs[i].phase {
+            .Asked | .Running => {
+                u.stop_run(i)
+                u.run_sound("run-stop")
+                if !seen { u.toast(.Info, "Stopping the servers of ${w.name}") }
+                return
+            }
+            // Its port is not free yet.
+            .Stopping => return,
+            .Stopped | .Ended => {}
+        }
+    }
+    let _ = u.look_for_scripts(project.id)
+    if !u.has_script(.Run, project.id) {
+        u.toast(.Info, "This project has no run script yet: make one in the Run tab of the setup widget")
+        return
+    }
+    u.start_run(project.id, w.id, false)
+    u.run_sound("run-start")
+    if !seen { u.toast(.Info, "Starting the servers of ${w.name}") }
+    if u.leaks_runs && !u.told_leaks {
+        u.told_leaks = true
+        u.toast(.Warning, "An older aimux started the terminal manager: a server may outlive Stop. `aimux restart-terminal-manager` replaces it, and ends every tab.")
+    }
+}
+
+/// Asks for a port; `launch_run` goes on from there.
+priv fn Ui.start_run(mut u: Ui, project: str, workspace: str, shown: bool) {
+    let others: Vec<i64> = []
+    let wanted = aimux.servers.usual_port(workspace)
+    for p in u.app.projects {
+        for w in aimux.state.workspaces_of(p) {
+            let .Some(port) = w.run_port else { continue }
+            if w.id == workspace { wanted = port.to_i64() } else { others.push(port.to_i64()) }
+        }
+    }
+    for t in u.app.tabs { if t.is_run() && t.workspace != .Some(workspace.clone()) && port_in(t.command) is .Some(port) { others.push(port) } }
+    u.runs.retain { r => r.workspace != workspace }
+    u.runs.push(Run { workspace: workspace.clone(), project: project.clone(), since: u.now, shown })
+    u.start(.PickPort { workspace: workspace.clone(), wanted, others })
+}
+
+fn Ui.launch_run(mut u: Ui, workspace: str, port: i64) needs { Local } {
+    let .Some(i) = u.run_of(workspace) else { return }
+    if !(u.runs[i].phase is .Asked) { return }
+    let project = u.runs[i].project.clone()
+    let shown = u.runs[i].shown
+    let .Some((_, w)) = u.app.find_workspace(workspace) else { u.runs.try_remove(i); return }
+    // Another project was opened meanwhile, and the daemon starts tabs in the open one.
+    if u.app.current != .Some(project.clone()) { u.runs.try_remove(i); return }
+    if w.run_port is .None { u.change_workspace(workspace) { (mut x) -> () => x.run_port = .Some(port.to_f64()) } }
+    let old: Vec<str> = []
+    for t in u.app.tabs { if t.is_run() && t.workspace == .Some(workspace.clone()) { old.push(t.id.clone()) } }
+    for id in old { u.app.close_tab(id); u.forget_tab(id) }
+    let id = aimux.ids.prefixed(aimux.project.RUN)
+    let script = aimux.assistants.shell_quote(aimux.catalog.script_path(.Run, project))
+    u.runs[i].tab = id.clone()
+    u.runs[i].phase = .Running
+    u.app.add_tab(aimux.state.Tab {
+        id: id.clone(), assistant: "terminal", title: "Run", command: "env AIMUX_PORT=$port bash $script", workspace: .Some(workspace.clone()),
+        hidden: !shown,
+    })
+    u.start_tab(id, Start { size: (80, 24), cwd: w.path.clone(), rename: false })
+    u.save()
+}
+
+/// Has a run end; `run_ended` hears when nothing of it is left.
+priv fn Ui.stop_run(mut u: Ui, i: u64) {
+    if u.runs[i].phase is .Asked { u.runs[i].phase = .Stopped; u.runs[i].since = u.now; return }
+    if !(u.runs[i].phase is .Running) { return }
+    u.runs[i].phase = .Stopping
+    u.runs[i].since = u.now
+    u.send(.CloseTab { tab: u.runs[i].tab.clone() })
+}
+
+/// Stops the run whose tab is closed, which goes on in the widget until it has. False when it is over already.
+fn Ui.put_away_run(mut u: Ui, tab: str) -> bool {
+    let .Some(i) = u.runs.find_index({ r => r.tab == tab }) else { return false }
+    let .Some(at) = u.app.tab_index(tab) else { return false }
+    if !(u.runs[i].phase is .Running | .Stopping) { return false }
+    if !u.app.tabs[at].hidden {
+        let t = u.app.tabs[at].clone()
+        t.hidden = true
+        u.app.close_tab(tab)
+        u.app.tabs.push(move t)
+    }
+    u.stop_run(i)
+    u.save()
+    true
+}
+
+fn Ui.restart_run(mut u: Ui, workspace: str, shown: bool) {
+    let .Some(p) = u.app.current.clone() else { return }
+    let .Some(i) = u.run_of(workspace) else { u.start_run(p, workspace, shown); return }
+    match u.runs[i].phase {
+        .Asked => {}
+        .Running | .Stopping => {
+            u.runs[i].after = .Start
+            u.runs[i].shown = shown
+            u.stop_run(i)
+        }
+        .Stopped | .Ended => u.start_run(p, workspace, shown),
+    }
+}
+
+/// Whether removing a workspace has to wait for its servers.
+fn Ui.stop_before_delete(mut u: Ui, project: str, workspace: str) -> bool {
+    let .Some(i) = u.run_of(workspace) else { return false }
+    if u.app.current != .Some(project.clone()) { return false }
+    u.stop_run(i)
+    if !(u.runs[i].phase is .Stopping) { return false }
+    u.runs[i].after = .Delete
+    true
+}
+
+/// Nothing is left of a run.
+fn Ui.run_ended(mut u: Ui, tab: str, code: i64) needs { std.sys.Fs } {
+    u.app.forget_activity(tab)
+    u.forget_tab(tab)
+    let .Some(i) = u.runs.find_index({ r => r.tab == tab }) else { u.app.close_tab(tab); u.save(); return }
+    if u.runs[i].phase is .Stopping { u.run_stopped(i); return }
+    u.runs[i].phase = .Ended
+    u.runs[i].code = .Some(code)
+    // Its last screen stays, to see why.
+    if u.app.tab_index(tab) is .Some(at) { u.app.tabs[at].status = .Exited }
+    if code != 0 { u.toast(.Error, "The servers of ${u.workspace_name(u.runs[i].workspace)} ended — exit $code") }
+    u.save()
+}
+
+priv fn Ui.workspace_name(u: Ui, id: str) -> str { if u.app.find_workspace(id) is .Some((_, w)) { w.name.clone() } else { "a workspace" } }
+
+priv fn Ui.run_stopped(mut u: Ui, i: u64) needs { std.sys.Fs } {
+    let (workspace, project, after, shown) = (u.runs[i].workspace.clone(), u.runs[i].project.clone(), u.runs[i].after, u.runs[i].shown)
+    u.app.close_tab(u.runs[i].tab.clone())
+    u.runs[i].phase = .Stopped
+    u.runs[i].after = .Nothing
+    match after {
+        .Nothing => {}
+        .Start => if u.app.current == .Some(project.clone()) { u.start_run(project, workspace, shown) },
+        .Delete => u.delete_workspace(project, workspace),
+    }
+    u.save()
+}
+
+/// It could not be started, or was lost with the terminal manager.
+fn Ui.run_failed(mut u: Ui, tab: str, message: str) needs { std.sys.Fs } {
+    u.app.forget_activity(tab)
+    u.forget_tab(tab)
+    if u.runs.find_index({ r => r.tab == tab }) is .Some(i) {
+        if u.runs[i].phase is .Stopping { u.run_stopped(i); return }
+        u.runs[i].phase = .Ended
+        u.runs[i].code = .None
+        u.toast(.Error, "The servers of ${u.workspace_name(u.runs[i].workspace)} ended — $message")
+    }
+    u.app.close_tab(tab)
+    u.save()
+}
+
+/// Gives up on stops nobody confirmed.
+fn Ui.tend_runs(mut u: Ui) -> bool needs { std.sys.Fs } {
+    let changed = false
+    for i in 0..u.runs.len() {
+        if i < u.runs.len() && u.runs[i].phase is .Stopping && u.now - u.runs[i].since >= STOP_MS { u.run_stopped(i); changed = true }
+    }
+    changed
+}
+
+/// Compares what is known of the runs of a project with the tabs the daemon has, after attaching to it.
+fn Ui.find_runs(mut u: Ui, project: str, tabs: Vec<aimux.ipc.Tab>) needs { std.sys.Fs } {
+    for t in tabs {
+        if !aimux.project.is_run(t.id) { continue }
+        // It is only a name by now: the manager was restarted.
+        if u.app.tab_index(t.id) is .None { u.send(.CloseTab { tab: t.id.clone() }); continue }
+        let .Some(w) = t.workspace_id.clone() else { continue }
+        if u.run_of(w) is .Some(i) {
+            if u.runs[i].phase is .Asked { continue }
+            // Told to stop while nobody was listening.
+            if u.runs[i].tab == t.id && u.runs[i].phase is .Stopping { u.send(.CloseTab { tab: t.id.clone() }) }
+            if u.runs[i].tab == t.id && u.runs[i].phase is .Running | .Stopping { continue }
+        }
+        u.runs.retain { r => r.workspace != w }
+        u.runs.push(Run { workspace: w, project: project.clone(), tab: t.id.clone(), phase: .Running })
+    }
+    for i in 0..u.runs.len() {
+        if u.runs[i].project != project || u.app.tab_index(u.runs[i].tab) is .Some(_) { continue }
+        match u.runs[i].phase {
+            .Running => { u.runs[i].phase = .Ended; u.runs[i].code = .None }
+            .Stopping => u.run_stopped(i),
+            _ => {}
+        }
+    }
+}
+
+priv fn Ui.run_sound(mut u: Ui, name: str) needs { std.sys.Fs, std.sys.Process } {
+    if !u.config.flag("run.sound") { return }
+    let .Some(dir) = shipped("sounds") else { return }
+    if aimux.files.exists("$dir/$name.wav") { u.start(.Play { path: "$dir/$name.wav", volume: u.config.number("notifications.volume") }) }
+}
+
+/// The web servers found in the run of the active workspace.
+pub fn Ui.run_servers(u: Ui) -> Vec<aimux.servers.Server> {
+    let .Some(i) = u.run_tab() else { return [] }
+    let id = u.app.tabs[i].id.clone()
+    u.servers.filter { s => s.tab == id && s.speaks.is_web() }
+}
+
+pub fn Ui.open_run_server(mut u: Ui) needs { std.sys.Env } {
+    let all = u.run_servers()
+    if all.len() == 1 { u.follow(aimux.input.aim_of(all[0].address), false); return }
+    let items: Vec<(str, Act)> = []
+    for s in all { items.push((s.address.clone(), .FollowLink { aim: aimux.input.aim_of(s.address) })) }
+    u.open_menu(u.pointer.0, u.pointer.1, move items)
+}

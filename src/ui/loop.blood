@@ -82,6 +82,7 @@ priv fn load(version: str) -> Ui needs { Local } {
     }
     u.media.find_out()
     u.recolors = u.config.flag("theme.beta.experimentalSyntaxHighlight")
+    u.shows_run = u.prefs.shows_run()
     let pane = u.prefs.git_pane()
     u.git.mode.list = if aimux.json.get_text(pane, "fileListMode") == .Some("flat") { .Flat } else { .Tree }
     u.git.mode.join = aimux.json.get_bool(pane, "treeCompaction") ?? true
@@ -94,7 +95,7 @@ priv fn load(version: str) -> Ui needs { Local } {
     for p in u.app.projects.clone() {
         u.seen.push(p.id.clone())
         for w in aimux.state.workspaces_of(p) { u.seen.push(w.id.clone()) }
-        aimux.state.put(mut u.setup_scripts, p.id, aimux.catalog.has_setup(p.id))
+        u.look_for_scripts(p.id)
     }
     if aimux.catalog.most_recent(u.app.projects) is .Some(i) {
         u.app.load_project(u.app.projects[i].id.clone(), false)
@@ -488,6 +489,7 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     u.look_for_captures()
     u.bring_elements()
     u.tend_shortcut()
+    if u.tend_runs() { changed = true }
     u.forget_unseen()
     u.hand_out()
     if u.suggest_at is .Some(t) && now >= t { u.suggest_at = .None; u.suggest(false) }
@@ -520,20 +522,19 @@ priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
     if u.save_at is .Some(t) { due = std.num.min(due, t) }
     if u.suggest_at is .Some(t) { due = std.num.min(due, t) }
     due = std.num.min(due, std.num.min(u.git_due(), std.num.min(u.share_due(), u.shortcut_due())))
+    for r in u.runs { if r.phase is .Stopping { due = std.num.min(due, r.since + STOP_MS) } }
     if u.arriving.len() > 0 { due = std.num.min(due, u.now + 100) }
     for w in u.waits { due = std.num.min(due, w.at) }
     if u.edge_scroll != 0 && !u.edge_busy { due = std.num.min(due, u.edge_at) }
     due
 }
 
-/// Sees which branch each workspace is on, and which projects have a setup script.
+/// Sees which branch each workspace is on, and which projects have their scripts.
 priv fn Ui.look_around(mut u: Ui) -> bool needs { std.sys.Env, std.sys.Fs } {
     let changed = false
     for p in 0..u.app.projects.len() {
         let id = u.app.projects[p].id.clone()
-        let there = aimux.catalog.has_setup(id)
-        let known = u.setup_scripts.any { s => s.0 == id && s.1 == there }
-        if !known { aimux.state.put(mut u.setup_scripts, id, there); changed = true }
+        if u.look_for_scripts(id) { changed = true }
         let all = aimux.state.workspaces_of(u.app.projects[p])
         let moved = false
         for i in 0..all.len() {
@@ -670,6 +671,8 @@ priv fn Ui.attach(mut u: Ui, mut wire: Wire) needs { Local, Wires } {
     let .Some(c) = wire.client.take() else { return }
     // Before the tabs, whose programs ask as they start.
     u.pictures.served = c.has("pictures")
+    let manager = c.hello.manager_capabilities.clone()
+    u.leaks_runs = manager.len() > 0 && !manager.contains("wholeRuns")
     if u.pictures.served {
         u.pictures.told = .Some(u.picture_host())
         let _ = c.send(.SetPictures { host: u.picture_host() })

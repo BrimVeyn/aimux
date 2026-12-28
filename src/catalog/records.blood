@@ -30,6 +30,8 @@ pub struct WorkspaceRecord {
     pub updated_at: str = "",
     pub setup_ran_at: Option<str> = .None,
     pub setup_exit_code: Option<f64> = .None,
+    /// The port its dev servers are given.
+    pub run_port: Option<f64> = .None,
     /// As read; `to_value` writes the members above over it.
     pub raw: std.json.Value = .Null,
 }
@@ -121,6 +123,7 @@ pub fn WorkspaceRecord.read(v: std.json.Value) -> WorkspaceRecord fails { Unread
         updated_at: r.need("updatedAt"),
         setup_ran_at: r.opt("setupRanAt"),
         setup_exit_code: r.opt_num("setupExitCode"),
+        run_port: r.opt_num("runPort"),
         raw: v.clone(),
     }
     if !r.ok { fail Unreadable {} }
@@ -147,6 +150,7 @@ pub fn WorkspaceRecord.to_value(w: WorkspaceRecord) -> std.json.Value {
     aimux.json.set_text(mut v, "name", w.name)
     aimux.json.set_text(mut v, "path", w.path)
     aimux.json.set_text(mut v, "repoRoot", w.repo_root)
+    aimux.json.set_opt(mut v, "runPort", opt_number(w.run_port))
     aimux.json.set_opt(mut v, "setupExitCode", opt_number(w.setup_exit_code))
     aimux.json.set_opt_text(mut v, "setupRanAt", w.setup_ran_at)
     aimux.json.set_text(mut v, "source", w.source.name())

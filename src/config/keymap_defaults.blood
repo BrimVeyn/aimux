@@ -2,7 +2,7 @@
 namespace aimux.keymaps
 
 /// Mode, keys, action, description, and whether it repeats while the leader is not pressed again.
-pub const DEFAULTS: [(str, str, str, str, bool); 383] = [
+pub const DEFAULTS: [(str, str, str, str, bool); 385] = [
     ("navigation", "<C-c>", "quit", "Quit", false),
     ("navigation", "<C-n>", "new-tab", "New tab", false),
     ("navigation", "<C-p>", "create-workspace-modal", "Create workspace", false),
@@ -46,6 +46,7 @@ pub const DEFAULTS: [(str, str, str, str, bool); 383] = [
     ("navigation", "<Leader>g", "open-captures", "Captures", false),
     ("navigation", "<Leader>v", "comment-picture", "Look at picture", false),
     ("navigation", "<Leader>u", "toggle-stats", "Stats", false),
+    ("navigation", "<Leader>r", "toggle-run", "Start or stop the dev servers", false),
     ("navigation", "<Leader>,", "enter-settings", "Settings", false),
     ("navigation", "<Leader>1", "switch-tab-by-index 1", "Tab 1", false),
     ("navigation", "<Leader>2", "switch-tab-by-index 2", "Tab 2", false),
@@ -83,6 +84,7 @@ pub const DEFAULTS: [(str, str, str, str, bool); 383] = [
     ("terminal-input", "<Leader>g", "open-captures", "Captures", false),
     ("terminal-input", "<Leader>v", "comment-picture", "Look at picture", false),
     ("terminal-input", "<Leader>u", "toggle-stats", "Stats", false),
+    ("terminal-input", "<Leader>r", "toggle-run", "Start or stop the dev servers", false),
     ("terminal-input", "<Leader>,", "enter-settings", "Settings", false),
     ("terminal-input", "<Leader>1", "switch-tab-by-index 1", "Tab 1", false),
     ("terminal-input", "<Leader>2", "switch-tab-by-index 2", "Tab 2", false),
@@ -417,7 +419,7 @@ pub const PASSTHROUGH: [str; 23] = [
 
 /// Every action a key can be bound to, and the arguments it takes: `integer`, `number`, `text`, `mode`,
 /// or the words to choose from. A `?` makes one optional.
-pub const ACTIONS: [(str, str); 186] = [
+pub const ACTIONS: [(str, str); 187] = [
     ("activate-settings-row", ""),
     ("adjust-settings-row", "integer"),
     ("approve-turn", ""),
@@ -596,6 +598,7 @@ pub const ACTIONS: [(str, str); 186] = [
     ("toggle-git-reviewed", ""),
     ("toggle-mode", ""),
     ("toggle-project-bar", ""),
+    ("toggle-run", ""),
     ("toggle-selected-git-folder", ""),
     ("toggle-sidebar", ""),
     ("toggle-sidebar-from-input", ""),

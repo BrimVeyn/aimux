@@ -264,3 +264,33 @@ test "projects move up and down the list" {
 test "changed lines are written short" {
     assert short_count(950) == "950" && short_count(4830) == "4.8k" && short_count(4000) == "4k" && short_count(12345) == "12k"
 }
+
+priv fn told(status: aimux.project.Status) -> Vec<aimux.ipc.Tab> {
+    [
+        aimux.ipc.Tab { id: "a", assistant: "claude", title: "a", command: "claude", status: .Running },
+        aimux.ipc.Tab { id: "run-1", assistant: "terminal", title: "Run", command: "env AIMUX_PORT=20010 bash /p/run.sh", status },
+    ]
+}
+
+test "a run stays in its widget, comes back alive and never by itself" {
+    let a = app_with(["a"])
+    let run = on("run-1")
+    run.hidden = true
+    run.command = "env AIMUX_PORT=20010 bash '/p/run.sh'"
+    a.add_tab(run)
+    assert a.active == .Some("a") && a.shown_tabs().len() == 1
+    a.keep_snapshot()
+    a.load_project("p", false)
+    assert ids(a) == "a"
+    // The daemon knows it from before aimux was closed.
+    a.attached(told(.Running), .Some("a"))
+    assert ids(a) == "arun-1" && a.tabs[1].hidden && a.tabs[1].is_run()
+    // Put among the tabs, it stays there.
+    a.tabs[1].hidden = false
+    a.keep_snapshot()
+    a.load_project("p", false)
+    a.attached(told(.Running), .Some("a"))
+    assert !a.tabs[1].hidden
+    a.attached(told(.Disconnected), .Some("a"))
+    assert ids(a) == "a"
+}

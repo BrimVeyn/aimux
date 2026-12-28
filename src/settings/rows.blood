@@ -79,7 +79,7 @@ struct Told {
     restart: bool = false,
 }
 
-const TOLD: [Told; 41] = [
+const TOLD: [Told; 43] = [
     Told { id: "autoCommit.enabled", label: "Auto-commit", description: "Offer a generated commit message when you commit from git mode." },
     Told { id: "autoCommit.timeoutMs", label: "Auto-commit timeout", description: "How long the assistant gets to produce one, in milliseconds.", step: 10000 },
     Told { id: "autoRename.enabled", label: "Auto-rename tabs", description: "Name a tab from the first real prompt you send it.", restart: true },
@@ -90,6 +90,8 @@ const TOLD: [Told; 41] = [
     Told { id: "autoRename.branchInstructions", label: "Branch naming rules", description: "Your own rules for generated workspace branch names, e.g. \"prefix with the ticket id: ABC-123/short-subject\".", placeholder: "type/kebab-subject, in English" },
     Told { id: "notifications.sound", label: "Sound" },
     Told { id: "notifications.volume", label: "Volume", description: "Percent of the file's own level. Ignored by `aplay`, which plays at the system volume.", step: 5 },
+    Told { id: "run.animation", label: "Animate the button", description: "A light passes over Start and Stop while the servers come up or go down." },
+    Told { id: "run.sound", label: "Sound of the button", description: "A short sound at a start and at a stop, at the volume of the notifications." },
     Told { id: "readyToTest.enabled", label: "Ready to test", description: "Mark a tab whose assistant changed files in its last turn, with what there is to look at." },
     Told { id: "panes.pictures", label: "Pictures in panes", description: "Draw the images programs send, such as Claude Code's thumbnails. Needs Ghostty or Kitty, not tmux. Claude notices when it starts." },
     Told { id: "webPicker.enabled", label: "Web element picker", description: "Let the browser extension send the element you point at to an assistant. Nothing listens while this is off." },
@@ -191,6 +193,22 @@ priv fn all_stored(c: aimux.config.Config, ids: Vec<str>) -> Vec<Row> {
     out
 }
 
+/// A project's script, as a field when it is one command.
+priv fn script_row(s: aimux.catalog.Script, p: Project, description: str) -> Row needs { std.sys.Env, std.sys.Fs } {
+    let lines = aimux.catalog.script_lines(s, p.id)
+    let row = Row {
+        id: "${if s is .Setup { "setup" } else { "run" }}.script.${p.id}", label: p.name.clone(), description: description.clone(), kind: .Text,
+        placeholder: "nothing yet", value: lines.get_cloned(0) ?? "",
+    }
+    if lines.len() > 1 {
+        row.kind = .Action
+        row.placeholder = ""
+        row.description = "${lines.len()} lines — too much for one field. Opens your editor."
+        row.value = "${lines.len()} lines ›"
+    }
+    row
+}
+
 /// Every section of the screen, in its order.
 pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.sys.Env, std.sys.Fs } {
     let dir = aimux.paths.config_dir()
@@ -199,20 +217,11 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
     sound.options = sounds()
     sound.description = "\"off\" disables it. Drop your own in $dir/sounds."
     let setup: Vec<Row> = []
+    let run = all_stored(c, ["run.animation", "run.sound"])
     let bases: Vec<Row> = []
     for p in live.projects {
-        let lines = aimux.catalog.setup_lines(p.id)
-        let row = Row {
-            id: "setup.script.${p.id}", label: p.name.clone(), description: "Runs once in each new workspace, from its root.", kind: .Text,
-            placeholder: "nothing yet", value: lines.get_cloned(0) ?? "",
-        }
-        if lines.len() > 1 {
-            row.kind = .Action
-            row.placeholder = ""
-            row.description = "${lines.len()} lines — too much for one field. Opens your editor."
-            row.value = "${lines.len()} lines ›"
-        }
-        setup.push(row)
+        setup.push(script_row(.Setup, p, "Runs once in each new workspace, from its root."))
+        run.push(script_row(.Run, p, "Starts the dev servers, from the workspace's root. $$AIMUX_PORT is its own port."))
         bases.push(Row {
             id: "workspace.defaultBaseRef.${p.id}", label: p.name.clone(), kind: .Text, value: p.base_ref.clone(),
             description: "Branch new workspaces fork from. Empty follows the repo's own default.", placeholder: "the repo's default",
@@ -270,6 +279,7 @@ pub fn sections(c: aimux.config.Config, live: Live) -> Vec<Section> needs { std.
             Row { id: "notifications.test", label: "Test sound", description: "Play the selected sound now.", kind: .Action, value: sound.value.clone() },
         ] },
         Section { id: "setup", label: "Setup", glyph: "✦", rows: setup },
+        Section { id: "run", label: "Run", glyph: "▶", rows: run },
         Section { id: "workspace", label: "Workspaces", glyph: "⌂", rows: bases },
         Section { id: "git", label: "Git", glyph: "⎇", rows: git },
         Section { id: "captures", label: "Captures", glyph: "▣", rows: all_stored(c, ["captures.shortcut", "captures.offer", "captures.folder", "captures.conversation", "pageCaptures.sizes", "pageCaptures.browser"]) },

@@ -18,6 +18,13 @@ priv const LINGER_NS: u64 = 1000000000
 /// How long a closed tab's program gets to leave after the hang-up.
 priv const HANG_UP_NS: u64 = 250000000
 
+/// How long dev servers get to end on their own, how long after that they are waited for, and how often one looks.
+priv const RUN_GRACE_NS: u64 = 3000000000
+priv const RUN_LAST_NS: u64 = 1000000000
+priv const RUN_LOOK_NS: u64 = 50000000
+/// The same grace when this process has to go itself: whoever replaces it waits three seconds.
+priv const RUN_QUIT_NS: u64 = 1500000000
+
 /// How often a program that is on its way out is looked at.
 priv const REAP_NS: u64 = 2000000
 
@@ -35,12 +42,31 @@ priv struct Leaving {
     /// Whether clients still have to hear about the exit.
     announce: bool,
     deadline: u64,
+    /// It was told to go, so how it went says nothing.
+    asked: bool = false,
+}
+
+/// The program of a run of dev servers. Unlike a shell, it takes along everything it started: a server that
+/// outlived it would keep its port.
+priv struct Run {
+    project: str,
+    family: aimux.servers.Family,
+    ending: Option<Ending> = .None,
+}
+
+priv struct Ending {
+    asked: bool,
+    /// Those that were told to go.
+    told: Vec<aimux.servers.Member> = [],
+    look_at: u64,
+    kill_at: u64,
 }
 
 pub struct Manager {
     pub projects: Vec<Project>,
     pub panes: Vec<aimux.pane.Pane>,
     priv leaving: Vec<Leaving>,
+    priv runs: Vec<Run>,
     /// Frames for every client, as JSON.
     pub events: Vec<str>,
     pub closed: Vec<i32>,
@@ -54,6 +80,7 @@ pub fn Manager.new(debounce_ms: u64) -> Manager {
         projects: [],
         panes: Vec.new_linear<aimux.pane.Pane>(),
         leaving: Vec.new_linear<Leaving>(),
+        runs: [],
         events: [],
         closed: [],
         data_delay: debounce_ms * MS,
@@ -92,7 +119,7 @@ pub fn Manager.pane_of_fd(m: Manager, fd: i32) -> Option<u64> {
 
 /// Whether any program is running. A tab that has only been restored has none.
 pub fn Manager.is_busy(m: Manager) -> bool {
-    if m.panes.len_linear() > 0 { return true }
+    if m.panes.len_linear() > 0 || m.runs.len() > 0 { return true }
     for i in 0..m.leaving.len_linear() {
         if m.leaving[i].announce { return true }
     }
@@ -143,7 +170,10 @@ pub fn Manager.on_readable(mut m: Manager, pane: u64, now: u64) needs { pty.PtyS
     match read {
         .Nothing => {}
         .Some => m.schedule(pane, m.after_output(pane, now))
-        .Ended => m.leave(pane, true, now + LINGER_NS)
+        .Ended => {
+            m.end_run(m.panes[pane].project.clone(), m.panes[pane].tab.clone(), false, now)
+            m.leave(pane, true, now + LINGER_NS)
+        }
     }
 }
 
@@ -182,23 +212,74 @@ priv fn Manager.leave(mut m: Manager, pane: u64, announce: bool, deadline: u64) 
     }
 }
 
+// Dev servers -----------------------------------------------------------------------------------
+
+priv fn Manager.run(m: Manager, project: str, tab: str) -> Option<u64> { m.runs.find_index { r => r.family.tab == tab && r.project == project } }
+
+priv fn Manager.is_ending(m: Manager, project: str, tab: str) -> bool { m.run(project, tab) is .Some(i) && m.runs[i].ending is .Some(_) }
+
+/// Begins to end a run, with all it started; `tend_runs` goes on with it. Answers whether there is one.
+priv fn Manager.end_run(mut m: Manager, project: str, tab: str, asked: bool, now: u64) -> bool {
+    let .Some(i) = m.run(project, tab) else { return false }
+    if m.runs[i].ending is .None { m.runs[i].ending = .Some(Ending { asked, look_at: now, kill_at: now + RUN_GRACE_NS }) }
+    true
+}
+
+/// Tells what is left of the runs that end to go, by force once their time is up.
+priv fn Manager.tend_runs(mut m: Manager, now: u64) needs { pty.PtySys, std.os.Libc, aimux.paths.Posix, std.sys.Fs, std.sys.Process } {
+    let i: u64 = 0
+    while i < m.runs.len() {
+        let .Some(e) = m.runs[i].ending.clone() else { i += 1; continue }
+        if now < e.look_at { i += 1; continue }
+        m.runs[i].family.look()
+        let left = m.runs[i].family.members.clone()
+        if left.len() == 0 || now >= e.kill_at + RUN_LAST_NS {
+            let .Some(over) = m.runs.try_remove(i) else { return }
+            m.run_ended(over.project, over.family.tab, e.asked, now)
+            continue
+        }
+        for p in left {
+            let known = e.told.contains(p)
+            if known && now < e.kill_at { continue }
+            std.sys.Process.kill(p.pid.to_u64(), if now < e.kill_at { std.os.SIGTERM } else { std.sys.SIGKILL }) ?? ()
+            if !known { e.told.push(p) }
+        }
+        e.look_at = now + RUN_LOOK_NS
+        m.runs[i].ending = .Some(move e)
+        i += 1
+    }
+}
+
+/// Nothing of the run is left: its tab may go.
+priv fn Manager.run_ended(mut m: Manager, project: str, tab: str, asked: bool, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Fs } {
+    if m.pane(project, tab) is .Some(p) {
+        // What it said last.
+        for _ in 0..16u64 { if !(m.panes[p].read() is .Some) { break } }
+        m.leave(p, true, now + LINGER_NS)
+    }
+    for i in 0..m.leaving.len_linear() {
+        if m.leaving[i].pane.tab == tab && m.leaving[i].pane.project == project { m.leaving[i].asked = asked }
+    }
+}
+
 /// Projects the screens that are due and lets go of the programs that are done.
-pub fn Manager.tick(mut m: Manager, now: u64) needs { pty.PtySys, std.os.Libc, aimux.paths.Posix, std.sys.Fs } {
+pub fn Manager.tick(mut m: Manager, now: u64) needs { pty.PtySys, std.os.Libc, aimux.paths.Posix, std.sys.Fs, std.sys.Process } {
+    if m.runs.len() > 0 { m.tend_runs(now) }
     for i in 0..m.panes.len_linear() {
         if m.panes[i].render_at is .Some(at) && at <= now { m.panes[i].find_cwd(); m.panes[i].rendered_at = now; m.render(i) }
     }
     let i: u64 = 0
     while i < m.leaving.len_linear() {
         let code = m.leaving[i].pane.exit_code()
-        if code is .None && now < m.leaving[i].deadline {
+        if code is .None && now < m.leaving[i].deadline || m.is_ending(m.leaving[i].pane.project, m.leaving[i].pane.tab) {
             i += 1
             continue
         }
         let left = m.leaving.try_remove(i)
         match move left {
             .Some(item) => {
-                let Leaving { pane, announce, .. } = move item
-                if announce { m.announce_exit(mut pane, code ?? 1) }
+                let Leaving { pane, announce, asked, .. } = move item
+                if announce { m.announce_exit(mut pane, if asked { 0 } else { code ?? 1 }) }
                 pane.close()
             }
             .None => {}
@@ -221,7 +302,11 @@ priv fn Manager.announce_exit(mut m: Manager, mut pane: aimux.pane.Pane, code: u
 
 /// When `tick` next has something to do.
 pub fn Manager.next_due(m: Manager, now: u64) -> Option<u64> {
-    let due: Option<u64> = if m.leaving.len_linear() > 0 { .Some(now + REAP_NS) } else { .None }
+    let due: Option<u64> = .None
+    for i in 0..m.leaving.len_linear() {
+        if !m.is_ending(m.leaving[i].pane.project, m.leaving[i].pane.tab) { due = .Some(now + REAP_NS) }
+    }
+    for r in m.runs { if r.ending is .Some(e) { due = .Some(std.num.min(e.look_at, due ?? e.look_at)) } }
     for i in 0..m.panes.len_linear() {
         if m.panes[i].render_at is .Some(at) {
             due = .Some(std.num.min(at, due ?? at))
@@ -244,8 +329,9 @@ priv fn Manager.drop_tab(mut m: Manager, project: u64, tab: str) {
 /// Stops a tab's program without telling anyone: whoever asked already knows. One that is still
 /// waiting to announce its own exit is silenced too, or it would take down the tab's next program.
 priv fn Manager.stop(mut m: Manager, project: str, tab: str, now: u64) needs { pty.PtySys } {
+    let run = m.end_run(project, tab, true, now)
     if m.pane(project, tab) is .Some(i) {
-        m.panes[i].hang_up()
+        if !run { m.panes[i].hang_up() }
         m.leave(i, false, now + HANG_UP_NS)
     }
     for i in 0..m.leaving.len_linear() {
@@ -253,7 +339,7 @@ priv fn Manager.stop(mut m: Manager, project: str, tab: str, now: u64) needs { p
     }
 }
 
-pub fn Manager.create(mut m: Manager, project: str, tab: str, options: aimux.protocol.CreateTab, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+pub fn Manager.create(mut m: Manager, project: str, tab: str, options: aimux.protocol.CreateTab, now: u64) needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, aimux.paths.Posix } {
     let p = m.project(project)
     let words = options.args.clone()
     words.insert(0, options.command.clone()) ?? ()
@@ -283,6 +369,10 @@ pub fn Manager.create(mut m: Manager, project: str, tab: str, options: aimux.pro
     let launch = aimux.launch.resolve(options, m.host)
     let failed: Option<str> = try {
         let pane = aimux.pane.Pane.spawn(project, tab, launch, m.host, aimux.pictures.temporary_dirs(), aimux.ids.now_ms().to_u64())?
+        if aimux.project.is_run(tab) {
+            let pid = pane.pid()
+            m.runs.push(Run { project: project.clone(), family: aimux.servers.Family { tab: tab.clone(), leader: aimux.servers.member(pid) ?? aimux.servers.Member { pid, since: std.u64.MAX } } })
+        }
         m.panes.push_linear(move pane)
         .None
     } catch {
@@ -404,7 +494,9 @@ pub fn Manager.scroll(mut m: Manager, project: str, tab: str, lines: Option<i64>
     }
 }
 
+/// A run goes on until nothing of it is left, and its exit is told as any other: only then its port is free.
 pub fn Manager.close_tab(mut m: Manager, project: str, tab: str, now: u64) needs { pty.PtySys } {
+    if m.end_run(project, tab, true, now) { return }
     m.stop(project, tab, now)
     let p = m.project(project)
     m.drop_tab(p, tab)
@@ -433,7 +525,15 @@ pub fn Manager.set_broadcast(mut m: Manager, on: bool) {
 }
 
 /// Stops every program, giving them all together one chance to leave on their own.
-pub fn Manager.shut_down(move m: Manager) needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+pub fn Manager.shut_down(move m: Manager) needs { pty.PtySys, std.os.Libc, std.sys.Clock, aimux.paths.Posix, std.sys.Fs, std.sys.Process } {
+    let start = std.sys.Clock.now()
+    for r in mut m.runs { r.ending = .Some(Ending { asked: true, look_at: 0, kill_at: start + RUN_QUIT_NS }) }
+    while m.runs.len() > 0 {
+        // A program blocks once nobody reads what it says.
+        for i in 0..m.panes.len_linear() { if aimux.project.is_run(m.panes[i].tab) { let _ = m.panes[i].read() } }
+        m.tend_runs(std.sys.Clock.now())
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
     let Manager { panes, leaving, .. } = move m
     let deadline = std.sys.Clock.now() + HANG_UP_NS
     for i in 0..panes.len_linear() { panes[i].hang_up() }

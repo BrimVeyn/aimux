@@ -166,6 +166,15 @@ must not leave the interactive session.
 | ----------------------- | ------- | ------- | ---------------------------------------------------------------------------------- |
 | `ready_to_test.enabled` | boolean | `true`  | Mark a tab whose last turn changed files. See [Ready to test](../guide/ready-to-test.md). |
 
+## `run`
+
+The button that starts and stops the [dev servers](../guide/workspaces.md#run-script) of a workspace.
+
+| Key             | Type    | Default |                                                                          |
+| --------------- | ------- | ------- | ------------------------------------------------------------------------ |
+| `run.animation` | boolean | `true`  | A light passes over the button while the servers come up or go down.     |
+| `run.sound`     | boolean | `true`  | A short sound at a start and at a stop, at the volume of notifications.  |
+
 ## `multi_repo`
 
 Repositories nested in a project, shown as one; see
@@ -432,6 +441,7 @@ left out.
 | `toggle-git-reviewed`                    |                                    | Mark file reviewed                 |
 | `toggle-mode`                            |                                    | Toggle light/dark                  |
 | `toggle-project-bar`                     |                                    | Toggle project bar                 |
+| `toggle-run`                             |                                    | Start or stop the dev servers      |
 | `toggle-selected-git-folder`             |                                    | Toggle folder                      |
 | `toggle-sidebar`                         |                                    | Toggle sidebar                     |
 | `toggle-sidebar-from-input`              |                                    | Toggle sidebar                     |
