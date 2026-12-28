@@ -149,7 +149,7 @@ priv fn Ui.draw_stage(mut u: Ui, r: aimux.state.Rect, file: Option<aimux.git.Fil
     let picture = false
     let reads = false
     let .Some(doc) = u.git.mode.docs.get_view_str(key) else { u.say(r, "Loading diff…"); return }
-    picture = doc.diff.kind == .Image || doc.diff.kind == .Pdf
+    picture = doc.diff.kind == .Image || doc.diff.kind == .Pdf || doc.diff.kind == .Film || doc.diff.kind == .Sound
     if !picture {
         word = no_text(doc.diff)
         reads = doc.patch is .Some(_)

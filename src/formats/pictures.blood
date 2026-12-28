@@ -1,0 +1,482 @@
+/// Kinds of pictures Blood's own decoder leaves out and that take little to read: read here, no program has to be
+/// started for them. What comes from a repository may be cut short or lie, so every read is within bounds.
+namespace aimux.formats
+
+/// What was found in a file: a PNG or JPEG inside it, or the pixels.
+pub enum Found {
+    Nothing,
+    Inside { from: u64, to: u64 },
+    Pixels { picture: image.Image },
+}
+
+const RAWS: [str; 20] = [
+    "cr2", "cr3", "nef", "nrw", "arw", "sr2", "srf", "dng", "orf", "rw2", "raf", "pef", "srw", "3fr", "fff", "iiq", "erf", "mrw", "x3f", "rwl",
+]
+
+/// What a camera wrote before making a picture of it. It holds one it made itself, which is what is shown.
+pub fn is_raw(ext: str) -> bool { RAWS.any({ e => e == ext }) }
+
+/// Read here: the others take a program.
+const OURS: [str; 13] = ["ico", "cur", "icns", "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "tga", "psd", "psb", "raw-preview"]
+
+pub fn is_ours(ext: str) -> bool { is_raw(ext) || OURS.any({ e => e == ext }) }
+
+/// Reads `d`, of no more than `most` pixels.
+pub fn open(d: [u8], ext: str, most: u64) -> Found {
+    if is_raw(ext) { return largest_jpeg(d) }
+    if begins(d, "qoif") { return pixels(qoi(d, most)) }
+    if begins(d, "8BPS") { return pixels(psd(d, most)) }
+    if begins(d, "icns") { return icns(d) }
+    if d.len() > 6 && u16_le(d, 0) == 0 && (u16_le(d, 2) == 1 || u16_le(d, 2) == 2) && (ext == "ico" || ext == "cur") { return ico(d, most) }
+    if d.len() > 2 && d[0] == 'P' && d[1] >= '1' && d[1] <= '7' { return pixels(pnm(d, most)) }
+    if ext == "tga" { return pixels(tga(d, most)) }
+    .Nothing
+}
+
+priv fn pixels(made: Option<image.Image>) -> Found { if made is .Some(p) { .Pixels { picture: p.clone() } } else { .Nothing } }
+
+priv fn begins(d: [u8], word: str) -> bool { d.len() >= word.len() && d[0..word.len()] == std.bytes.of_str(word).view_of() }
+
+priv fn at(d: [u8], i: u64) -> u64 { if i < d.len() { d[i].to_u64() } else { 0 } }
+priv fn u16_le(d: [u8], i: u64) -> u64 { at(d, i) | at(d, i + 1) << 8 }
+priv fn u16_be(d: [u8], i: u64) -> u64 { at(d, i) << 8 | at(d, i + 1) }
+priv fn u32_le(d: [u8], i: u64) -> u64 { u16_le(d, i) | u16_le(d, i + 2) << 16 }
+priv fn u32_be(d: [u8], i: u64) -> u64 { u16_be(d, i) << 16 | u16_be(d, i + 2) }
+
+/// Black, and covering; `None` for no picture or one that is too large.
+priv fn blank(w: u64, h: u64, most: u64) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || w > 1000000 || h > 1000000 || w * h > most { return .None }
+    .Some(Vec.filled(w * h * 4, 255u8))
+}
+
+priv fn image_of(w: u64, h: u64, move pixels: Vec<u8>) -> Option<image.Image> { .Some(image.Image { w: w.to_u32(), h: h.to_u32(), pixels }) }
+
+// Pictures inside --------------------------------------------------------------------------------
+
+/// A camera's file holds one or more JPEGs, of which the largest is the picture. Its raw data may look like one as
+/// well, which cannot be read as such.
+priv fn largest_jpeg(d: [u8]) -> Found {
+    let mark: [u8; 3] = [255, 216, 255]
+    let best: Option<(u64, u64)> = .None
+    let i: u64 = 0
+    let tries: u64 = 0
+    while i < d.len() && tries < 64 {
+        i = std.bytes.find(d, i, d.len(), mark)
+        if i >= d.len() { break }
+        tries += 1
+        let head: Option<image.Header> = try image.inspect(d[i..d.len()], image.Caps { max_pixels: 1000000000 })
+        if head is .Some(x) {
+            let n = x.w.to_u64() * x.h.to_u64()
+            let most = if best is .Some(b) { b.1 } else { 0 }
+            // Of two alike the first may be cut short by the second.
+            if n >= most { best = .Some((i, n)) }
+        }
+        i += 3
+    }
+    if best is .Some(b) { .Inside { from: b.0, to: d.len() } } else { .Nothing }
+}
+
+/// An Apple icon: a list of pictures, the larger ones as PNG.
+priv fn icns(d: [u8]) -> Found {
+    let best: Option<(u64, u64)> = .None
+    let wide: u64 = 0
+    let i: u64 = 8
+    while i + 8 < d.len() {
+        let n = u32_be(d, i + 4)
+        if n < 8 || n > d.len() - i { break }
+        let head: Option<image.Header> = try image.inspect(d[i + 8..i + n], image.Caps { max_pixels: 100000000 })
+        if head is .Some(x) && x.w.to_u64() > wide { wide = x.w.to_u64(); best = .Some((i + 8, i + n)) }
+        i += n
+    }
+    if best is .Some(b) { .Inside { from: b.0, to: b.1 } } else { .Nothing }
+}
+
+/// A Windows icon or cursor: the largest of its pictures, a PNG or a bitmap with no header of its own.
+priv fn ico(d: [u8], most: u64) -> Found {
+    let best: Option<u64> = .None
+    let score: u64 = 0
+    for k in 0..std.num.min(u16_le(d, 4), 256) {
+        let e = 6 + k * 16
+        if e + 16 > d.len() { break }
+        let w = if d[e] == 0 { 256 } else { at(d, e) }
+        let depth = if u16_le(d, 2) == 1 { std.num.min(u16_le(d, e + 6), 32) } else { 0 }
+        let s = w * 64 + depth
+        if s > score { score = s; best = .Some(e) }
+    }
+    let .Some(e) = best else { return .Nothing }
+    let (size, from) = (u32_le(d, e + 8), u32_le(d, e + 12))
+    if from >= d.len() || size > d.len() - from { return .Nothing }
+    if at(d, from) == 137 { return .Inside { from, to: from + size } }
+    pixels(icon_bitmap(d[from..from + size], most))
+}
+
+priv fn icon_bitmap(d: [u8], most: u64) -> Option<image.Image> {
+    let head = u32_le(d, 0)
+    let (w, h) = (u32_le(d, 4), u32_le(d, 8) / 2)
+    let depth = u16_le(d, 14)
+    if head < 40 || head > d.len() || u32_le(d, 16) != 0 || !([1u64, 4, 8, 24, 32].any({ n => n == depth })) { return .None }
+    let out = blank(w, h, most) ?? { return .None }
+    let colours = if depth > 8 { 0 } else if u32_le(d, 32) == 0 { 1 << depth } else { std.num.min(u32_le(d, 32), 256) }
+    let from = head + colours * 4
+    let row = (w * depth + 31) / 32 * 4
+    let mask_row = (w + 31) / 32 * 4
+    let mask = from + row * h
+    // A cut one is no picture.
+    if mask > d.len() { return .None }
+    let seen = false
+    for y in 0..h {
+        let s = from + row * (h - 1 - y)
+        for x in 0..w {
+            let o = (y * w + x) * 4
+            if depth >= 24 {
+                let p = s + x * (depth / 8)
+                out[o] = d[p + 2]
+                out[o + 1] = d[p + 1]
+                out[o + 2] = d[p]
+                if depth == 32 { out[o + 3] = d[p + 3]; if d[p + 3] != 0 { seen = true } }
+            } else {
+                let bit = x * depth
+                let n = (at(d, s + bit / 8) >> (8 - depth - bit % 8)) & ((1 << depth) - 1)
+                let p = head + n * 4
+                out[o] = at(d, p + 2).to_u8()
+                out[o + 1] = at(d, p + 1).to_u8()
+                out[o + 2] = at(d, p).to_u8()
+            }
+        }
+    }
+    // What shows through is told by a mask, unless the pixels tell it.
+    if !seen {
+        for y in 0..h {
+            for x in 0..w {
+                let hidden = (at(d, mask + mask_row * (h - 1 - y) + x / 8) >> (7 - x % 8)) & 1
+                out[(y * w + x) * 4 + 3] = if hidden == 1 { 0 } else { 255 }
+            }
+        }
+    }
+    image_of(w, h, move out)
+}
+
+// Pixels -----------------------------------------------------------------------------------------
+
+priv fn qoi(d: [u8], most: u64) -> Option<image.Image> {
+    let (w, h) = (u32_be(d, 4), u32_be(d, 8))
+    let out = blank(w, h, most) ?? { return .None }
+    let seen: Vec<u8> = Vec.filled(256, 0u8)
+    let (r, g, b, a): (u64, u64, u64, u64) = (0, 0, 0, 255)
+    let run: u64 = 0
+    let i: u64 = 14
+    let o: u64 = 0
+    while o < out.len() {
+        if run > 0 { run -= 1 } else {
+            if i >= d.len() { return .None }
+            let c = at(d, i)
+            i += 1
+            if c == 254 || c == 255 {
+                r = at(d, i)
+                g = at(d, i + 1)
+                b = at(d, i + 2)
+                i += 3
+                if c == 255 { a = at(d, i); i += 1 }
+            } else if c < 64 {
+                r = seen[c * 4].to_u64()
+                g = seen[c * 4 + 1].to_u64()
+                b = seen[c * 4 + 2].to_u64()
+                a = seen[c * 4 + 3].to_u64()
+            } else if c < 128 {
+                r = (r + (c >> 4 & 3) + 254) & 255
+                g = (g + (c >> 2 & 3) + 254) & 255
+                b = (b + (c & 3) + 254) & 255
+            } else if c < 192 {
+                let n = at(d, i)
+                i += 1
+                let by = (c & 63) + 224
+                r = (r + by + (n >> 4) + 248) & 255
+                g = (g + by) & 255
+                b = (b + by + (n & 15) + 248) & 255
+            } else { run = c & 63 }
+            let k = (r * 3 + g * 5 + b * 7 + a * 11) % 64 * 4
+            seen[k] = r.to_u8()
+            seen[k + 1] = g.to_u8()
+            seen[k + 2] = b.to_u8()
+            seen[k + 3] = a.to_u8()
+        }
+        out[o] = r.to_u8()
+        out[o + 1] = g.to_u8()
+        out[o + 2] = b.to_u8()
+        out[o + 3] = a.to_u8()
+        o += 4
+    }
+    image_of(w, h, move out)
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' }
+
+/// The next word of a header; comments are left out.
+priv fn word(d: [u8], mut i: u64) -> str {
+    while i < d.len() && (is_blank(d[i]) || d[i] == '#') {
+        if d[i] == '#' { i = std.bytes.find_byte(d, i, d.len(), '\n') } else { i += 1 }
+    }
+    let from = i
+    while i < d.len() && !is_blank(d[i]) && i - from < 32 { i += 1 }
+    std.text.from_utf8_lossy(d[from..i])
+}
+
+priv fn number(d: [u8], mut i: u64) -> u64 { std.num.parse_u64(word(d, mut i)) ?? 0 }
+
+/// PBM, PGM, PPM and PAM.
+pub fn pnm(d: [u8], most: u64) -> Option<image.Image> {
+    let kind = at(d, 1) - 48
+    let i: u64 = 2
+    let (w, h, top, each): (u64, u64, u64, u64) = (0, 0, 1, if kind == 3 || kind == 6 { 3 } else { 1 })
+    if kind == 7 {
+        for _ in 0..16 {
+            let key = word(d, mut i)
+            if key == "WIDTH" { w = number(d, mut i) } else if key == "HEIGHT" { h = number(d, mut i) } else if key == "DEPTH" { each = number(d, mut i) } else if key == "MAXVAL" { top = number(d, mut i) } else if key == "TUPLTYPE" { let _ = word(d, mut i) } else { break }
+        }
+    } else {
+        w = number(d, mut i)
+        h = number(d, mut i)
+        if kind != 1 && kind != 4 { top = number(d, mut i) }
+    }
+    i += 1
+    if top == 0 || top > 65535 || each == 0 || each > 4 { return .None }
+    let out = blank(w, h, most) ?? { return .None }
+    if kind == 4 {
+        let row = (w + 7) / 8
+        if i + row * h > d.len() { return .None }
+        for y in 0..h {
+            for x in 0..w {
+                let v: u8 = if d[i + y * row + x / 8] >> (7 - x % 8).to_u8() & 1 == 1 { 0 } else { 255 }
+                let o = (y * w + x) * 4
+                out[o] = v
+                out[o + 1] = v
+                out[o + 2] = v
+            }
+        }
+        return image_of(w, h, move out)
+    }
+    let wide: u64 = if top > 255 { 2 } else { 1 }
+    let plain = kind < 4
+    if !plain && (i > d.len() || w * h * each * wide > d.len() - i) { return .None }
+    if !plain && wide == 1 && top == 255 && each >= 3 {
+        // What ffmpeg answers, so the one worth being quick for.
+        let o: u64 = 0
+        while o < out.len() {
+            out[o] = d[i]
+            out[o + 1] = d[i + 1]
+            out[o + 2] = d[i + 2]
+            if each == 4 { out[o + 3] = d[i + 3] }
+            i += each
+            o += 4
+        }
+        return image_of(w, h, move out)
+    }
+    if plain { i -= 1 }
+    for p in 0..w * h {
+        let v: [u64; 4] = [0, 0, 0, top]
+        for c in 0..each {
+            if plain {
+                if kind == 1 {
+                    // Its digits need nothing between them.
+                    while i < d.len() && is_blank(d[i]) { i += 1 }
+                    v[c] = if at(d, i) == 49 { 0 } else { 1 }
+                    i += 1
+                } else { v[c] = number(d, mut i) }
+                if i > d.len() { return .None }
+            } else if wide == 2 { v[c] = u16_be(d, i); i += 2 } else { v[c] = at(d, i); i += 1 }
+        }
+        // One or two are grey, and grey with how much it covers.
+        if each == 2 { v[3] = v[1] }
+        if each < 3 { v[1] = v[0]; v[2] = v[0] }
+        for c in [0u64, 1, 2, 3] { out[p * 4 + c] = (std.num.min(v[c], top) * 255 / top).to_u8() }
+    }
+    image_of(w, h, move out)
+}
+
+priv fn tga(d: [u8], most: u64) -> Option<image.Image> {
+    if d.len() < 18 { return .None }
+    let kind = at(d, 2) & 7
+    let packed = at(d, 2) & 8 != 0
+    let depth = at(d, 16)
+    let (w, h) = (u16_le(d, 12), u16_le(d, 14))
+    if at(d, 2) > 11 || kind == 0 || kind > 3 || at(d, 1) > 1 { return .None }
+    if !(if kind == 2 { [15u64, 16, 24, 32].any({ n => n == depth }) } else { depth == 8 }) { return .None }
+    let out = blank(w, h, most) ?? { return .None }
+    let first = u16_le(d, 3)
+    let map = 18 + at(d, 0)
+    let map_depth = at(d, 7)
+    let each = (depth + 7) / 8
+    let i = map + if at(d, 1) == 1 { u16_le(d, 5) * ((map_depth + 7) / 8) } else { 0 }
+    let turned = at(d, 17) & 32 != 0
+    let mirrored = at(d, 17) & 16 != 0
+    let covers = at(d, 17) & 15 != 0
+    let left: u64 = 0
+    let same = false
+    for n in 0..w * h {
+        let fresh = true
+        if packed {
+            if left == 0 {
+                if i >= d.len() { return .None }
+                same = d[i] >= 128
+                left = (at(d, i) & 127) + 1
+                i += 1
+            } else { fresh = !same }
+            left -= 1
+        }
+        if fresh { i += each }
+        let p = i - each
+        if i > d.len() { return .None }
+        let c = if kind == 1 { colour(d, map + (at(d, p) - std.num.min(at(d, p), first)) * ((map_depth + 7) / 8), map_depth, covers) } else if kind == 3 { [d[p], d[p], d[p], 255u8] } else { colour(d, p, depth, covers) }
+        let y = if turned { n / w } else { h - 1 - n / w }
+        let x = if mirrored { w - 1 - n % w } else { n % w }
+        let o = (y * w + x) * 4
+        for k in [0u64, 1, 2, 3] { out[o + k] = c[k] }
+    }
+    image_of(w, h, move out)
+}
+
+priv fn colour(d: [u8], p: u64, depth: u64, covers: bool) -> [u8; 4] {
+    if depth >= 24 { return [at(d, p + 2).to_u8(), at(d, p + 1).to_u8(), at(d, p).to_u8(), if depth == 32 && covers { at(d, p + 3).to_u8() } else { 255 }] }
+    let v = u16_le(d, p)
+    [((v >> 10 & 31) * 255 / 31).to_u8(), ((v >> 5 & 31) * 255 / 31).to_u8(), ((v & 31) * 255 / 31).to_u8(), 255]
+}
+
+/// Photoshop keeps the finished picture at the end, one colour after the other.
+priv fn psd(d: [u8], most: u64) -> Option<image.Image> {
+    let large = u16_be(d, 4) == 2
+    let (parts, h, w, depth, mode) = (u16_be(d, 12), u32_be(d, 14), u32_be(d, 18), u16_be(d, 22), u16_be(d, 24))
+    // Grey, colours by number, red green blue, and the four of print.
+    if !([1u64, 2, 3, 4].any({ n => n == mode })) || depth != 8 && depth != 16 { return .None }
+    let out = blank(w, h, most) ?? { return .None }
+    let i: u64 = 26
+    let map = i + 4
+    i += 4 + u32_be(d, i)
+    i += 4 + u32_be(d, i)
+    // The layers, whose length takes twice the room in the large kind.
+    i += if large { 8 + u32_be(d, i) * 4294967296 + u32_be(d, i + 4) } else { 4 + u32_be(d, i) }
+    if i + 2 > d.len() { return .None }
+    let way = u16_be(d, i)
+    i += 2
+    let wide = depth / 8
+    let colours: u64 = if mode == 3 { 3 } else if mode == 4 { 4 } else { 1 }
+    if parts < colours || way > 1 || way == 1 && depth != 8 { return .None }
+    let used = std.num.min(parts, if mode == 3 { 4 } else { colours })
+    let counts = i
+    let count_size: u64 = if large { 4 } else { 2 }
+    if way == 1 { i += parts * h * count_size }
+    let planes: Vec<Vec<u8>> = []
+    for c in 0..used {
+        let plane: Vec<u8> = Vec.with_capacity(w * h)
+        if way == 0 {
+            let from = i + c * w * h * wide
+            if from > d.len() || w * h * wide > d.len() - from { return .None }
+            if wide == 1 { plane.push_bytes(d[from..from + w * h]) } else { for k in 0..w * h { plane.push(d[from + k * 2]) } }
+        } else {
+            for y in 0..h {
+                let n = if large { u32_be(d, counts + (c * h + y) * 4) } else { u16_be(d, counts + (c * h + y) * 2) }
+                if i > d.len() || n > d.len() - i { return .None }
+                unpack(d[i..i + n], w, mut plane)
+                i += n
+            }
+        }
+        planes.push(move plane)
+    }
+    for k in 0..w * h {
+        let o = k * 4
+        let v = planes[0][k]
+        if mode == 4 {
+            let black = planes[3][k].to_u64()
+            for c in [0u64, 1, 2] { out[o + c] = (planes[c][k].to_u64() * black / 255).to_u8() }
+        } else if mode == 3 {
+            out[o] = v
+            out[o + 1] = planes[1][k]
+            out[o + 2] = planes[2][k]
+            if used == 4 { out[o + 3] = planes[3][k] }
+        } else if mode == 2 {
+            for c in [0u64, 1, 2] { out[o + c] = at(d, map + c * 256 + v.to_u64()).to_u8() }
+        } else { for c in [0u64, 1, 2] { out[o + c] = v } }
+    }
+    image_of(w, h, move out)
+}
+
+/// A row of runs, `w` bytes once unpacked whatever it says.
+priv fn unpack(d: [u8], w: u64, mut out: Vec<u8>) {
+    let end = out.len() + w
+    let i: u64 = 0
+    while i < d.len() && out.len() < end {
+        let n = at(d, i)
+        i += 1
+        if n < 128 {
+            let k = std.num.min(std.num.min(n + 1, d.len() - i), end - out.len())
+            out.push_bytes(d[i..i + k])
+            i += n + 1
+        } else if n > 128 {
+            let v = at(d, i).to_u8()
+            for _ in 0..std.num.min(257 - n, end - out.len()) { out.push(v) }
+            i += 1
+        }
+    }
+    while out.len() < end { out.push(0) }
+}
+
+// The way up -------------------------------------------------------------------------------------
+
+/// How a photo was held, 1 to 8 as cameras count it. 1 is upright.
+pub fn held(d: [u8]) -> u64 {
+    if begins(d, "II*") || at(d, 0) == 77 && at(d, 1) == 77 && at(d, 3) == 42 { return held_in(d) }
+    if at(d, 0) != 255 || at(d, 1) != 216 { return 1 }
+    let i: u64 = 2
+    while i + 4 <= d.len() && d[i] == 255 {
+        let kind = at(d, i + 1)
+        // The pixels begin.
+        if kind == 218 { break }
+        let n = u16_be(d, i + 2)
+        if n < 2 || i + 2 + n > d.len() { break }
+        if kind == 225 && begins(d[i + 4..d.len()], "Exif") { return held_in(d[std.num.min(i + 10, i + 2 + n)..i + 2 + n]) }
+        i += 2 + n
+    }
+    1
+}
+
+priv fn two(d: [u8], i: u64, small: bool) -> u64 { if small { u16_le(d, i) } else { u16_be(d, i) } }
+
+priv fn held_in(d: [u8]) -> u64 {
+    let small = at(d, 0) == 73
+    let start = if small { u32_le(d, 4) } else { u32_be(d, 4) }
+    if start + 2 > d.len() { return 1 }
+    for k in 0..std.num.min(two(d, start, small), 256) {
+        let e = start + 2 + k * 12
+        if two(d, e, small) == 274 { let v = two(d, e + 8, small); return if v >= 1 && v <= 8 { v } else { 1 } }
+    }
+    1
+}
+
+/// Whether width and height change places.
+pub fn is_on_side(held: u64) -> bool { held > 4 }
+
+/// The picture turned upright.
+pub fn upright(move p: image.Image, held: u64) -> image.Image {
+    if held < 2 || held > 8 { return p }
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let (nw, nh) = if is_on_side(held) { (h, w) } else { (w, h) }
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match held {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            }
+            let (s, o) = ((sy * w + sx) * 4, (y * nw + x) * 4)
+            out[o] = p.pixels[s]
+            out[o + 1] = p.pixels[s + 1]
+            out[o + 2] = p.pixels[s + 2]
+            out[o + 3] = p.pixels[s + 3]
+        }
+    }
+    image.Image { w: nw.to_u32(), h: nh.to_u32(), pixels: move out }
+}

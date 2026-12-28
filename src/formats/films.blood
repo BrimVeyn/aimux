@@ -1,0 +1,178 @@
+/// Videos, sounds, and pictures only other programs can read. `ffmpeg` does most of it; every run has a time limit, and
+/// none may reach beyond the file it is given: one that is really a playlist could name an address or another file.
+namespace aimux.formats
+
+const FILMS: [str; 20] = [
+    "mp4", "m4v", "mov", "qt", "webm", "mkv", "avi", "mpg", "mpeg", "m2v", "m2ts", "vob", "3gp", "3g2", "flv", "f4v", "wmv", "asf", "ogv", "mxf",
+]
+const SOUNDS: [str; 18] = [
+    "mp3", "wav", "wave", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "aif", "aiff", "aifc", "caf", "wma", "amr", "ac3", "mka",
+]
+
+/// `.ts` and `.mts` are left out: they are TypeScript.
+pub fn is_film(ext: str) -> bool { FILMS.any({ e => e == ext }) }
+pub fn is_sound(ext: str) -> bool { SOUNDS.any({ e => e == ext }) }
+
+const READERS: str = "mov,matroska,webm,avi,mpeg,mpegvideo,mpegts,flv,asf,ogg,mxf,h264,hevc,mp3,wav,w64,flac,aac,aiff,caf,amr,ac3,eac3"
+const STILLS: str = "mov,avif,heif,tiff_pipe,jpegxl_pipe,jpegxl_anim,j2k_pipe,jp2,exr_pipe,hdr_pipe,dds_pipe,psd_pipe,ico,webp_pipe,png_pipe,jpeg_pipe,bmp_pipe"
+
+const PROBE_MS: u64 = 8000
+const FRAME_MS: u64 = 10000
+/// All of a sound is read to draw it.
+const WAVE_MS: u64 = 30000
+/// Four bytes for each pixel of the largest screen.
+const LARGEST_FRAME: u64 = 70000000
+
+@derive(Eq, Show)
+pub struct Facts {
+    /// 0 when the file does not say.
+    pub length_ms: i64 = 0,
+    pub width: i64 = 0,
+    pub height: i64 = 0,
+    /// `1920×1080 · 30 fps · h264 · aac`
+    pub words: str = "",
+}
+
+pub fn has_ffmpeg() -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } { std.sys.which("ffmpeg", .BinaryOnly) is .Some(_) }
+
+pub fn probe(path: str) -> Option<Facts> needs { std.sys.Process } {
+    let said = aimux.proc.run_bytes([
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", READERS, "-show_entries",
+        "stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels:stream_disposition=attached_pic:format=duration", "-of", "json", "file:$path",
+    ], 1000000, PROBE_MS) ?? { return .None }
+    facts(std.text.from_utf8_lossy(said.view_of()))
+}
+
+pub fn facts(json: str) -> Option<Facts> {
+    let v = std.json.Value.parse(json) ?? { return .None }
+    let out = Facts {}
+    out.length_ms = std.f64.round((std.num.parse_f64(aimux.json.get_text(aimux.json.get(v, "format"), "duration") ?? "") ?? 0.0) * 1000.0).to_i64()
+    let words: Vec<str> = []
+    let seen = (false, false)
+    for s in aimux.json.items(aimux.json.get(v, "streams")) {
+        let kind = aimux.json.get_text(s, "codec_type") ?? ""
+        let codec = aimux.json.get_text(s, "codec_name") ?? ""
+        // The cover of a song is no film.
+        if kind == "video" && !seen.0 && (aimux.json.get_num(aimux.json.get(s, "disposition"), "attached_pic") ?? 0.0) == 0.0 {
+            seen.0 = true
+            out.width = (aimux.json.get_num(s, "width") ?? 0.0).to_i64()
+            out.height = (aimux.json.get_num(s, "height") ?? 0.0).to_i64()
+            words.push("${out.width}×${out.height}")
+            let pace = per_second(aimux.json.get_text(s, "avg_frame_rate") ?? "")
+            if pace != "" { words.push("$pace fps") }
+            if codec != "" { words.push(codec.clone()) }
+        }
+        if kind == "audio" && !seen.1 {
+            seen.1 = true
+            if codec != "" { words.push(codec.clone()) }
+            if !seen.0 {
+                let hz = std.num.parse_i64(aimux.json.get_text(s, "sample_rate") ?? "") ?? 0
+                if hz > 0 { words.push("${hz / 1000}${if hz % 1000 >= 100 { ".${hz % 1000 / 100}" } else { "" }} kHz") }
+                let n = (aimux.json.get_num(s, "channels") ?? 0.0).to_i64()
+                if n > 0 { words.push(if n == 1 { "mono" } else if n == 2 { "stereo" } else { "$n channels" }) }
+            }
+        }
+    }
+    if !seen.0 && !seen.1 { return .None }
+    out.words = std.text.join(words, " · ")
+    .Some(out)
+}
+
+/// `30000/1001` as `29.97`.
+priv fn per_second(told: str) -> str {
+    let two = told.split("/")
+    let (a, b) = (std.num.parse_f64(two.get_cloned(0) ?? "") ?? 0.0, std.num.parse_f64(two.get_cloned(1) ?? "1") ?? 0.0)
+    if a <= 0.0 || b <= 0.0 || a / b > 100000.0 { return "" }
+    let n = std.f64.round(a / b * 100.0).to_i64()
+    if n % 100 == 0 { "${n / 100}" } else if n % 10 == 0 { "${n / 100}.${n % 100 / 10}" } else { "${n / 100}.${if n % 100 < 10 { "0" } else { "" }}${n % 100}" }
+}
+
+/// The moments of a film that are shown, evenly apart, in milliseconds.
+pub fn moments(length_ms: i64) -> Vec<i64> {
+    let n = std.num.clamp(length_ms / 500, 1, 24)
+    [i * length_ms / n for i in 0..n]
+}
+
+priv fn seconds(ms: i64) -> str { "${ms / 1000}.${if ms % 1000 < 100 { "0" } else { "" }}${if ms % 1000 < 10 { "0" } else { "" }}${ms % 1000}" }
+
+/// Smaller when it does not fit in the room, never larger.
+priv fn fitted(room: (u64, u64)) -> str { "scale=w='min(iw,${room.0})':h='min(ih,${room.1})':force_original_aspect_ratio=decrease:flags=bilinear" }
+
+/// The picture of a film at a moment, as a PPM. Without the graphics processor: waking it takes longer than one picture.
+pub fn frame(path: str, at_ms: i64, room: (u64, u64)) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    let argv: Vec<str> = ["ffmpeg", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-format_whitelist", READERS]
+    if at_ms > 0 { argv.push("-ss"); argv.push(seconds(at_ms)) }
+    for a in ["-i", "file:$path", "-map", "0:v:0", "-frames:v", "1", "-vf", fitted(room), "-c:v", "ppm", "-f", "image2pipe", "-"] { argv.push(a.clone()) }
+    some(aimux.proc.run_bytes(argv, LARGEST_FRAME, FRAME_MS))
+}
+
+/// A sound as the shape of its loudness, as a PNG one can see through. `ink` is `#rrggbb`.
+pub fn wave(path: str, room: (u64, u64), ink: str) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    some(aimux.proc.run_bytes([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-format_whitelist", READERS, "-vn", "-i", "file:$path", "-filter_complex",
+        "[0:a:0]aformat=channel_layouts=mono,showwavespic=s=${std.num.max(16, room.0)}x${std.num.max(16, room.1)}:scale=sqrt:colors=$ink", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-",
+    ], LARGEST_FRAME, WAVE_MS))
+}
+
+priv fn some(b: Option<std.bytes.Bytes>) -> Option<std.bytes.Bytes> {
+    if b is .Some(x) && x.len() > 0 { return b.clone() }
+    .None
+}
+
+// Pictures ---------------------------------------------------------------------------------------
+
+/// Pictures that take a program: nothing here reads them.
+const FOREIGN: [str; 15] = ["avif", "avifs", "heic", "heif", "hif", "jxl", "jp2", "j2k", "jpx", "jpf", "tif", "tiff", "exr", "hdr", "dds"]
+
+pub fn is_foreign(ext: str) -> bool { FOREIGN.any({ e => e == ext }) }
+
+/// Such a picture as one that is read here, no side much longer than the room, and its own size when that is known.
+/// `dir` is empty and ours: `sips` writes nothing but files.
+pub fn convert(path: str, ext: str, room: (u64, u64), dir: str) -> Option<(std.bytes.Bytes, (i64, i64))> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let long = std.num.max(room.0, room.1)
+    // Light as it was measured: `sips` makes it black, and it takes a curve to be seen as it is meant.
+    let measured = ext == "exr" || ext == "hdr"
+    if std.os.macos() && !measured {
+        let asked = aimux.proc.Job.start(aimux.proc.Spec { argv: ["sips", "-g", "pixelWidth", "-g", "pixelHeight", path.clone()], timeout_ms: PROBE_MS, apart: true })
+        // A photo keeps the way it was held as a JPEG; the others may be seen through.
+        let photo = ext == "heic" || ext == "heif" || ext == "hif"
+        let out = "$dir/out"
+        let done = long == 0 || aimux.proc.run_spec(aimux.proc.Spec { argv: ["sips", "-s", "format", if photo { "jpeg" } else { "png" }, "-Z", "$long", path.clone(), "--out", out.clone()], timeout_ms: FRAME_MS, apart: true }).ok()
+        let size = told_size(aimux.proc.Job.finish(move asked).stdout)
+        if long == 0 && size.0 > 0 { return .Some((std.bytes.Bytes.new(), size)) }
+        if done && size.0 > 0 && read_whole(out) is .Some(b) { return .Some((b.clone(), size)) }
+    }
+    let wide = if long == 0 { (16u64, 16u64) } else { room }
+    let asked = aimux.proc.Job.start(aimux.proc.Spec { argv: ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_entries", "stream=codec_type,width,height", "-of", "json", "file:$path"], timeout_ms: PROBE_MS, apart: true })
+    let curve = if measured { ",format=rgb48,lutrgb=r=gammaval(0.4545):g=gammaval(0.4545):b=gammaval(0.4545)" } else { "" }
+    let made = some(aimux.proc.run_bytes([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-format_whitelist", STILLS, "-i", "file:$path", "-frames:v", "1", "-vf", "${fitted(wide)}$curve", "-pix_fmt", "rgba", "-c:v", "pam", "-f", "image2pipe", "-",
+    ], LARGEST_FRAME, FRAME_MS))
+    let size: (i64, i64) = if facts(aimux.proc.Job.finish(move asked).stdout) is .Some(f) { (f.width, f.height) } else { (0, 0) }
+    if made is .Some(b) { return .Some((b.clone(), size)) }
+    // The format is said, so that it is not guessed to be one that runs commands.
+    let kind = if ext == "tif" { "tiff" } else if ext == "heif" || ext == "hif" { "heic" } else { ext.clone() }
+    if some(aimux.proc.run_bytes(["magick", "$kind:$path[0]", "-resize", "${wide.0}x${wide.1}>", "png:-"], LARGEST_FRAME, FRAME_MS)) is .Some(b) { return .Some((b.clone(), (0, 0))) }
+    .None
+}
+
+/// Whether a path can be handed to those programs: some see a pattern in `%d` or a choice in `[0]`.
+pub fn is_tame(path: str) -> bool {
+    for b in std.bytes.of_str(path).view_of() {
+        if b < 32 { return false }
+        for x in std.bytes.of_str("%[]{}*?:@\"\\").view_of() { if b == x { return false } }
+    }
+    path.starts_with("/")
+}
+
+priv fn read_whole(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } { (try std.sys.Fs.read_regular_bounded(path, LARGEST_FRAME)) }
+
+priv fn told_size(said: str) -> (i64, i64) {
+    let out: (i64, i64) = (0, 0)
+    for l in said.split("\n") {
+        let two = l.trim().split(": ")
+        let n = std.num.parse_i64(two.get_cloned(1) ?? "") ?? 0
+        if two[0] == "pixelWidth" { out.0 = n } else if two[0] == "pixelHeight" { out.1 = n }
+    }
+    out
+}
