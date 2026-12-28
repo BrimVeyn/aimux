@@ -22,6 +22,8 @@ const FRAME_MS: u64 = 10000
 const WAVE_MS: u64 = 30000
 /// Four bytes for each pixel of the largest screen.
 const LARGEST_FRAME: u64 = 70000000
+/// Three bytes for each pixel of a photo of 64 megapixels.
+const LARGEST_WHOLE: u64 = 192000100
 
 @derive(Eq, Show)
 pub struct Facts {
@@ -142,7 +144,16 @@ pub fn convert(path: str, ext: str, room: (u64, u64), dir: str) -> Option<(std.b
         if long == 0 && size.0 > 0 { return .Some((std.bytes.Bytes.new(), size)) }
         if done && size.0 > 0 && read_whole(out) is .Some(b) { return .Some((b.clone(), size)) }
     }
+    let tiled = ext == "avif" || ext == "avifs" || ext == "heic" || ext == "heif" || ext == "hif"
     let wide = if long == 0 { (16u64, 16u64) } else { room }
+    // These are often made of tiles, of which an older `ffmpeg` shows one, and a newer one cannot make all smaller.
+    if tiled {
+        if by_magick(path, ext, wide) is .Some(b) { return .Some((b.clone(), (0, 0))) }
+        let whole = some(aimux.proc.run_bytes([
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-format_whitelist", STILLS, "-i", "file:$path", "-frames:v", "1", "-pix_fmt", "rgb24", "-c:v", "ppm", "-f", "image2pipe", "-",
+        ], LARGEST_WHOLE, FRAME_MS)) ?? { return .None }
+        return .Some((whole, (0, 0)))
+    }
     let asked = aimux.proc.Job.start(aimux.proc.Spec { argv: ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_entries", "stream=codec_type,width,height", "-of", "json", "file:$path"], timeout_ms: PROBE_MS, apart: true })
     let curve = if measured { ",format=rgb48,lutrgb=r=gammaval(0.4545):g=gammaval(0.4545):b=gammaval(0.4545)" } else { "" }
     let made = some(aimux.proc.run_bytes([
@@ -150,9 +161,17 @@ pub fn convert(path: str, ext: str, room: (u64, u64), dir: str) -> Option<(std.b
     ], LARGEST_FRAME, FRAME_MS))
     let size: (i64, i64) = if facts(aimux.proc.Job.finish(move asked).stdout) is .Some(f) { (f.width, f.height) } else { (0, 0) }
     if made is .Some(b) { return .Some((b.clone(), size)) }
+    if by_magick(path, ext, wide) is .Some(b) { .Some((b.clone(), (0, 0))) } else { .None }
+}
+
+priv fn by_magick(path: str, ext: str, room: (u64, u64)) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
     // The format is said, so that it is not guessed to be one that runs commands.
-    let kind = if ext == "tif" { "tiff" } else if ext == "heif" || ext == "hif" { "heic" } else { ext.clone() }
-    if some(aimux.proc.run_bytes(["magick", "$kind:$path[0]", "-resize", "${wide.0}x${wide.1}>", "png:-"], LARGEST_FRAME, FRAME_MS)) is .Some(b) { return .Some((b.clone(), (0, 0))) }
+    let kind = if ext == "tif" { "tiff" } else if ext == "heif" || ext == "hif" { "heic" } else if ext == "avifs" { "avif" } else { ext.clone() }
+    // It was called `convert` up to version 6, which is what many systems have.
+    for name in ["magick", "convert"] {
+        let made = some(aimux.proc.run_bytes([name.clone(), "$kind:$path[0]", "-auto-orient", "-resize", "${room.0}x${room.1}>", "png:-"], LARGEST_FRAME, FRAME_MS))
+        if made is .Some(_) { return made }
+    }
     .None
 }
 
