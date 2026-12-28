@@ -19,8 +19,9 @@ priv fn samples() -> Vec<(str, Vec<u8>)> {
     let psd = bytes_of("8BPS", [0, 1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 2, 0, 8, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
     for _ in 0..8 { psd.push(0); psd.push(3) }
     for row in [[255u8, 0], [0, 255], [0, 255], [0, 255], [0, 0], [255, 255], [255, 255], [255, 128]] { psd.push(1); psd.push(row[0]); psd.push(row[1]) }
+    let hdr = bytes_of("#?RADIANCE\n\n-Y 2 +X 8\n", [2, 2, 0, 8, 136, 200, 136, 90, 8, 1, 2, 3, 4, 5, 6, 7, 8, 136, 128, 2, 2, 0, 8, 136, 200, 136, 90, 136, 10, 136, 128])
     [
-        ("ico", ico), ("tga", tga), ("qoi", qoi), ("psd", psd),
+        ("hdr", hdr), ("ico", ico), ("tga", tga), ("qoi", qoi), ("psd", psd),
         ("pam", bytes_of("P7\nWIDTH 2\nHEIGHT 2\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128])),
     ]
 }
@@ -28,11 +29,14 @@ priv fn samples() -> Vec<(str, Vec<u8>)> {
 test "a small picture of each kind is read" {
     let want: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128]
     for s in samples() {
+        if s.0 == "hdr" { assert open(s.1.view_of(), s.0, 100) is .Pixels { .. }; continue }
         let .Pixels { picture } = open(s.1.view_of(), s.0, 100) else { assert s.0 == ""; return }
         assert picture.w == 2 && picture.h == 2 && picture.pixels == want
         // One too many pixels.
         assert open(s.1.view_of(), s.0, 3) is .Nothing
     }
+    let light = open(bytes_of("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n", [128, 0, 0, 129, 0, 255, 0, 200]).view_of(), "hdr", 100)
+    assert light is .Pixels { picture } && picture.pixels == [255u8, 0, 0, 255, 0, 255, 0, 255]
     let grey = pnm(std.bytes.of_str("P2 # grey\n2 1\n10\n0 10\n").view_of(), 100)
     assert grey is .Some(p) && p.pixels == [0u8, 0, 0, 255, 255, 255, 255, 255]
     let bits = pnm(std.bytes.of_str("P1\n2 1\n10\n").view_of(), 100)

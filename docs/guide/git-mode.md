@@ -89,29 +89,65 @@ Markdown colours, with the diff marked on top of them.
 
 ### Images
 
-A changed PNG, JPEG, WebP, GIF, BMP or SVG (up to 32 MB) is drawn, the old one
-beside the new one, no larger than it is, with its format, its size and its
-dimensions below. Of an animation it is the first picture. What cannot be
-drawn says why: AVIF, ICO and TIFF, a file cut short, an SVG that takes longer
-than 5 seconds.
+A changed image is drawn, the old one beside the new one, no larger than it
+is, with its format, its size and its dimensions below. Photos are shown the
+way they were held. Of an animation it is the first picture. The images above
+and below in the list are made ahead, so that going through them does not wait.
+
+| Kinds | Needs |
+| ----- | ----- |
+| PNG, APNG, JPEG, WebP, GIF, BMP, SVG | nothing |
+| ICO, CUR, ICNS, PSD, PSB, TGA, QOI, Radiance HDR, PPM, PGM, PBM, PAM | nothing |
+| Camera files: CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF, SRW… | nothing: the picture the camera put inside is shown |
+| HEIC, HEIF, AVIF, JPEG XL, JPEG 2000, TIFF, DDS | nothing on macOS; ffmpeg or ImageMagick on Linux |
+| OpenEXR | ffmpeg |
+
+The first kinds are read up to 32 MB, the others up to 256 MB. What cannot be
+drawn says why: a file cut short, a program that is missing, an SVG that takes
+longer than 5 seconds.
 
 A symbolic link to an image is followed inside the repository. One that leads
 out of it is shown as git has it, as the path it holds.
 
+### Videos and sounds
+
+A changed video (MP4, MOV, WebM, MKV, AVI, MPEG, WMV, FLV, 3GP, OGV, MXF…, up
+to 1 GB) shows both versions at the same moment, with their length, dimensions,
+frames a second and codecs below.
+
+- `↑` / `↓`, `Ctrl+U` / `Ctrl+D`, the mouse wheel — previous / next moment, up
+  to 24 of them evenly apart
+
+A changed sound (MP3, WAV, FLAC, OGG, Opus, M4A, AAC, AIFF, WMA…) shows how
+loud it is from beginning to end, on both sides.
+
+Both take [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg`,
+`apt install ffmpeg`). The version git holds is written for it to
+`~/.local/state/aimux-<profile>/captures-of-git`, and removed after an hour.
+
+`.ts` and `.mts` files are taken for TypeScript, not for video.
+
 ### PDFs
 
-A changed `.pdf` (up to 15 MB) is shown as pages, not as a binary
-placeholder: the old page on the left, the new one on the right, scaled
-to fit. Pages are compared by how they render, so the header lists the
-pages that actually look different, and the view opens on the first of
-them.
+A changed `.pdf`, or an Illustrator `.ai` that has a PDF inside (up to 15 MB),
+is shown as pages, not as a binary placeholder: the old page on the left, the
+new one on the right, scaled to fit. Pages are compared by how they render, so
+the header lists the pages that actually look different, and the view opens on
+the first of them.
 
 - `↑` / `↓`, `Ctrl+U` / `Ctrl+D`, the mouse wheel — previous / next page,
   changed or not
 
 Rendering needs [poppler](https://poppler.freedesktop.org)
-(`brew install poppler`, `apt install poppler-utils`) and, like image
-diffs, a Kitty-compatible terminal (Kitty, Ghostty, WezTerm).
+(`brew install poppler`, `apt install poppler-utils`).
+
+### Git LFS
+
+What [Git LFS](https://git-lfs.com) keeps is shown like any other file. When
+one side was not downloaded, it says so: `git lfs pull` gets it.
+
+Pictures of any kind need a Kitty-compatible terminal (Kitty, Ghostty,
+WezTerm). In another one, sizes, lengths and dimensions are still told.
 
 ## Keybindings
 

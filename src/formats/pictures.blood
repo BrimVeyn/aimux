@@ -17,7 +17,7 @@ const RAWS: [str; 20] = [
 pub fn is_raw(ext: str) -> bool { RAWS.any({ e => e == ext }) }
 
 /// Read here: the others take a program.
-const OURS: [str; 13] = ["ico", "cur", "icns", "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "tga", "psd", "psb", "raw-preview"]
+const OURS: [str; 13] = ["hdr", "ico", "cur", "icns", "qoi", "pnm", "ppm", "pgm", "pbm", "pam", "tga", "psd", "psb"]
 
 pub fn is_ours(ext: str) -> bool { is_raw(ext) || OURS.any({ e => e == ext }) }
 
@@ -29,6 +29,7 @@ pub fn open(d: [u8], ext: str, most: u64) -> Found {
     if begins(d, "icns") { return icns(d) }
     if d.len() > 6 && u16_le(d, 0) == 0 && (u16_le(d, 2) == 1 || u16_le(d, 2) == 2) && (ext == "ico" || ext == "cur") { return ico(d, most) }
     if d.len() > 2 && d[0] == 'P' && d[1] >= '1' && d[1] <= '7' { return pixels(pnm(d, most)) }
+    if begins(d, "#?") { return pixels(radiance(d, most)) }
     if ext == "tga" { return pixels(tga(d, most)) }
     .Nothing
 }
@@ -339,6 +340,65 @@ priv fn colour(d: [u8], p: u64, depth: u64, covers: bool) -> [u8; 4] {
     if depth >= 24 { return [at(d, p + 2).to_u8(), at(d, p + 1).to_u8(), at(d, p).to_u8(), if depth == 32 && covers { at(d, p + 3).to_u8() } else { 255 }] }
     let v = u16_le(d, p)
     [((v >> 10 & 31) * 255 / 31).to_u8(), ((v >> 5 & 31) * 255 / 31).to_u8(), ((v & 31) * 255 / 31).to_u8(), 255]
+}
+
+/// Radiance: light as it was measured, three colours that share an exponent, each packed by itself along a row.
+priv fn radiance(d: [u8], most: u64) -> Option<image.Image> {
+    let i: u64 = 0
+    // Lines of text up to an empty one, and then the size.
+    loop {
+        let end = std.bytes.find_byte(d, i, d.len(), '\n')
+        if end >= d.len() || i > 65536 { return .None }
+        let empty = end == i
+        i = end + 1
+        if empty { break }
+    }
+    if word(d, mut i) != "-Y" { return .None }
+    let h = number(d, mut i)
+    if word(d, mut i) != "+X" { return .None }
+    let w = number(d, mut i)
+    i += 1
+    let out = blank(w, h, most) ?? { return .None }
+    let row: Vec<u8> = Vec.filled(w * 4, 0u8)
+    // What a value is on a screen, for each exponent that is neither black nor white.
+    let seen: Vec<u8> = Vec.filled(16 * 256, 0u8)
+    for e in 0..16 {
+        for m in 1..256 {
+            let light = (m.to_f64() + 0.5) / 256.0 * std.f64.pow(2.0, e.to_f64() - 12.0)
+            seen[e * 256 + m] = std.num.min(255, std.f64.round(std.f64.pow(light, 1.0 / 2.2) * 255.0).to_i64()).to_u8()
+        }
+    }
+    for y in 0..h {
+        if i + 4 > d.len() { return .None }
+        if d[i] == 2 && d[i + 1] == 2 && u16_be(d, i + 2) == w && w >= 8 && w < 32768 {
+            i += 4
+            for c in 0..4 {
+                let x: u64 = 0
+                while x < w {
+                    let n = at(d, i)
+                    i += 1
+                    if n == 0 || i >= d.len() { return .None }
+                    let same = n > 128
+                    let k = std.num.min(if same { n - 128 } else { n }, w - x)
+                    if !same && k > d.len() - i { return .None }
+                    for j in 0..k { row[(x + j) * 4 + c] = d[if same { i } else { i + j }] }
+                    x += k
+                    i += if same { 1 } else { n }
+                }
+            }
+        } else {
+            if w * 4 > d.len() - i { return .None }
+            for j in 0..w * 4 { row[j] = d[i + j] }
+            i += w * 4
+        }
+        for x in 0..w {
+            let e = row[x * 4 + 3].to_u64()
+            for c in [0u64, 1, 2] {
+                out[(y * w + x) * 4 + c] = if e < 116 { 0 } else if e > 131 { if row[x * 4 + c] == 0 { 0 } else { 255 } } else { seen[(e - 116) * 256 + row[x * 4 + c].to_u64()] }
+            }
+        }
+    }
+    image_of(w, h, move out)
 }
 
 /// Photoshop keeps the finished picture at the end, one colour after the other.

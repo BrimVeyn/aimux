@@ -124,7 +124,7 @@ priv fn some(b: Option<std.bytes.Bytes>) -> Option<std.bytes.Bytes> {
 // Pictures ---------------------------------------------------------------------------------------
 
 /// Pictures that take a program: nothing here reads them.
-const FOREIGN: [str; 15] = ["avif", "avifs", "heic", "heif", "hif", "jxl", "jp2", "j2k", "jpx", "jpf", "tif", "tiff", "exr", "hdr", "dds"]
+const FOREIGN: [str; 14] = ["avif", "avifs", "heic", "heif", "hif", "jxl", "jp2", "j2k", "jpx", "jpf", "tif", "tiff", "exr", "dds"]
 
 pub fn is_foreign(ext: str) -> bool { FOREIGN.any({ e => e == ext }) }
 
@@ -133,7 +133,7 @@ pub fn is_foreign(ext: str) -> bool { FOREIGN.any({ e => e == ext }) }
 pub fn convert(path: str, ext: str, room: (u64, u64), dir: str) -> Option<(std.bytes.Bytes, (i64, i64))> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let long = std.num.max(room.0, room.1)
     // Light as it was measured: `sips` makes it black, and it takes a curve to be seen as it is meant.
-    let measured = ext == "exr" || ext == "hdr"
+    let measured = ext == "exr"
     if std.os.macos() && !measured {
         let asked = aimux.proc.Job.start(aimux.proc.Spec { argv: ["sips", "-g", "pixelWidth", "-g", "pixelHeight", path.clone()], timeout_ms: PROBE_MS, apart: true })
         // A photo keeps the way it was held as a JPEG; the others may be seen through.
