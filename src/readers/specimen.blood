@@ -1,0 +1,146 @@
+/// A sheet that shows what a font looks like.
+namespace aimux.readers
+
+/// The colour of the glyphs, once in the whole sheet: replace it to have another one.
+pub const INK: str = "#e6e6e6"
+
+const WIDE: f64 = 1000.0
+const MARGIN: f64 = 40.0
+
+const PANGRAM: str = "The quick brown fox jumps over the lazy dog"
+
+/// What is written, and how large at most.
+const LINES: [(str, f64); 9] = [
+    ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 44.0), ("abcdefghijklmnopqrstuvwxyz", 44.0), ("0123456789", 44.0),
+    (".,:;!?'\"()[]{}<>&@#%*+-=/\\|_~^$", 36.0), ("ÀÇÉÎÑÖØÜßàçéîñöøü€£", 36.0), (PANGRAM, 48.0), (PANGRAM, 28.0), (PANGRAM, 18.0),
+    (PANGRAM, 12.0),
+]
+
+@derive(Eq, Show)
+pub struct Specimen {
+    pub family: str,
+    pub style: str,
+    pub glyphs: u64,
+    pub version: str,
+    /// On no background, in `INK`.
+    pub svg: str,
+}
+
+pub fn is_font(path: str) -> bool { any(["ttf", "otf", "ttc", "otc", "woff", "woff2"], extension(path)) }
+
+/// `None` for what is no font, or one without outlines that we can draw.
+pub fn specimen(bytes: [u8]) -> Option<Specimen> {
+    let kind = be32(bytes, 0)
+    if kind == 0x774F4646 {
+        let (d, tables) = unpack_woff(bytes) ?? { return .None }
+        return drawn(d, tables)
+    }
+    if kind == 0x774F4632 {
+        let (d, tables) = unpack_woff2(bytes) ?? { return .None }
+        return drawn(d, tables)
+    }
+    if kind != 0x00010000 && kind != 0x4F54544F && kind != 0x74727565 && kind != 0x74746366 { return .None }
+    drawn(bytes, plain_tables(bytes))
+}
+
+enum Shapes { Lines { of: Outlines }, Curves { of: Curves } }
+
+/// A font ready to be written with.
+struct Face { shapes: Shapes, map: [u8], widths: [u8], packed_widths: bool, wide: u64, em: f64, count: u64 }
+
+priv fn drawn(d: [u8], tables: Tables) -> Option<Specimen> {
+    let head = tables.get(d, HEAD)
+    let em = be16(head, 18)
+    if em == 0 { return .None }
+    let glyf = tables.get(d, GLYF)
+    let shapes: Shapes = if glyf.len() > 0 { .Lines { of: Outlines.new(glyf, tables.get(d, LOCA), be16(head, 50) != 0, tables.packed_glyphs) } }
+        else { .Curves { of: Curves.new(tables.get(d, CFF)) ?? { return .None } } }
+    let face = Face {
+        shapes, map: char_map(tables.get(d, CMAP)), widths: tables.get(d, HMTX), packed_widths: tables.packed_widths,
+        wide: be16(tables.get(d, HHEA), 34), em: em.to_f64(), count: be16(tables.get(d, MAXP), 4),
+    }
+    let names = tables.get(d, NAME)
+    let family = font_name(names, [16, 1, 4])
+    let svg = face.sheet(family)
+    .Some(Specimen { family, style: font_name(names, [17, 2]), glyphs: face.count, version: font_name(names, [5]), svg })
+}
+
+/// In parts of the size of the letters.
+priv fn Face.width(f: Face, glyph: u64) -> f64 {
+    let i = std.num.min(glyph, std.num.max(f.wide, 1) - 1)
+    (if f.packed_widths { be16(f.widths, 1 + i * 2) } else { be16(f.widths, i * 4) }).to_f64() / f.em
+}
+
+priv fn Face.draw(f: Face, glyph: u64, mut pen: Pen) {
+    match f.shapes {
+        .Lines { of } => of.draw(glyph, mut pen),
+        .Curves { of } => of.draw(glyph, mut pen),
+    }
+}
+
+/// Characters the font does not have are left out. A blank is 0 when it has no glyph of its own.
+priv fn Face.glyphs(f: Face, text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in text.chars() {
+        let g = glyph_of(f.map, c.to_u64())
+        if g > 0 || c == ' ' { out.push(g) }
+    }
+    out
+}
+
+priv fn Face.sheet(f: Face, family: str) -> str {
+    let pen = Pen { out: std.bytes.Bytes.with_capacity(200000) }
+    let y = MARGIN / 2.0
+    let letters = f.glyphs("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz").len()
+    if letters < 10 { f.grid(mut y, mut pen) } else {
+        f.line(family[..family.floor_char_boundary(std.num.min(family.len(), 60))], 72.0, mut y, mut pen)
+        for (text, size) in LINES { f.line(text, size, mut y, mut pen) }
+    }
+    let high = (y + MARGIN / 2.0).to_i64()
+    let start = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${WIDE.to_i64()}\" height=\"$high\" viewBox=\"0 0 ${(WIDE * FINE).to_i64()} ${high * FINE.to_i64()}\"><g fill=\"$INK\">"
+    let out = std.bytes.Bytes.with_capacity(pen.out.len() + 300)
+    out.push_str(start)
+    out.push_bytes(pen.out)
+    out.push_str("</g></svg>")
+    out.into_str_lossy()
+}
+
+/// A line of text, smaller when it would not fit.
+priv fn Face.line(f: Face, text: str, size: f64, mut y: f64, mut pen: Pen) {
+    let glyphs = f.glyphs(text)
+    let wide: f64 = 0.0
+    for g in glyphs { wide += f.step(g) }
+    if wide <= 0.0 { return }
+    let real = std.num.min(size, (WIDE - 2.0 * MARGIN) / wide)
+    pen.x = MARGIN
+    pen.y = y + real * 1.05
+    pen.scale = real / f.em
+    y += real * 1.4
+    pen.out.push_str("<path d=\"")
+    for g in glyphs {
+        if g > 0 { f.draw(g, mut pen) }
+        pen.x += f.step(g) * real
+    }
+    pen.out.push_str("\"/>")
+}
+
+priv fn Face.step(f: Face, glyph: u64) -> f64 { if glyph == 0 { 0.25 } else { f.width(glyph) } }
+
+/// The first glyphs of a font without letters: symbols, or another script.
+priv fn Face.grid(f: Face, mut y: f64, mut pen: Pen) {
+    let cell = (WIDE - 2.0 * MARGIN) / 12.0
+    let shown: u64 = 0
+    pen.out.push_str("<path d=\"")
+    for g in 1..std.num.max(std.num.min(f.count, 3000), 1) {
+        if shown >= 72 { break }
+        let size = std.num.min(48.0, cell * 0.9 / std.num.max(f.width(g), 0.1))
+        pen.x = MARGIN + (shown % 12).to_f64() * cell
+        pen.y = y + (shown / 12).to_f64() * cell + 48.0
+        pen.scale = size / f.em
+        let before = pen.out.len()
+        f.draw(g, mut pen)
+        if pen.out.len() > before { shown += 1 }
+    }
+    pen.out.push_str("\"/>")
+    y += ((shown + 11) / 12).to_f64() * cell
+}

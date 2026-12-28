@@ -14,6 +14,7 @@ Package {
         Dep { name: "md", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "svg", source: .Blood }
+        Dep { name: "brotli", source: .Blood }
     ]
     ffi: Ffi { symbols: ["@indirect", "aimux_shortcut_pressed", "chmod", "dlopen", "dlsym", "dup2", "getsid", "getuid", "getxattr", "memcpy", "proc_listpids", "proc_pidfdinfo", "proc_pidinfo", "sysctl", "tcgetpgrp"] }
 }

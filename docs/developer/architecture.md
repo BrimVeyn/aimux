@@ -179,5 +179,10 @@ project, git's views, the command line. It fails when the second is slower. What
   to `MOST_THERE`, so coming back to a file costs nothing.
 - Pages of a PDF come from `pdftoppm` through a pipe, at the size shown; the pages around the one shown are made ahead.
   Two versions are compared in runs of pages, side by side.
+- `src/formats` reads small kinds of pictures itself, as starting a program takes longer than reading them. The rest go
+  through `sips`, `ffmpeg` or ImageMagick, with a time limit, and `ffmpeg` may open neither the network nor other files.
+- `src/readers` tells documents, archives, databases and fonts as text or as an SVG. It has no effects: bytes in, text out.
+- A video that git holds is written to a file first, by git itself; `ffmpeg` goes back and forth in it. The moments and
+  the images next to the one shown are made ahead.
 - An SVG is drawn by `aimux svg-task` in a process of its own: nothing else can stop one made to take for ever.
 - What was read of the last 8 workspaces (changed files, diffs, log) is shown at once on coming back, and read again.

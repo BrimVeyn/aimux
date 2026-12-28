@@ -1,0 +1,270 @@
+/// The shapes of glyphs, drawn as SVG paths.
+namespace aimux.readers
+
+/// What one specimen draws at most, so that a font made to be endless ends.
+const MAX_POINTS: u64 = 300000
+const MAX_PARTS: u64 = 5000
+const DEEPEST_PART: u64 = 6
+/// Path coordinates are whole numbers of these to a pixel.
+const FINE: f64 = 16.0
+
+/// Writes a path. Fonts count upwards from the line of writing, SVG downwards.
+struct Pen { out: std.bytes.Bytes, scale: f64 = 1.0, x: f64 = 0.0, y: f64 = 0.0, points: u64 = 0, parts: u64 = 0, steps: u64 = 0 }
+
+fn Pen.is_spent(p: Pen) -> bool { p.points > MAX_POINTS }
+
+priv fn Pen.point(mut p: Pen, x: f64, y: f64) {
+    p.points += 1
+    p.out.push_i64(((p.x + x * p.scale) * FINE).to_i64())
+    p.out.push_byte(' ')
+    p.out.push_i64(((p.y - y * p.scale) * FINE).to_i64())
+}
+
+fn Pen.move_to(mut p: Pen, x: f64, y: f64) { p.out.push_byte('M'); p.point(x, y) }
+
+fn Pen.line_to(mut p: Pen, x: f64, y: f64) { p.out.push_byte('L'); p.point(x, y) }
+
+fn Pen.curve_to(mut p: Pen, a: (f64, f64), b: (f64, f64), to: (f64, f64)) {
+    p.out.push_byte('C')
+    p.point(a.0, a.1)
+    p.out.push_byte(' ')
+    p.point(b.0, b.1)
+    p.out.push_byte(' ')
+    p.point(to.0, to.1)
+}
+
+priv fn Pen.bend_to(mut p: Pen, a: Point, x: f64, y: f64) {
+    p.out.push_byte('Q')
+    p.point(a.x, a.y)
+    p.out.push_byte(' ')
+    p.point(x, y)
+}
+
+fn Pen.close(mut p: Pen) { p.out.push_byte('Z') }
+
+/// A point of a TrueType outline: on the line, or pulling it.
+@derive(Copy)
+struct Point { x: f64, y: f64, on: bool, last: bool }
+
+/// Where the points of a glyph are in the streams of WOFF 2.
+@derive(Copy)
+struct Streams { points: u64, flags: u64, glyphs: u64, parts: u64 }
+
+/// The `glyf` table, as it is or as WOFF 2 has it.
+struct Outlines { d: [u8], loca: [u8], long: bool, packed: bool, streams: Vec<Streams> = [] }
+
+fn Outlines.new(d: [u8], loca: [u8], long: bool, packed: bool) -> Outlines {
+    let o = Outlines { d, loca, long, packed }
+    if packed { o.streams = find_streams(d) }
+    o
+}
+
+fn Outlines.draw(o: Outlines, glyph: u64, mut pen: Pen) {
+    let points: Vec<Point> = []
+    o.collect(glyph, 0, mut points, mut pen)
+    let from: u64 = 0
+    for i in 0..points.len() {
+        if !points[i].last { continue }
+        contour(points.view_of()[from..i + 1], mut pen)
+        from = i + 1
+    }
+}
+
+/// One closed line. Between two pulling points there is one on the line that is not written down.
+priv fn contour(points: [Point], mut pen: Pen) {
+    if points.len() < 2 || pen.is_spent() { return }
+    let (first, last) = (points[0], points[points.len() - 1])
+    let (x, y) = if first.on { (first.x, first.y) } else if last.on { (last.x, last.y) } else { ((first.x + last.x) / 2.0, (first.y + last.y) / 2.0) }
+    pen.move_to(x, y)
+    let pull: Option<Point> = .None
+    for p in points[if first.on { 1 } else { 0u64 }..] {
+        if pull is .Some(a) {
+            if p.on { pen.bend_to(a, p.x, p.y) } else { pen.bend_to(a, (a.x + p.x) / 2.0, (a.y + p.y) / 2.0) }
+        } else if p.on { pen.line_to(p.x, p.y) }
+        pull = if p.on { .None } else { .Some(p) }
+    }
+    if pull is .Some(a) { pen.bend_to(a, x, y) }
+    pen.close()
+}
+
+/// The points of a glyph and of the ones it is made of.
+priv fn Outlines.collect(o: Outlines, glyph: u64, depth: u64, mut out: Vec<Point>, mut pen: Pen) {
+    pen.parts += 1
+    if depth > DEEPEST_PART || pen.parts > MAX_PARTS || pen.is_spent() { return }
+    let before = out.len()
+    defer { pen.points += out.len() - before }
+    if o.packed {
+        if glyph >= o.streams.len() { return }
+        let contours = be16(o.d, 36 + glyph * 2)
+        if contours == 0xFFFF { o.compose(o.streams[glyph].parts, depth, mut out, mut pen) } else { packed_points(o.d, o.streams[glyph], contours, mut out) }
+        return
+    }
+    let (start, end) = if o.long { (be32(o.loca, glyph * 4), be32(o.loca, glyph * 4 + 4)) } else { (be16(o.loca, glyph * 2) * 2, be16(o.loca, glyph * 2 + 2) * 2) }
+    if end <= start || end > o.d.len() { return }
+    let contours = be16(o.d, start)
+    if contours >= 0x8000 { o.compose(start + 10, depth, mut out, mut pen) } else { simple_points(o.d[start..end], contours, mut out) }
+}
+
+/// A glyph made of others, each one moved and scaled.
+priv fn Outlines.compose(o: Outlines, from: u64, depth: u64, mut out: Vec<Point>, mut pen: Pen) {
+    let at = from
+    loop {
+        let flags = be16(o.d, at)
+        let glyph = be16(o.d, at + 2)
+        at += 4
+        let (dx, dy) = if flags % 2 == 1 { (signed16(o.d, at), signed16(o.d, at + 2)) } else { (signed8(o.d, at), signed8(o.d, at + 1)) }
+        at += if flags % 2 == 1 { 4 } else { 2 }
+        // Parts that hang on a point of another one are left where they are.
+        if flags / 2 % 2 == 0 { dx = 0.0; dy = 0.0 }
+        let (a, b, c, d): (f64, f64, f64, f64) = (1.0, 0.0, 0.0, 1.0)
+        if flags / 8 % 2 == 1 {
+            a = signed16(o.d, at) / 16384.0
+            d = a
+            at += 2
+        } else if flags / 64 % 2 == 1 {
+            a = signed16(o.d, at) / 16384.0
+            d = signed16(o.d, at + 2) / 16384.0
+            at += 4
+        } else if flags / 128 % 2 == 1 {
+            a = signed16(o.d, at) / 16384.0
+            b = signed16(o.d, at + 2) / 16384.0
+            c = signed16(o.d, at + 4) / 16384.0
+            d = signed16(o.d, at + 6) / 16384.0
+            at += 8
+        }
+        let first = out.len()
+        o.collect(glyph, depth + 1, mut out, mut pen)
+        for i in first..out.len() {
+            let p = out[i]
+            out[i].x = p.x * a + p.y * c + dx
+            out[i].y = p.x * b + p.y * d + dy
+        }
+        if flags / 32 % 2 == 0 || pen.parts > MAX_PARTS || at >= o.d.len() { return }
+    }
+}
+
+priv fn signed16(d: [u8], at: u64) -> f64 { signed(be16(d, at), 32768) }
+
+priv fn signed8(d: [u8], at: u64) -> f64 { signed(byte_at(d, at), 128) }
+
+priv fn signed(n: u64, half: u64) -> f64 { if n >= half { n.to_f64() - half.to_f64() * 2.0 } else { n.to_f64() } }
+
+priv fn simple_points(d: [u8], contours: u64, mut out: Vec<Point>) {
+    if contours == 0 { return }
+    let count = be16(d, 10 + (contours - 1) * 2) + 1
+    let at = 10 + contours * 2
+    at += 2 + be16(d, at)
+    if at >= d.len() { return }
+    let first = out.len()
+    let flags: Vec<u8> = Vec.with_capacity(count)
+    while flags.len() < count {
+        if at >= d.len() { return }
+        let f = d[at]
+        at += 1
+        flags.push(f)
+        if f & 8 != 0 {
+            for _ in 0..std.num.min(byte_at(d, at), count - flags.len()) { flags.push(f) }
+            at += 1
+        }
+    }
+    let x = 0.0
+    for f in flags {
+        x += step(d, f & 2 != 0, f & 16 != 0, mut at)
+        out.push(Point { x, y: 0.0, on: f & 1 != 0, last: false })
+    }
+    let y = 0.0
+    for i in 0..count {
+        y += step(d, flags[i] & 4 != 0, flags[i] & 32 != 0, mut at)
+        out[first + i].y = y
+    }
+    for i in 0..contours {
+        let end = be16(d, 10 + i * 2)
+        if end < count { out[first + end].last = true }
+    }
+}
+
+/// How far to the next point: a byte with its sign in the flags, two bytes, or nothing when it is the same.
+priv fn step(d: [u8], is_byte: bool, same: bool, mut at: u64) -> f64 {
+    if is_byte {
+        at += 1
+        let n = byte_at(d, at - 1).to_f64()
+        return if same { n } else { 0.0 - n }
+    }
+    if same { return 0.0 }
+    at += 2
+    signed16(d, at - 2)
+}
+
+/// Where every glyph starts in the streams: they have to be walked from the first one.
+priv fn find_streams(d: [u8]) -> Vec<Streams> {
+    let count = be16(d, 4)
+    let points = 36 + be32(d, 8)
+    let flags = points + be32(d, 12)
+    let glyphs = flags + be32(d, 16)
+    let s = Streams { points, flags, glyphs, parts: glyphs + be32(d, 20) }
+    let out: Vec<Streams> = Vec.with_capacity(count)
+    for i in 0..count {
+        out.push(s)
+        let contours = be16(d, 36 + i * 2)
+        if contours == 0 { continue }
+        if contours == 0xFFFF {
+            if skip_parts(d, mut s.parts) { let _ = short(d, mut s.glyphs) }
+            continue
+        }
+        let many: u64 = 0
+        for _ in 0..contours {
+            if s.points >= flags { return out }
+            many += short(d, mut s.points)
+        }
+        if s.flags + many > glyphs || glyphs > d.len() { return out }
+        for f in d[s.flags..s.flags + many] { s.glyphs += triplet_size(f % 128) }
+        s.flags += many
+        let _ = short(d, mut s.glyphs)
+    }
+    out
+}
+
+/// Past the parts of a glyph; whether they come with instructions.
+priv fn skip_parts(d: [u8], mut at: u64) -> bool {
+    let told = false
+    loop {
+        let flags = be16(d, at)
+        at += 4 + if flags % 2 == 1 { 4 } else { 2 }
+        at += if flags / 8 % 2 == 1 { 2 } else if flags / 64 % 2 == 1 { 4 } else if flags / 128 % 2 == 1 { 8 } else { 0 }
+        if flags / 256 % 2 == 1 { told = true }
+        if flags / 32 % 2 == 0 || at >= d.len() { return told }
+    }
+}
+
+@inline priv fn triplet_size(f: u8) -> u64 { if f < 84 { 1 } else if f < 120 { 2 } else if f < 124 { 3 } else { 4 } }
+
+/// The points of a simple glyph in WOFF 2: how many in each contour, a flag for each, and one to four bytes for its place.
+priv fn packed_points(d: [u8], s: Streams, contours: u64, mut out: Vec<Point>) {
+    let (points, flags, at) = (s.points, s.flags, s.glyphs)
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    for _ in 0..contours {
+        let many = short(d, mut points)
+        if out.len() > MAX_POINTS || flags + many > d.len() { return }
+        for i in 0..many {
+            let flag = byte_at(d, flags)
+            flags += 1
+            let f = flag % 128
+            let (dx, dy) = triplet(f, byte_at(d, at), byte_at(d, at + 1), byte_at(d, at + 2), byte_at(d, at + 3))
+            at += triplet_size(f.to_u8())
+            x += if f % 2 == 1 || f < 10 { dx.to_f64() } else { 0.0 - dx.to_f64() }
+            let up = if f < 10 { f % 2 == 1 } else { f / 2 % 2 == 1 }
+            y += if up { dy.to_f64() } else { 0.0 - dy.to_f64() }
+            out.push(Point { x, y, on: flag < 128, last: i + 1 == many })
+        }
+    }
+}
+
+/// How far a flag and its bytes go, without the signs.
+priv fn triplet(f: u64, a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
+    if f < 10 { return (0, f / 2 * 256 + a) }
+    if f < 20 { return ((f - 10) / 2 * 256 + a, 0) }
+    if f < 84 { return (1 + (f - 20) / 16 * 16 + a / 16, 1 + (f - 20) / 4 % 4 * 16 + a % 16) }
+    if f < 120 { return (1 + (f - 84) / 12 * 256 + a, 1 + (f - 84) % 12 / 4 * 256 + b) }
+    if f < 124 { return (a * 16 + b / 16, b % 16 * 256 + c) }
+    (a * 256 + b, c * 256 + d)
+}

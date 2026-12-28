@@ -37,6 +37,8 @@ pub enum Job {
     Draw { name: str, source: Source },
     /// Counts the pages of the two sides of a PDF and compares them.
     ReadPdf { key: str, before: Option<aimux.git.Side>, after: Option<aimux.git.Side> },
+    /// Finds the two sides of a video or a sound, and what they are.
+    ReadFilm { key: str, before: Option<aimux.git.Side>, after: Option<aimux.git.Side> },
     /// Has an assistant write the commit message for the changes `mark` names.
     Suggest { path: str, mark: str, assistant: str, model: Option<str>, staged: bool, tail: str, timeout_ms: u64 },
     /// Plays a sound with whichever player there is.
@@ -156,6 +158,7 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
         .Git { path, about, request } => .Git { path: path.clone(), about: about.clone(), said: aimux.git.answer(request) },
         .Draw { name, source } => .Drawn { name: name.clone(), drawing: draw_source(source) },
         .ReadPdf { key, before, after } => .Pages { pages: compare_pdf(key, before, after, { p => tell(.Pages { pages: p.clone() }) }) },
+        .ReadFilm { key, before, after } => .Pages { pages: read_film(key, before, after, { p => tell(.Pages { pages: p.clone() }) }) },
         .Suggest { path, mark, assistant, model, staged, tail, timeout_ms } => {
             let message: Option<(str, str)> = .None
             if commit_prompt(path, staged, tail) is .Some(prompt) && aimux.hooks.one_shot(assistant, prompt, model) is .Some(argv) {

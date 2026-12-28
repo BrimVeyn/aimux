@@ -1,0 +1,124 @@
+/// The text a reader makes: bounded, valid, and free of anything a terminal would obey.
+namespace aimux.readers
+
+/// Nobody compares more than this, and it is what a hostile file can make us write.
+pub const MAX_TEXT: u64 = 2000000
+
+/// Values that point at the same bytes over and over would have us read them each time.
+const MAX_SUMMED: u64 = 256000000
+
+const CUT: str = "… the rest is not shown"
+
+pub struct Out {
+    priv text: std.bytes.Bytes,
+    priv most: u64 = MAX_TEXT,
+    /// Something was left out.
+    priv cut: bool = false,
+    /// Bytes that were read for their checksum only.
+    priv summed: u64 = 0,
+}
+
+fn Out.new() -> Out { Out { text: std.bytes.Bytes.new() } }
+
+/// Whether more fits. A reader stops at the first no.
+fn Out.has_room(mut o: Out) -> bool {
+    if o.text.len() >= o.most { o.cut = true }
+    !o.cut
+}
+
+/// Our own words.
+fn Out.put(mut o: Out, s: str) { o.text.push_str(s) }
+
+fn Out.line(mut o: Out, s: str) {
+    o.text.push_str(s)
+    o.text.push_byte('\n')
+}
+
+fn Out.end(mut o: Out) { o.text.push_byte('\n') }
+
+/// Words of the file, on one line: blanks become spaces, control characters a mark.
+fn Out.say(mut o: Out, d: [u8]) {
+    let room = o.most - std.num.min(o.most, o.text.len())
+    if d.len() > room { o.cut = true }
+    let end = std.num.min(d.len(), room)
+    let (from, i): (u64, u64) = (0, 0)
+    while i < end {
+        let c = d[i]
+        if c >= ' ' && c != 127 && c != 0xC2 { i += 1; continue }
+        // U+0080 to U+009F are control characters too.
+        if c == 0xC2 && (i + 1 >= end || d[i + 1] >= 0xA0) { i += 1; continue }
+        o.text.push_bytes(d[from..i])
+        o.put(if c == '\n' || c == '\r' || c == '\t' { " " } else { "\u{FFFD}" })
+        i += if c == 0xC2 { 2 } else { 1 }
+        from = i
+    }
+    o.text.push_bytes(d[from..end])
+}
+
+fn Out.say_char(mut o: Out, c: u32) {
+    let one = std.bytes.Bytes.new()
+    one.push_scalar(c)
+    o.say(one)
+}
+
+/// The size and checksum that stand for bytes nobody reads.
+fn Out.sum(mut o: Out, size: u64, crc: u32) {
+    o.put("  ")
+    o.text.push_u64(size)
+    o.put("  ")
+    o.text.push_hex(crc.to_u64(), 8, .Lower)
+}
+
+fn Out.sum_of(mut o: Out, d: [u8]) {
+    o.summed += d.len()
+    if o.summed > MAX_SUMMED { o.cut = true }
+    o.sum(d.len(), if o.cut { 0 } else { std.hash.crc32(d) })
+}
+
+fn Out.finish(move o: Out) -> str {
+    let Out { text, most, cut, .. } = move o
+    if text.len() > most {
+        text.truncate(std.bytes.utf8_safe_prefix_len(text, most))
+        cut = true
+    }
+    if cut {
+        if !std.bytes.ends_with(text, b"\n") && text.len() > 0 { text.push_byte('\n') }
+        text.push_str(CUT)
+        text.push_byte('\n')
+    }
+    std.bytes.Bytes.into_str_lossy(move text)
+}
+
+/// The numbers and parts of a file that may lie or stop short: what is not there is zero, or empty.
+@inline fn byte_at(d: [u8], at: u64) -> u64 { if at < d.len() { d[at].to_u64() } else { 0 } }
+
+@inline fn be16(d: [u8], at: u64) -> u64 {
+    if at >= d.len() || d.len() - at < 2 { 0 } else { std.bytes.load_u16_be(d, at).to_u64() }
+}
+
+@inline fn be32(d: [u8], at: u64) -> u64 {
+    if at >= d.len() || d.len() - at < 4 { 0 } else { std.bytes.load_u32_be(d, at).to_u64() }
+}
+
+@inline fn le16(d: [u8], at: u64) -> u64 {
+    if at >= d.len() || d.len() - at < 2 { 0 } else { std.bytes.load_u16_le(d, at).to_u64() }
+}
+
+@inline fn le32(d: [u8], at: u64) -> u64 {
+    if at >= d.len() || d.len() - at < 4 { 0 } else { std.bytes.load_u32_le(d, at).to_u64() }
+}
+
+fn part(d: [u8], at: u64, len: u64) -> [u8] {
+    let from = std.num.min(at, d.len())
+    d[from..from + std.num.min(len, d.len() - from)]
+}
+
+/// The digits a text starts with; a number no file can mean is as good as none.
+fn number(d: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in d {
+        if c < '0' || c > '9' || n > 0xFFFFFFFF { break }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    n
+}

@@ -2,7 +2,7 @@
 namespace aimux.git
 
 @derive(std.Json, Copy, Eq, Show)
-pub enum DiffKind { Modified, New, Deleted, Renamed, Binary, Image, Pdf, TooLarge, Folder }
+pub enum DiffKind { Modified, New, Deleted, Renamed, Binary, Image, Pdf, Film, Sound, TooLarge, Folder }
 
 @derive(std.Json, Eq, Show)
 pub struct Diff {
@@ -13,15 +13,17 @@ pub struct Diff {
     pub text: str = "",
     /// `text` is only the beginning of it.
     pub cut: bool = false,
+    /// The text is what the document says, or what is in the archive, and not the file itself.
+    pub told: bool = false,
     /// Bytes on both sides, for what is not shown as text.
     pub size_before: u64 = 0,
     pub size_after: u64 = 0,
-    /// Where both sides of an image or a PDF are.
+    /// Where both sides of what is drawn or played are.
     pub before: Option<Side> = .None,
     pub after: Option<Side> = .None,
 }
 
-/// One side of an image or a PDF. The contents are read by whoever draws them, with `read`: here they would be
+/// One side of an image, a PDF, a video or a sound. The contents are read by whoever draws them, with `read`: here they would be
 /// copied from hand to hand.
 @derive(std.Json, Eq, Show)
 pub struct Side {
@@ -33,14 +35,67 @@ pub struct Side {
     pub size: u64,
     /// Of a file on the disk: another one when it was written since.
     pub stamp: str = "",
+    /// Git LFS keeps the contents apart, in this file; git only has a note of them.
+    pub kept: str = "",
+    /// They were not downloaded.
+    pub missing: bool = false,
 }
 
 /// The same name is the same contents.
 pub fn Side.name(s: Side) -> str { if s.object != "" { s.object.clone() } else { "${s.repo}/${s.path} ${s.stamp}" } }
 
 pub fn Side.read(s: Side) -> Option<std.bytes.Bytes> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if s.missing { return .None }
+    if s.kept != "" { return (try std.sys.Fs.read_regular_bounded_nofollow(s.kept, byte_limit(s.path))) }
     if s.object != "" { return aimux.proc.run_bytes(reading(s.repo, ["cat-file", "blob", s.object.clone()]), byte_limit(s.path), PATIENCE_MS) }
     read_inside(s.repo, s.path, byte_limit(s.path))
+}
+
+/// A file with the contents, for a program that wants one: what git holds is written to `dir`, once, under its name.
+pub fn Side.file(s: Side, dir: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.missing { return .None }
+    if s.kept != "" { return .Some(s.kept.clone()) }
+    if s.object == "" { return if inside(s.repo, s.path) is .Some((real, _)) { .Some(real.clone()) } else { .None } }
+    let to = "$dir/${s.object}.${extension(s.path)}"
+    if at_path(to) is .Some(had) && had.kind is .File && had.len == s.size { return .Some(to) }
+    let part = "$dir/${aimux.ids.prefixed("part")}"
+    // The shell has git write to the file itself: a video does not go through us.
+    let argv: Vec<str> = ["sh", "-c", "umask 077; out=$$1; shift; exec \"$$@\" > \"$$out\"", "sh", part.clone()]
+    for a in reading(s.repo, ["cat-file", "blob", s.object.clone()]) { argv.push(a.clone()) }
+    let ok = aimux.proc.run_spec(aimux.proc.Spec { argv, timeout_ms: PATIENCE_MS, apart: true }).ok()
+    let moved: Option<()> = if ok { try std.sys.Fs.rename(part, to) } else { .None }
+    if moved is .None { std.sys.Fs.remove(part) ?? (); return .None }
+    .Some(to)
+}
+
+/// The note Git LFS leaves in place of a file: the name of the contents and their size.
+pub fn lfs_note(text: str) -> Option<(str, u64)> {
+    if !text.starts_with("version https://git-lfs.github.com/spec/") { return .None }
+    let (name, size): (str, u64) = ("", 0)
+    for l in text.split("\n") {
+        if l.starts_with("oid sha256:") { name = l[11..l.len()].trim() }
+        if l.starts_with("size ") { size = std.num.parse_u64(l[5..l.len()].trim()) ?? 0 }
+    }
+    // It becomes part of a path.
+    if name.len() != 64 { return .None }
+    for c in name.chars() { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return .None } }
+    .Some((name, size))
+}
+
+/// No note is longer.
+const NOTE: u64 = 1024
+
+/// Looks behind such a note.
+priv fn Side.behind_note(move s: Side) -> Side needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if s.size > NOTE || s.size < 100 { return s }
+    let bytes = s.read() ?? { return s }
+    let .Some((name, size)) = lfs_note(std.text.from_utf8_lossy(bytes.view_of())) else { return s }
+    let store = ask(s.repo, ["rev-parse", "--path-format=absolute", "--git-path", "lfs/objects"]) ?? { return s }
+    let file = "$store/${name[0..2]}/${name[2..4]}/$name"
+    s.object = name
+    s.size = size
+    if at_path(file) is .Some(had) && had.kind is .File && had.len == size { s.kept = file } else { s.missing = true }
+    s
 }
 
 /// The regular file at a path of the repository, links followed as long as they stay inside: a link may lead to
@@ -61,25 +116,31 @@ pub fn read_inside(repo: str, path: str, most: u64) -> Option<std.bytes.Bytes> n
 }
 
 /// The extension in lower case, empty when there is none.
-priv fn extension(path: str) -> str {
+pub fn extension(path: str) -> str {
     let name = std.path.file_name(path) ?? path.clone()
     let dot = name.rfind(".") ?? { return "" }
     std.text.ascii_lower_str(name[dot + 1..name.len()].clone())
 }
 
-pub fn is_pdf(path: str) -> bool { extension(path) == "pdf" }
+/// Illustrator writes PDFs as well.
+pub fn is_pdf(path: str) -> bool { extension(path) == "pdf" || extension(path) == "ai" }
 
-const IMAGES: [(str, str); 11] = [
-    ("avif", "image/avif"), ("bmp", "image/bmp"), ("gif", "image/gif"), ("ico", "image/x-icon"),
-    ("jpeg", "image/jpeg"), ("jpg", "image/jpeg"), ("png", "image/png"), ("svg", "image/svg+xml"),
-    ("tif", "image/tiff"), ("tiff", "image/tiff"), ("webp", "image/webp"),
+const IMAGES: [(str, str); 10] = [
+    ("apng", "image/png"), ("bmp", "image/bmp"), ("dib", "image/bmp"), ("gif", "image/gif"), ("jfif", "image/jpeg"),
+    ("jpeg", "image/jpeg"), ("jpg", "image/jpeg"), ("png", "image/png"), ("svg", "image/svg+xml"), ("webp", "image/webp"),
 ]
 
 /// The media type of an image file, `None` for any other.
 pub fn image_type(path: str) -> Option<str> {
     let ext = extension(path)
     for i in IMAGES { if i.0 == ext { return .Some(i.1.clone()) } }
-    .None
+    if aimux.formats.is_ours(ext) || aimux.formats.is_foreign(ext) { .Some("image/$ext") } else { .None }
+}
+
+/// How what is not text is shown, `None` for what is compared line by line.
+pub fn shown_as(path: str) -> Option<DiffKind> {
+    let ext = extension(path)
+    if is_pdf(path) { .Some(.Pdf) } else if image_type(path) is .Some(_) { .Some(.Image) } else if aimux.readers.is_font(path) { .Some(.Image) } else if aimux.formats.is_film(ext) { .Some(.Film) } else if aimux.formats.is_sound(ext) { .Some(.Sound) } else { .None }
 }
 
 /// How the format of an image is called: `png`, `jpeg`.
@@ -90,7 +151,12 @@ pub fn image_label(path: str) -> str {
 
 /// The most bytes of a file that are read to be shown.
 pub fn byte_limit(path: str) -> u64 {
-    if is_pdf(path) { MAX_PDF_BYTES } else if image_type(path) is .Some(_) { MAX_IMAGE_BYTES } else { MAX_TEXT_BYTES }
+    match shown_as(path) {
+        .Some(.Pdf) => MAX_PDF_BYTES,
+        .Some(.Image) => if aimux.formats.is_ours(extension(path)) || aimux.formats.is_foreign(extension(path)) { MAX_RAW_BYTES } else { MAX_IMAGE_BYTES },
+        .Some(.Film) | .Some(.Sound) => MAX_FILM_BYTES,
+        _ => if aimux.readers.reads(path) { MAX_DOCUMENT_BYTES } else { MAX_TEXT_BYTES },
+    }
 }
 
 /// Of a longer diff only so much is read: nobody scrolls further, and git is stopped there.
@@ -113,17 +179,17 @@ priv fn in_commit(cwd: str, ref: str, path: str) -> There needs { std.sys.Proces
     let words = head.split(" ").filter { w => w != "" }
     if words.len() != 4 || words[1] == "tree" { return .Nothing }
     if !words[0].starts_with("100") { return .Link }
-    .File { side: Side { repo: cwd.clone(), object: words[2].clone(), path: path.clone(), size: std.num.parse_u64(words[3]) ?? 0 } }
+    .File { side: Side { repo: cwd.clone(), object: words[2].clone(), path: path.clone(), size: std.num.parse_u64(words[3]) ?? 0 }.behind_note() }
 }
 
-priv fn on_disk(cwd: str, path: str) -> There needs { std.sys.Fs } {
+priv fn on_disk(cwd: str, path: str) -> There needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     if inside(cwd, path) is .Some((_, s)) {
-        return .File { side: Side { repo: cwd.clone(), path: path.clone(), size: s.len, stamp: "${s.inode} ${s.modified.ns} ${s.changed.ns} ${s.len}" } }
+        return .File { side: Side { repo: cwd.clone(), path: path.clone(), size: s.len, stamp: "${s.inode} ${s.modified.ns} ${s.changed.ns} ${s.len}" }.behind_note() }
     }
     if at_path("$cwd/$path") is .Some(s) && s.kind is .Symlink { .Link } else { .Nothing }
 }
 
-/// Both sides of an image or a PDF. `false` when one is a link git compares by where it leads.
+/// Both sides of what is not text. `false` when one is a link git compares by where it leads.
 priv fn sides(mut d: Diff, cwd: str, file: FileChange, kind: DiffKind, ref: str, old: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     if kind != .New {
         match in_commit(cwd, ref, old) { .Link => return false, .Nothing => {}, .File { side } => d.before = .Some(side.clone()) }
@@ -138,7 +204,36 @@ priv fn sides(mut d: Diff, cwd: str, file: FileChange, kind: DiffKind, ref: str,
         d.before = .None
         d.after = .None
         d.kind = .TooLarge
-    } else { d.kind = if is_pdf(file.path) { .Pdf } else { .Image } }
+    } else { d.kind = shown_as(file.path) ?? .Image }
+    true
+}
+
+/// The diff of what documents say. `false` when one cannot be read as such, and is compared like any other file.
+priv fn documents(mut d: Diff, cwd: str, file: FileChange, kind: DiffKind, ref: str, old: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let whole = d.clone()
+    if !sides(mut d, cwd, file, kind, ref, old) { d = whole; return false }
+    if d.kind == .TooLarge { return true }
+    let texts: Vec<Option<str>> = []
+    let longest: u64 = 0
+    for side in [d.before.clone(), d.after.clone()] {
+        let .Some(s) = side else { texts.push(.None); continue }
+        let bytes = s.read() ?? { d = whole; return false }
+        let text = aimux.readers.as_text(s.path, bytes.view_of()) ?? { d = whole; return false }
+        longest = std.num.max(longest, text.len())
+        texts.push(.Some(text))
+    }
+    let text = aimux.diff.unified(file.path, texts[0].clone(), texts[1].clone(), if longest > WHOLE_BYTES { AROUND } else { 99999 })
+    d.cut = text.len() > MAX_SHOWN
+    if d.cut {
+        let k = MAX_SHOWN
+        while k > 0 && text.byte(k - 1) != '\n' { k -= 1 }
+        text = text[0..k].clone()
+    }
+    d.kind = kind
+    d.text = text
+    d.told = true
+    d.before = .None
+    d.after = .None
     true
 }
 
@@ -183,7 +278,8 @@ pub fn diff(cwd: str, file: FileChange, head_offset: i64, compare_ref: str) -> D
         return d
     }
     let limit = byte_limit(file.path)
-    if (is_pdf(file.path) || image_type(file.path) is .Some(_)) && sides(mut d, cwd, file, kind, ref, old) { return d }
+    if shown_as(file.path) is .Some(_) && sides(mut d, cwd, file, kind, ref, old) { return d }
+    if aimux.readers.reads(file.path) && documents(mut d, cwd, file, kind, ref, old) { return d }
     // The state told the size of the larger side already, when it counted the lines.
     if kind != .New && !file.counted { d.size_before = size_in(cwd, ref, old) } else if file.size > limit { d.size_before = file.size }
     if kind != .Deleted { d.size_after = size_of_text("$cwd/${file.path}") }

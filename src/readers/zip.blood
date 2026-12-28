@@ -1,0 +1,165 @@
+/// ZIP archives, read from their directory at the end.
+namespace aimux.readers
+
+/// What one archive may unpack to in all, whatever it says.
+const MAX_UNPACKED: u64 = 64000000
+/// A part read costs at least this much of it, so that a million empty parts end too.
+const PART_COST: u64 = 1000
+const MAX_ENTRIES: u64 = 200000
+
+@derive(Copy)
+struct Entry { name: Range, size: u64, packed: u64, crc: u32, method: u64, at: u64, locked: bool }
+
+@derive(Copy)
+struct Range { start: u64, end: u64 }
+
+struct Zip {
+    d: [u8],
+    /// By name.
+    entries: Vec<Entry>,
+    left: u64 = MAX_UNPACKED,
+    cut: bool = false,
+    scratch: std.compress.deflate.InflateScratch,
+}
+
+fn Zip.open(d: [u8]) -> Option<Zip> {
+    let end = directory_end(d) ?? { return .None }
+    let (count, size, from) = (le16(d, end + 10), le32(d, end + 12), le32(d, end + 16))
+    // The directory ends where the end record starts; what was put before the archive moves both.
+    let (at, base): (u64, u64) = if zip64(d, end) is .Some(big) { (big, 0) } else if size <= end && end - size >= from { (end - size, end - size - from) } else { (from, 0) }
+    let cut = false
+    let entries: Vec<Entry> = Vec.with_capacity(std.num.min(count, d.len() / 46))
+    while le32(d, at) == 0x02014b50 {
+        if entries.len() >= MAX_ENTRIES { cut = true; break }
+        let name = Range { start: at + 46, end: at + 46 + le16(d, at + 28) }
+        if name.end > d.len() { break }
+        let e = Entry {
+            name, size: le32(d, at + 24), packed: le32(d, at + 20), crc: le32(d, at + 16).to_u32(),
+            method: le16(d, at + 10), at: le32(d, at + 42), locked: le16(d, at + 8) % 2 == 1,
+        }
+        let extra = le16(d, at + 30)
+        if e.size == 0xFFFFFFFF || e.packed == 0xFFFFFFFF || e.at == 0xFFFFFFFF { widen(part(d, name.end, extra), mut e) }
+        e.at = std.num.min(e.at, d.len()) + base
+        entries.push(e)
+        at = name.end + extra + le16(d, at + 32)
+    }
+    if entries.len() == 0 && count > 0 { return .None }
+    entries.sort_by { (a: Entry, b: Entry) -> std.Ordering => std.bytes.cmp(d[a.name.start..a.name.end], d[b.name.start..b.name.end]) }
+    .Some(Zip { d, entries, cut, scratch: std.compress.deflate.InflateScratch.new() })
+}
+
+/// The end record is the last thing but for a comment of up to 64 KB.
+priv fn directory_end(d: [u8]) -> Option<u64> {
+    if d.len() < 22 { return .None }
+    let at = d.len() - 22
+    let last = at - std.num.min(at, 65535)
+    loop {
+        if d[at] == 'P' && le32(d, at) == 0x06054b50 { return .Some(at) }
+        if at == last { return .None }
+        at -= 1
+    }
+}
+
+/// Where the directory of a large archive starts.
+priv fn zip64(d: [u8], end: u64) -> Option<u64> {
+    if end < 20 || le32(d, end - 20) != 0x07064b50 { return .None }
+    let at = le64(d, end - 12)
+    if le32(d, at) != 0x06064b50 { return .None }
+    .Some(le64(d, at + 48))
+}
+
+/// Capped at what no file reaches, so that sums of it do not overflow.
+priv fn le64(d: [u8], at: u64) -> u64 {
+    if at >= d.len() || d.len() - at < 8 { return 0 }
+    std.num.min(std.bytes.load_u64_le(d, at), 0xFFFFFFFFFFFF)
+}
+
+/// The real numbers of an entry that has them in its extra field.
+priv fn widen(extra: [u8], mut e: Entry) {
+    let at: u64 = 0
+    while at + 4 <= extra.len() {
+        let len = le16(extra, at + 2)
+        if le16(extra, at) == 1 {
+            let i = at + 4
+            if e.size == 0xFFFFFFFF { e.size = le64(extra, i); i += 8 }
+            if e.packed == 0xFFFFFFFF { e.packed = le64(extra, i); i += 8 }
+            if e.at == 0xFFFFFFFF { e.at = le64(extra, i) }
+            return
+        }
+        at += 4 + len
+    }
+}
+
+fn Zip.name(z: Zip, i: u64) -> [u8] { z.d[z.entries[i].name.start..z.entries[i].name.end] }
+
+/// The first entry whose name is not before this one.
+fn Zip.from(z: Zip, name: [u8]) -> u64 {
+    let (low, high): (u64, u64) = (0, z.entries.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if std.bytes.cmp(z.name(mid), name) == .Less { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+fn Zip.has(z: Zip, name: [u8]) -> bool {
+    let i = z.from(name)
+    i < z.entries.len() && z.name(i) == name
+}
+
+/// A part's contents, or as much of them as the budget allows.
+fn Zip.read(mut z: Zip, name: [u8]) -> Option<Vec<u8>> {
+    let i = z.from(name)
+    if i >= z.entries.len() || z.name(i) != name { return .None }
+    let e = z.entries[i]
+    if e.locked || le32(z.d, e.at) != 0x04034b50 { return .None }
+    if z.left == 0 { z.cut = true; return .None }
+    let out = unpacked(z.d, e, z.left, mut z.scratch, mut z.cut) ?? { return .None }
+    z.left -= std.num.min(z.left, std.num.max(out.len(), PART_COST))
+    .Some(out)
+}
+
+priv fn unpacked(d: [u8], e: Entry, left: u64, mut scratch: std.compress.deflate.InflateScratch, mut cut: bool) -> Option<Vec<u8>> {
+    let packed = part(d, e.at + 30 + le16(d, e.at + 26) + le16(d, e.at + 28), e.packed)
+    if e.method == 0 {
+        if packed.len() > left { cut = true }
+        return .Some(part(packed, 0, left).to_vec())
+    }
+    if e.method != 8 { return .None }
+    let out: Vec<u8> = []
+    let how = std.compress.deflate.Options { max_out: left, max_blocks: std.u64.MAX, size_hint: std.num.min(e.size, packed.len() * 32) }
+    let end = (try std.compress.deflate.inflate_prefix_with_scratch_into(packed, how, std.compress.deflate.WINDOW, mut scratch, mut out)).ok() ?? { return .None }
+    if !(end is .Complete { .. }) { cut = true }
+    .Some(out)
+}
+
+/// One line for each entry with the checksum the archive has of it.
+fn list_zip(z: Zip, mut o: Out) {
+    for i in 0..z.entries.len() {
+        if !o.has_room() { break }
+        o.entry(z, i)
+    }
+    if z.entries.len() == 0 { o.line("(empty)") }
+    if z.cut { o.cut = true }
+}
+
+priv fn Out.entry(mut o: Out, z: Zip, i: u64) {
+    let e = z.entries[i]
+    let name = z.name(i)
+    o.say(name)
+    if !std.bytes.ends_with(name, b"/") { o.sum(e.size, e.crc) }
+    if e.locked { o.put("  encrypted") }
+    o.end()
+}
+
+/// What a document carries besides its text: pictures, fonts, embedded files.
+fn list_media(z: Zip, folder: [u8], mut o: Out) {
+    let i = z.from(folder)
+    let any = false
+    while i < z.entries.len() && std.bytes.starts_with(z.name(i), folder) && o.has_room() {
+        if !any { o.line("--- files ---") }
+        any = true
+        o.entry(z, i)
+        i += 1
+    }
+}

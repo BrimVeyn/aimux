@@ -13,7 +13,7 @@ description: Installing aimux, configuring it, and your first project.
 - at least one assistant on your `PATH`, such as `claude` or `codex`
 - for pictures: [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/), and no tmux around aimux
 - a [Nerd Font](https://www.nerdfonts.com) for the icons
-- optional: `gh`, for pull requests; `ffmpeg`, for recordings; `poppler`, for changed PDFs; Chrome, to capture web
+- optional: `gh`, for pull requests; `ffmpeg`, for recordings, videos and sounds; `poppler`, for changed PDFs; Chrome, to capture web
   pages; Xcode or `adb`, to capture simulators and Android devices
 
 ## 1. Install

@@ -81,7 +81,7 @@ test "of an immense change the beginning comes, of an immense file nothing" {
     provide { std.sys.Host } {
         let dir = pair("huge")
         defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
-        let _ = sh("$dir/t", "seq 400000 > n; seq 5000000 > h; git add -A; git commit -qm n; seq 400001 800000 > n; echo 1 > h")
+        let _ = sh("$dir/t", "seq 400000 > n; head -c 33600000 /dev/zero | tr '\\0' x > h; git add -A; git commit -qm n; seq 400001 800000 > n; echo 1 > h")
         let files = state("$dir/t", Asked {})
         assert files.len() == 2 && files[0].path == "h" && files[0].added is .None && files[1].added == .Some(400000)
         for told in [true, false] {
@@ -123,5 +123,28 @@ test "an image is told by where it is, and one behind a link that leads away is 
         let two = diff("$dir/t", f, 0, "")
         assert one.before == two.before && one.after != two.after
         assert read_inside("$dir/t", "../secret.png", 100) is .None && read_inside("$dir/t", "a [0].png", 3) is .None
+    }
+}
+
+test "a file Git LFS keeps is found where it keeps it" {
+    provide { std.sys.Host } {
+        let dir = pair("lfs")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        // `printf four | shasum -a 256`
+        let name = sh("$dir/t", "printf four | git hash-object --stdin >/dev/null; printf four | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-64")
+        let note = "version https://git-lfs.github.com/spec/v1\noid sha256:$name\nsize 4\n"
+        assert lfs_note(note) == .Some((name.clone(), 4)) && lfs_note("version https://git-lfs.github.com/spec/v1\noid sha256:../../x\nsize 4\n") is .None
+        std.sys.Fs.write_atomic("$dir/t/v.mp4", std.bytes.of_str(note).view_of()) ?? ()
+        let _ = sh("$dir/t", "git add v.mp4; git commit -qm v; printf seven77 > v.mp4")
+        let file = FileChange { path: "v.mp4", section: "unstaged", status: "M" }
+        let lost = diff("$dir/t", file, 0, "")
+        assert lost.kind == .Film && lost.before is .Some(b) && b.missing && b.file(dir) is .None && lost.after is .Some(a) && a.size == 7
+        let _ = sh("$dir/t", "d=.git/lfs/objects/${name[0..2]}/${name[2..4]}; mkdir -p $$d; printf four > $$d/$name")
+        let found = diff("$dir/t", file, 0, "")
+        assert found.before is .Some(b) && !b.missing && b.size == 4 && b.read() is .Some(x) && std.text.from_utf8_lossy(x.view_of()) == "four"
+        // What git holds itself is written out once.
+        let _ = sh("$dir/t", "git add v.mp4; git commit -qm w; echo 8 > v.mp4")
+        let d = diff("$dir/t", file, 0, "")
+        assert d.before is .Some(b) && b.file(dir) is .Some(f) && f.ends_with(".mp4") && sh(dir, "cat $f") == "seven77" && b.file(dir) == .Some(f)
     }
 }
