@@ -1,0 +1,192 @@
+/// OpenDocument texts, slides and sheets.
+namespace aimux.readers
+
+fn odf(mut z: Zip, sheets: bool, mut o: Out) -> bool {
+    let d = z.read(b"content.xml") ?? { return false }
+    if sheets { odf_sheets(d, mut o) } else { odf_text(d, mut o) }
+    list_media(z, b"Pictures/", mut o)
+    true
+}
+
+/// Where the reading of a text or a presentation is.
+struct Prose {
+    marks: Vec<u8> = [],
+    /// Inside a paragraph, and whether it said something.
+    open: u64 = 0,
+    begun: bool = false,
+    spaced: bool = false,
+    lists: u64 = 0,
+    /// Tables and notes: what is in them stays on one line.
+    tables: u64 = 0,
+    notes: u64 = 0,
+    slides: u64 = 0,
+}
+
+priv fn Prose.begin(mut f: Prose, mut o: Out) {
+    if f.begun { return }
+    f.begun = true
+    if f.tables + f.notes == 0 { o.say(f.marks) } else if !o.at_start() { o.put(" ") }
+    f.spaced = false
+}
+
+priv fn odf_text(d: [u8], mut o: Out) {
+    let x = Xml.new(d)
+    let f = Prose {}
+    let link = d[0..0]
+    while o.has_room() {
+        let p = x.next()
+        let name = d[p.start..p.end]
+        match p.mark {
+            .Done => { break },
+            .Text => if f.open > 0 {
+                if !f.begun && std.bytes.trim_ascii(name).len() == 0 { continue }
+                f.begin(mut o)
+                o.say_flow(name, mut f.spaced)
+            },
+            .Open => {
+                if name == b"p" || name == b"h" {
+                    if f.tables + f.notes == 0 {
+                        if !o.at_start() { o.end() }
+                        if name == b"h" {
+                            let level = std.num.clamp(number(value(d, p, b"outline-level")), 1, 9)
+                            f.marks = b"######### "[9 - level..].to_vec()
+                        }
+                    }
+                    f.open += 1
+                    f.begun = false
+                } else if is_odf_aside(name) { x.skip() }
+                else if name == b"s" || name == b"tab" { f.spaced = true }
+                else if name == b"line-break" { if f.tables + f.notes == 0 && f.begun { o.put("\n  "); f.spaced = false } else { f.spaced = true } }
+                else if name == b"a" { link = value(d, p, b"href") }
+                else if name == b"list" { f.lists += 1 }
+                else if name == b"list-item" {
+                    f.marks.clear()
+                    for _ in 1..std.num.clamp(f.lists, 1, 10) { f.marks.push_bytes(b"  ") }
+                    f.marks.push_bytes(b"- ")
+                } else if name == b"table" {
+                    if f.tables == 0 && !o.at_start() { o.end() }
+                    f.tables += 1
+                } else if name == b"table-row" { if f.tables == 1 { o.put("|") } }
+                else if name == b"note" { o.put(" [^"); f.notes += 1 }
+                else if name == b"image" {
+                    o.put("[picture: ")
+                    o.say_xml(value(d, p, b"href"))
+                    o.put("]")
+                } else if name == b"page" {
+                    if !o.at_start() { o.end() }
+                    f.slides += 1
+                    o.line("# Slide ${f.slides}")
+                } else if name == b"notes" {
+                    if !o.at_start() { o.end() }
+                    o.line("Notes:")
+                }
+            },
+            .Close => {
+                if name == b"p" || name == b"h" {
+                    f.open -= std.num.min(f.open, 1)
+                    f.begun = f.open > 0
+                    if f.tables + f.notes == 0 {
+                        if !o.at_start() { o.end() }
+                        f.marks.clear()
+                    }
+                } else if name == b"a" {
+                    if link.len() > 0 && f.begun { o.put(" <"); o.say_xml(link); o.put(">") }
+                    link = d[0..0]
+                } else if name == b"list" { f.lists -= std.num.min(f.lists, 1) }
+                else if name == b"note" { o.put("]"); f.notes -= std.num.min(f.notes, 1) }
+                else if name == b"table-cell" { if f.tables == 1 { o.put(" |") } }
+                else if name == b"table-row" { if f.tables == 1 { o.end() } }
+                else if name == b"table" { f.tables -= std.num.min(f.tables, 1) }
+            },
+        }
+    }
+    if !o.at_start() { o.end() }
+}
+
+priv fn is_odf_aside(name: [u8]) -> bool {
+    name == b"automatic-styles" || name == b"font-face-decls" || name == b"scripts" || name == b"tracked-changes"
+        || name == b"forms" || name == b"sequence-decls" || name == b"note-citation" || name == b"creator" || name == b"date"
+        || name == b"page-number" || name == b"object-ole"
+}
+
+/// The most columns and rows a sheet can have, and more.
+const FARTHEST: u64 = 100000000
+
+/// As a workbook of Excel comes out. Repeated cells and rows are told once.
+priv fn odf_sheets(d: [u8], mut o: Out) {
+    let x = Xml.new(d)
+    let (row, rows, column): (u64, u64, u64) = (0, 0, 0)
+    let at = ""
+    // What the cell holds when no text says it.
+    let plain = d[0..0]
+    // The cell: whether it was named, holds a formula, and is open.
+    let (named, formula, open, spaced, empty_row) = (false, false, false, false, true)
+    while o.has_room() {
+        let p = x.next()
+        let name = d[p.start..p.end]
+        match p.mark {
+            .Done => { break },
+            .Text => if open {
+                if !named && std.bytes.trim_ascii(name).len() == 0 { continue }
+                if !named {
+                    o.put(if empty_row { at } else { " | $at" })
+                    o.put(": ")
+                } else if formula { o.put(" → "); spaced = false }
+                named = true
+                formula = false
+                empty_row = false
+                o.say_flow(name, mut spaced)
+            },
+            .Open => {
+                if name == b"table" {
+                    o.put("# ")
+                    o.say_xml(value(d, p, b"name"))
+                    o.end()
+                    row = 0
+                    rows = 0
+                } else if name == b"table-row" {
+                    row = std.num.min(row + rows, FARTHEST)
+                    rows = std.num.clamp(number(value(d, p, b"number-rows-repeated")), 1, FARTHEST)
+                    column = 0
+                    empty_row = true
+                } else if name == b"table-cell" || name == b"covered-table-cell" {
+                    let many = std.num.clamp(number(value(d, p, b"number-columns-repeated")), 1, FARTHEST)
+                    at = "${column_name(column + 1)}${row + 1}"
+                    if many > 1 { at.push(":${column_name(column + many)}${row + 1}") }
+                    column = std.num.min(column + many, FARTHEST)
+                    named = false
+                    formula = false
+                    spaced = false
+                    open = true
+                    plain = value(d, p, b"value")
+                    let f = value(d, p, b"formula")
+                    if f.len() > 0 {
+                        o.put(if empty_row { at } else { " | $at" })
+                        o.put(": ")
+                        o.say_xml(if std.bytes.starts_with(f, b"of:") { f[3..] } else { f })
+                        named = true
+                        formula = true
+                        empty_row = false
+                    }
+                } else if name == b"p" { if named { spaced = true } }
+                else if name == b"s" || name == b"tab" || name == b"line-break" { spaced = true }
+                else if name == b"annotation" || name == b"shapes" || is_odf_aside(name) { x.skip() }
+            },
+            .Close => {
+                if name == b"table-cell" || name == b"covered-table-cell" {
+                    if !named && plain.len() > 0 {
+                        o.put(if empty_row { at } else { " | $at" })
+                        o.put(": ")
+                        o.say_xml(plain)
+                        empty_row = false
+                    }
+                    open = false
+                } else if name == b"table-row" && !empty_row {
+                    if rows > 1 { o.put(" (and ${rows - 1} more rows)") }
+                    o.end()
+                }
+            },
+        }
+    }
+    if !o.at_start() { o.end() }
+}

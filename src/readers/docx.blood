@@ -1,0 +1,88 @@
+/// Word documents.
+namespace aimux.readers
+
+fn docx(mut z: Zip, mut o: Out) -> bool {
+    let main = z.read(b"word/document.xml") ?? { return false }
+    let book = Book { styles: word_styles(mut z), lists: word_lists(mut z), links: relations(mut z, b"word/document.xml") }
+    paragraphs(main, book, mut o)
+    for name in ["word/footnotes.xml", "word/endnotes.xml", "word/comments.xml"] { aside(std.bytes.of_str(name), book, mut z, mut o) }
+    for start in ["word/header", "word/footer"] {
+        let prefix = std.bytes.of_str(start)
+        let i = z.from(prefix)
+        while i < z.entries.len() && std.bytes.starts_with(z.name(i), prefix) && o.has_room() {
+            let name = z.name(i).to_vec()
+            aside(name, book, mut z, mut o)
+            i += 1
+        }
+    }
+    list_media(z, b"word/media/", mut o)
+    true
+}
+
+/// A part next to the text, under its name; nothing when it says nothing.
+priv fn aside(name: [u8], book: Book, mut z: Zip, mut o: Out) {
+    let d = z.read(name) ?? { return }
+    let before = o.text.len()
+    o.put("--- ")
+    o.say(name[5..name.len() - std.num.min(name.len() - 5, 4)])
+    o.line(" ---")
+    let start = o.text.len()
+    paragraphs(d, book, mut o)
+    if o.text.len() == start { o.text.truncate(before) }
+}
+
+/// Headings are told by the name of a style, which stays English, or by its place in the outline.
+priv fn word_styles(mut z: Zip) -> Names {
+    let out = Names {}
+    let d = z.read(b"word/styles.xml") ?? { return out }
+    let x = Xml.new(d)
+    let id = d[0..0]
+    loop {
+        let p = x.next()
+        if p.mark == .Done { break }
+        if p.mark != .Open { continue }
+        let name = d[p.start..p.end]
+        if name == b"style" { id = value(d, p, b"styleId") }
+        else if name == b"name" {
+            let called = value(d, p, b"val")
+            if called == b"Title" || called == b"title" { out.add(id, b"# ") }
+            if called.len() == 9 && (called[0] == 'h' || called[0] == 'H') && called[1..8] == b"eading " { heading(id, number(called[8..]), mut out) }
+        } else if name == b"outlineLvl" { heading(id, number(value(d, p, b"val")) + 1, mut out) }
+        else if name == b"numId" { out.add(id, joined(b"@", value(d, p, b"val"))) }
+    }
+    out.sort()
+    out
+}
+
+priv fn heading(id: [u8], level: u64, mut out: Names) {
+    if level >= 1 && level <= 9 { out.add(id, b"######### "[9 - level..]) }
+}
+
+priv fn word_lists(mut z: Zip) -> Names {
+    let kinds = Names {}
+    let out = Names {}
+    let d = z.read(b"word/numbering.xml") ?? { return out }
+    let x = Xml.new(d)
+    let (id, level, list) = (d[0..0], d[0..0], d[0..0])
+    // The kinds come first in the file, then the lists that use them.
+    let sorted = false
+    loop {
+        let p = x.next()
+        if p.mark == .Done { break }
+        if p.mark != .Open { continue }
+        let name = d[p.start..p.end]
+        if name == b"abstractNum" { id = part(value(d, p, b"abstractNumId"), 0, LONGEST) }
+        else if name == b"lvl" { level = value(d, p, b"ilvl") }
+        else if name == b"numFmt" && !sorted { kinds.add(joined(joined(id, b"/"), level), value(d, p, b"val")) }
+        else if name == b"num" { list = part(value(d, p, b"numId"), 0, LONGEST) }
+        else if name == b"abstractNumId" {
+            if !sorted { kinds.sort(); sorted = true }
+            for l in 0..9u64 {
+                let at = std.bytes.of_str("/$l")
+                if kinds.find(joined(value(d, p, b"val"), at)) is .Some(kind) { out.add(joined(list, at), kind) }
+            }
+        }
+    }
+    out.sort()
+    out
+}

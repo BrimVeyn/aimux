@@ -1,0 +1,299 @@
+/// SQLite databases, read page by page from the bytes of the file.
+namespace aimux.readers
+
+/// Rows of a table that are written out; the others are told by their number and a checksum.
+const MAX_ROWS: u64 = 2000
+/// Bytes of one value that are written out.
+const MAX_VALUE: u64 = 1000
+
+struct Database {
+    d: [u8],
+    page: u64,
+    /// What a page has room for, without the reserved bytes at its end.
+    usable: u64,
+    /// 2 and 3 for UTF-16 with the low and the high byte first.
+    encoding: u64,
+}
+
+struct Table { kind: str, name: str, sql: str, root: u64 }
+
+/// A leaf page whose cells are rows, or one row kept higher up in the tree of a table without row ids.
+@derive(Copy)
+enum Step { Page { at: u64 }, Cell { at: u64 } }
+
+/// A value of a row: its type as SQLite writes it, and where it is in the record.
+@derive(Copy)
+struct Field { kind: u64, start: u64, end: u64 }
+
+fn sqlite(d: [u8], mut o: Out) -> bool {
+    if d.len() < 512 || !std.bytes.starts_with(d, b"SQLite format 3\0") { return false }
+    let size = if be16(d, 16) == 1 { 65536 } else { be16(d, 16) }
+    let usable = size - std.num.min(size, byte_at(d, 20))
+    if usable < 480 { return false }
+    let db = Database { d, page: size, usable, encoding: be32(d, 56) }
+    // Every page belongs to one place: a second visit is a loop.
+    let seen: Vec<bool> = Vec.filled(d.len() / size + 2, false)
+    let tables = db.schema(mut seen)
+    for t in tables {
+        if t.sql.len() == 0 || !o.has_room() { continue }
+        lines(t.sql, mut o)
+    }
+    for t in tables { if t.kind == "table" && t.root > 0 && o.has_room() { db.table(t, mut seen, mut o) } }
+    true
+}
+
+priv fn Database.schema(db: Database, mut seen: Vec<bool>) -> Vec<Table> {
+    let out: Vec<Table> = []
+    let record: Vec<u8> = []
+    let fields: Vec<Field> = []
+    for step in db.steps(1, mut seen) {
+        let cells = db.cells(step)
+        for at in cells {
+            let _ = db.gather(at, true, mut seen, mut record)
+            read_fields(record, mut fields)
+            if fields.len() < 5 || out.len() >= MAX_ENTRIES { continue }
+            out.push(Table { kind: db.text(record, fields[0]), name: db.text(record, fields[1]), root: std.num.max(integer(record, fields[3]), 0).to_u64(), sql: db.text(record, fields[4]) })
+        }
+    }
+    out.sort_by { (a: Table, b: Table) -> std.Ordering => a.name.cmp(b.name) }
+    out
+}
+
+/// The pages and rows below a page, in order.
+priv fn Database.steps(db: Database, root: u64, mut seen: Vec<bool>) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let ahead: Vec<Step> = [.Page { at: root }]
+    loop {
+        let step = ahead.pop() ?? { break }
+        let .Page { at: n } = step else { out.push(step); continue }
+        if n == 0 || n >= seen.len() || seen[n] { continue }
+        seen[n] = true
+        let head = db.head(n)
+        let kind = byte_at(db.d, head)
+        if kind == 13 || kind == 10 { out.push(step) }
+        if kind != 5 && kind != 2 { continue }
+        ahead.push(.Page { at: be32(db.d, head + 8) })
+        let cells = db.cells(step)
+        cells.reverse()
+        for at in cells {
+            if kind == 2 { ahead.push(.Cell { at }) }
+            ahead.push(.Page { at: be32(db.d, at) })
+        }
+    }
+    out
+}
+
+/// Where a page starts; the first one has the header of the file before it.
+priv fn Database.head(db: Database, n: u64) -> u64 { if n == 1 { 100 } else { (n - 1) * db.page } }
+
+/// Where the cells of a step are in the file.
+priv fn Database.cells(db: Database, step: Step) -> Vec<u64> {
+    let n = match step { .Cell { at } => { return [at] }, .Page { at } => at }
+    let head = db.head(n)
+    let kind = byte_at(db.d, head)
+    let from = head + if kind == 5 || kind == 2 { 12 } else { 8 }
+    let start = (n - 1) * db.page
+    let out: Vec<u64> = []
+    for i in 0..std.num.min(be16(db.d, head + 3), db.page / 2) { out.push(start + be16(db.d, from + i * 2)) }
+    out
+}
+
+/// A row's record, put together from its page and the ones it flows over to. Gives its row id, and how much was in its page.
+priv fn Database.gather(db: Database, cell: u64, by_id: bool, mut seen: Vec<bool>, mut record: Vec<u8>) -> (u64, u64) {
+    record.clear()
+    let kind = byte_at(db.d, cell / db.page * db.page + if cell < db.page { 100 } else { 0 })
+    let at = cell + if kind == 2 { 4 } else { 0 }
+    let size = varint(db.d, mut at)
+    let id = if by_id { varint(db.d, mut at) } else { 0 }
+    let most = if by_id { db.usable - 35 } else { (db.usable - 12) * 64 / 255 - 23 }
+    if size <= most {
+        record.push_bytes(part(db.d, at, size))
+        return (id, size)
+    }
+    let least = (db.usable - 12) * 32 / 255 - 23
+    let here = least + (size - least) % (db.usable - 4)
+    if here > most { here = least }
+    record.push_bytes(part(db.d, at, here))
+    let left = size - here
+    let next = be32(db.d, at + here)
+    while left > 0 && next > 0 && next < seen.len() && !seen[next] {
+        seen[next] = true
+        let from = (next - 1) * db.page
+        let many = std.num.min(left, db.usable - 4)
+        record.push_bytes(part(db.d, from + 4, many))
+        left -= many
+        next = be32(db.d, from)
+    }
+    (id, here)
+}
+
+/// Seven bits a byte, eight in the ninth. Sizes and row ids; `at` moves past it.
+priv fn varint(d: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    for _ in 0..8 {
+        let b = byte_at(d, at)
+        at += 1
+        n = n * 128 + b % 128
+        if b < 128 { return n }
+    }
+    let last = byte_at(d, at)
+    at += 1
+    n * 256 + last
+}
+
+priv fn read_fields(record: [u8], mut out: Vec<Field>) {
+    out.clear()
+    let at: u64 = 0
+    let head = std.num.min(varint(record, mut at), record.len())
+    let from = head
+    while at < head {
+        let kind = varint(record, mut at)
+        let size = if kind < 5 { kind } else if kind == 5 { 6 } else if kind < 8 { 8 } else if kind < 12 { 0 } else { (kind - 12) / 2 }
+        let end = from + std.num.min(size, record.len() - from)
+        out.push(Field { kind, start: from, end })
+        from = end
+    }
+}
+
+priv fn integer(record: [u8], f: Field) -> i64 {
+    if f.kind == 9 { return 1 }
+    if f.kind == 0 || f.kind > 6 || f.end == f.start { return 0 }
+    let n: i64 = if record[f.start] >= 128 { -1 } else { 0 }
+    for b in record[f.start..f.end] { n = (n << 8) | b.to_i64() }
+    n
+}
+
+priv fn Database.text(db: Database, record: [u8], f: Field) -> str {
+    if f.kind < 13 || f.kind % 2 == 0 { return "" }
+    let d = record[f.start..f.end]
+    if db.encoding == 2 || db.encoding == 3 { std.text.from_utf8_lossy(utf8_of(d, db.encoding == 3)) } else { std.text.from_utf8_lossy(d) }
+}
+
+/// The columns, the rows, and how many there are.
+priv fn Database.table(db: Database, t: Table, mut seen: Vec<bool>, mut o: Out) {
+    let (columns, alias) = columns_of(t.sql)
+    o.put("\n# ")
+    o.say(t.name)
+    o.end()
+    o.say(columns)
+    o.end()
+    let record: Vec<u8> = []
+    let fields: Vec<Field> = []
+    let rows: u64 = 0
+    let crc: u32 = 0
+    for step in db.steps(t.root, mut seen) {
+        let by_id = step is .Page { at } && byte_at(db.d, db.head(at)) == 13
+        // Cells that overlap would have the same bytes read again and again.
+        let left = db.page
+        for cell in db.cells(step) {
+            if !o.has_room() { return }
+            let (id, here) = db.gather(cell, by_id, mut seen, mut record)
+            rows += 1
+            if here > left { o.cut = true; break }
+            left -= here
+            if rows > MAX_ROWS { crc = std.hash.crc32_from(crc, record); continue }
+            read_fields(record, mut fields)
+            for i in 0..fields.len() {
+                if !o.has_room() { return }
+                if i > 0 { o.put(" | ") }
+                if by_id && alias is .Some(a) && a == i && fields[i].kind == 0 { o.put("${id.to_i64()}") } else { db.value(record, fields[i], mut o) }
+            }
+            o.end()
+        }
+    }
+    if rows > MAX_ROWS {
+        o.put("… ${rows - MAX_ROWS} more  ")
+        o.text.push_hex(crc.to_u64(), 8, .Lower)
+        o.end()
+    }
+    o.line(if rows == 1 { "1 row" } else { "$rows rows" })
+}
+
+priv fn Database.value(db: Database, record: [u8], f: Field, mut o: Out) {
+    let d = record[f.start..f.end]
+    if f.kind == 0 { o.put("NULL") }
+    else if f.kind == 7 { o.put("${real_at(d, 0)}") }
+    else if f.kind < 12 { o.put("${integer(record, f)}") }
+    else if f.kind % 2 == 0 { bytes_value(d, mut o) }
+    else {
+        o.say(if db.encoding == 2 || db.encoding == 3 { utf8_of(part(d, 0, MAX_VALUE), db.encoding == 3) } else { std.bytes.Bytes.from_vec(part(d, 0, MAX_VALUE).to_vec()) })
+        if d.len() > MAX_VALUE { o.put("…"); o.sum_of(d) }
+    }
+}
+
+/// The names of a table's columns, and which of them is another name for the row id.
+priv fn columns_of(sql: str) -> (str, Option<u64>) {
+    let d = std.text.ascii_lower_str(sql)
+    let b: [u8] = d
+    let as_written: [u8] = sql
+    let names = std.bytes.Bytes.new()
+    let found: Vec<Range> = []
+    let whole: Vec<bool> = []
+    let alias: Option<u64> = .None
+    let keyed_apart = false
+    let at = std.num.min(std.bytes.find_byte(b, 0, b.len(), '(') + 1, b.len())
+    while at < b.len() {
+        let end = definition_end(b, at)
+        // No word is looked for past the end, however its comments and quotes go.
+        let own = b[..end]
+        let name = token(own, mut at)
+        let first = b[name.start..name.end]
+        let quoted = name.start > 0 && b[name.start - 1] != ' ' && is_quote(b[name.start - 1])
+        let keyed = std.bytes.find(b, at, end, b"primary key") < end
+        if !quoted && first == b"primary" && !keyed_apart {
+            keyed_apart = true
+            // `PRIMARY KEY("id" AUTOINCREMENT)` over one column.
+            let open = std.bytes.find_byte(b, at, end, '(') + 1
+            let one = token(own, mut open)
+            if open < end && std.bytes.find_byte(b, open, end, ',') == end {
+                for i in 0..found.len() { if whole[i] && b[found[i].start..found[i].end] == b[one.start..one.end] { alias = .Some(i) } }
+            }
+        } else if quoted || first != b"primary" && first != b"constraint" && first != b"unique" && first != b"check" && first != b"foreign" {
+            let kind = token(own, mut at)
+            let is_whole = b[kind.start..kind.end] == b"integer"
+            if is_whole && keyed { alias = .Some(found.len()) }
+            if found.len() > 0 { names.push_str(" | ") }
+            names.push_bytes(as_written[name.start..name.end])
+            found.push(name)
+            whole.push(is_whole)
+        }
+        if end >= b.len() || b[end] == ')' { break }
+        at = end + 1
+    }
+    (names.into_str_lossy(), alias)
+}
+
+priv fn is_quote(c: u8) -> bool { c == '"' || c == '`' || c == '[' || c == '\'' }
+
+/// Where a column's definition ends: at a comma or a bracket that is not its own.
+priv fn definition_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    let depth: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if is_quote(c) { i = std.bytes.find_byte(d, i + 1, d.len(), if c == '[' { ']' } else { c }) }
+        else if c == '(' { depth += 1 }
+        else if c == ')' { if depth == 0 { return i } else { depth -= 1 } }
+        else if c == ',' && depth == 0 { return i }
+        else if c == '-' && byte_at(d, i + 1) == '-' { i = std.bytes.find_byte(d, i, d.len(), '\n') }
+        i += 1
+    }
+    d.len()
+}
+
+/// The next word, without its quotes. Comments are passed over.
+priv fn token(d: [u8], mut at: u64) -> Range {
+    while at < d.len() && (d[at] <= ' ' || d[at] == '-') {
+        if d[at] == '-' { at = std.bytes.find_byte(d, at, d.len(), '\n') } else { at += 1 }
+    }
+    if at >= d.len() { return Range { start: d.len(), end: d.len() } }
+    if is_quote(d[at]) {
+        let start = at + 1
+        let end = std.bytes.find_byte(d, start, d.len(), if d[at] == '[' { ']' } else { d[at] })
+        at = std.num.min(end + 1, d.len())
+        return Range { start, end }
+    }
+    let start = at
+    while at < d.len() && d[at] > ' ' && d[at] != ',' && d[at] != '(' && d[at] != ')' { at += 1 }
+    Range { start, end: at }
+}

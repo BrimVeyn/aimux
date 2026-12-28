@@ -1,0 +1,120 @@
+/// Electronic books, and the XHTML they are written in.
+namespace aimux.readers
+
+fn epub(mut z: Zip, mut o: Out) -> bool {
+    let container = z.read(b"META-INF/container.xml") ?? { return false }
+    let path = first_value(container, b"rootfile", b"full-path") ?? { return false }
+    if path.len() > LONGEST { return false }
+    let d = z.read(path) ?? { return false }
+    let folder = folder_of(path)
+    let files = Names {}
+    let sorted = false
+    let x = Xml.new(d)
+    while o.has_room() {
+        let p = x.next()
+        if p.mark == .Done { break }
+        if p.mark != .Open { continue }
+        let name = d[p.start..p.end]
+        if name == b"title" || name == b"creator" || name == b"language" || name == b"publisher" {
+            let t = x.next()
+            if t.mark != .Text { continue }
+            o.say(name)
+            o.put(": ")
+            o.say_xml(d[t.start..t.end])
+            o.end()
+        } else if name == b"item" { files.add(value(d, p, b"id"), value(d, p, b"href")) }
+        else if name == b"itemref" {
+            if !sorted { files.sort(); sorted = true }
+            let file = resolved(folder, unescaped(files.find(value(d, p, b"idref")) ?? { continue }))
+            o.put("--- ")
+            o.say(file)
+            o.line(" ---")
+            if z.read(file) is .Some(text) { xhtml(text, mut o) }
+        }
+    }
+    true
+}
+
+priv fn first_value(d: [u8], tag: [u8], name: [u8]) -> Option<[u8]> {
+    let x = Xml.new(d)
+    loop {
+        let p = x.next()
+        if p.mark == .Done { return .None }
+        if p.mark == .Open && is(d, p, tag) { return attr(d, p, name) }
+    }
+}
+
+/// `%20` and the like, as links write the names of files.
+priv fn unescaped(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] == '%' && i + 2 < d.len() && hex_digit(d[i + 1]) < 16 && hex_digit(d[i + 2]) < 16 {
+            out.push((hex_digit(d[i + 1]) * 16 + hex_digit(d[i + 2])).to_u8())
+            i += 3
+        } else {
+            out.push(d[i])
+            i += 1
+        }
+    }
+    out
+}
+
+/// A line for each block of a page.
+fn xhtml(d: [u8], mut o: Out) {
+    let x = Xml.new(d)
+    let marks = ""
+    let (spaced, cells) = (false, false)
+    while o.has_room() {
+        let p = x.next()
+        let name = d[p.start..p.end]
+        match p.mark {
+            .Done => { break },
+            .Text => {
+                if o.at_start() {
+                    if std.bytes.trim_ascii(name).len() == 0 { continue }
+                    o.put(marks)
+                    marks = ""
+                    // The first word follows the mark, which ends in a space.
+                    spaced = false
+                    o.say_flow(std.bytes.trim_ascii_start(name), mut spaced)
+                } else { o.say_flow(name, mut spaced) }
+            },
+            .Open => {
+                if name == b"head" || name == b"script" || name == b"style" || name == b"svg" { x.skip(); continue }
+                if name == b"img" {
+                    if o.at_start() { o.put(marks); marks = "" }
+                    o.put("[picture: ")
+                    o.say_xml(value(d, p, b"alt"))
+                    o.put("]")
+                } else if name == b"td" || name == b"th" {
+                    o.put(if cells { " | " } else { "| " })
+                    cells = true
+                    spaced = false
+                } else if is_block(name) {
+                    if !cells && !o.at_start() { o.end() }
+                    if cells { spaced = true }
+                    if name == b"li" { marks = "- " }
+                    else if name.len() == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6' { marks = "${"######"[0..(name[1] - '0').to_u64()]} " }
+                }
+            },
+            .Close => {
+                if name == b"tr" {
+                    if cells { o.line(" |") }
+                    cells = false
+                } else if is_block(name) && !cells {
+                    if !o.at_start() { o.end() }
+                    marks = ""
+                }
+            },
+        }
+    }
+    if !o.at_start() { o.end() }
+}
+
+priv fn is_block(name: [u8]) -> bool {
+    name == b"p" || name == b"div" || name == b"br" || name == b"li" || name == b"tr"
+        || name.len() == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6'
+        || name == b"section" || name == b"blockquote" || name == b"pre" || name == b"dt" || name == b"dd" || name == b"ul"
+        || name == b"ol" || name == b"table" || name == b"figure" || name == b"figcaption" || name == b"body" || name == b"hr"
+}

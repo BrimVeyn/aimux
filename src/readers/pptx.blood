@@ -1,0 +1,32 @@
+/// PowerPoint presentations.
+namespace aimux.readers
+
+fn pptx(mut z: Zip, mut o: Out) -> bool {
+    let d = z.read(b"ppt/presentation.xml") ?? { return false }
+    let slides = relations(mut z, b"ppt/presentation.xml")
+    let x = Xml.new(d)
+    let n: u64 = 0
+    while o.has_room() {
+        let p = x.next()
+        if p.mark == .Done { break }
+        if p.mark != .Open || !is(d, p, b"sldId") { continue }
+        let path = slides.find(value(d, p, b"r:id")) ?? { continue }
+        n += 1
+        o.line("# Slide $n")
+        slide(path, mut z, mut o)
+    }
+    list_media(z, b"ppt/media/", mut o)
+    true
+}
+
+priv fn slide(path: [u8], mut z: Zip, mut o: Out) {
+    let d = z.read(path) ?? { return }
+    let book = Book { links: relations(mut z, path) }
+    paragraphs(d, book, mut o)
+    let notes = z.read(book.links.find(b"notes") ?? { return }) ?? { return }
+    let said = Out.new()
+    paragraphs(notes, Book {}, mut said)
+    if said.text.len() == 0 { return }
+    o.line("Notes:")
+    o.put(said.finish())
+}

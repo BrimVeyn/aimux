@@ -1,0 +1,63 @@
+/// Files that are not text, told as text: made to be compared line by line, the same for the same contents.
+/// Everything here takes bytes from any repository for hostile, and has no effects.
+namespace aimux.readers
+
+const WORDS: [str; 4] = ["docx", "docm", "dotx", "dotm"]
+const BOOKS: [str; 4] = ["xlsx", "xlsm", "xltx", "xltm"]
+const DECKS: [str; 6] = ["pptx", "pptm", "potx", "potm", "ppsx", "ppsm"]
+const ZIPS: [str; 21] = [
+    "zip", "jar", "war", "ear", "aar", "apk", "aab", "ipa", "whl", "egg", "vsix", "xpi", "nupkg", "crx", "cbz", "kmz", "3mf",
+    "xlsb", "sketch", "odg", "mcpb",
+]
+const STREAMS: [str; 5] = ["gz", "tgz", "taz", "zst", "tzst"]
+const DATABASES: [str; 5] = ["sqlite", "sqlite3", "db", "db3", "gpkg"]
+const OTHERS: [str; 10] = ["odt", "ott", "odp", "otp", "ods", "ots", "epub", "tar", "plist", "mo"]
+
+/// Whether the name is one `as_text` may read. The contents decide: a `.db` can be anything.
+pub fn reads(path: str) -> bool {
+    let ext = extension(path)
+    ext == "rtf" || any(WORDS, ext) || any(BOOKS, ext) || any(DECKS, ext) || any(ZIPS, ext) || any(STREAMS, ext) || any(DATABASES, ext) || any(OTHERS, ext)
+}
+
+priv fn any(list: [str], ext: str) -> bool {
+    for e in list { if e == ext { return true } }
+    false
+}
+
+/// The extension in lower case, empty when there is none.
+priv fn extension(path: str) -> str {
+    let name = std.path.file_name(path) ?? path.clone()
+    let dot = name.rfind(".") ?? { return "" }
+    std.text.ascii_lower_str(name[dot + 1..name.len()].clone())
+}
+
+/// What a file says, up to `MAX_TEXT` bytes; the last line tells when there was more. `None` when it is not what its
+/// name says, or too damaged.
+pub fn as_text(path: str, bytes: [u8]) -> Option<str> {
+    let ext = extension(path)
+    let o = Out.new()
+    let read = if any(DATABASES, ext) { sqlite(bytes, mut o) }
+        else if any(STREAMS, ext) { compressed(bytes, mut o) }
+        else if ext == "rtf" { rtf(bytes, mut o) }
+        else if ext == "plist" { plist(bytes, mut o) }
+        else if ext == "mo" { translations(bytes, mut o) }
+        else if ext == "tar" { if is_tar(bytes) { tar(bytes, mut o); true } else { false } }
+        else if reads(path) { zipped(ext, bytes, mut o) }
+        else { false }
+    if read { .Some(o.finish()) } else { .None }
+}
+
+/// A document in an archive, or the list of what is in it when it has none.
+priv fn zipped(ext: str, bytes: [u8], mut o: Out) -> bool {
+    let z = Zip.open(bytes) ?? { return false }
+    let read = if any(WORDS, ext) { docx(mut z, mut o) }
+        else if any(BOOKS, ext) { xlsx(mut z, mut o) }
+        else if any(DECKS, ext) { pptx(mut z, mut o) }
+        else if ext == "epub" { epub(mut z, mut o) }
+        else if ext == "odt" || ext == "ott" || ext == "odp" || ext == "otp" { odf(mut z, false, mut o) }
+        else if ext == "ods" || ext == "ots" { odf(mut z, true, mut o) }
+        else { false }
+    if !read { list_zip(z, mut o) }
+    if z.cut { o.cut = true }
+    true
+}

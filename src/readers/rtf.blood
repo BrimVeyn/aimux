@@ -1,0 +1,90 @@
+/// Rich Text Format: what it says, without how it looks.
+namespace aimux.readers
+
+const DEEPEST: u64 = 10000
+
+/// What windows-1252 has at 0x80 to 0x9F.
+const WINDOWS: [u32; 32] = [
+    0x20AC, 0xFFFD, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0xFFFD, 0x17D, 0xFFFD,
+    0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0xFFFD, 0x17E, 0x178,
+]
+
+/// Groups that hold no text: fonts, colours, styles, pictures.
+const HIDDEN: [str; 18] = [
+    "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "themedata", "colorschememapping", "datastore",
+    "listtable", "listoverridetable", "rsidtbl", "generator", "xmlnstbl", "mmathPr", "latentstyles", "fldinst", "filetbl",
+]
+
+/// `instead`: how many plain characters follow a Unicode one for old readers.
+@derive(Copy)
+struct Group { hidden: bool = false, instead: u64 = 1 }
+
+fn rtf(d: [u8], mut o: Out) -> bool {
+    if !std.bytes.starts_with(d, b"{\\rtf") { return false }
+    let outer: Vec<Group> = []
+    let g = Group {}
+    let skip: u64 = 0
+    let i: u64 = 0
+    while i < d.len() && o.has_room() {
+        let c = d[i]
+        i += 1
+        if c == '{' {
+            if outer.len() >= DEEPEST { o.cut = true; break }
+            outer.push(g)
+            skip = 0
+        } else if c == '}' {
+            g = outer.pop() ?? { break }
+            skip = 0
+        } else if c == '\\' { control(d, mut i, mut g, mut skip, mut o) }
+        else if c != '\n' && c != '\r' {
+            if skip > 0 { skip -= 1; continue }
+            let from = i - 1
+            while i < d.len() && d[i] != '\\' && d[i] != '{' && d[i] != '}' && d[i] >= ' ' { i += 1 }
+            if !g.hidden { o.say(d[from..i]) }
+        }
+    }
+    if !o.at_start() { o.end() }
+    true
+}
+
+/// What follows a backslash.
+priv fn control(d: [u8], mut i: u64, mut g: Group, mut skip: u64, mut o: Out) {
+    let from = i
+    while i < d.len() && (d[i] >= 'a' && d[i] <= 'z' || d[i] >= 'A' && d[i] <= 'Z') { i += 1 }
+    if i == from { return symbol(d, mut i, mut g, mut skip, mut o) }
+    let word = d[from..i]
+    let minus = byte_at(d, i) == '-'
+    if minus { i += 1 }
+    let digits = i
+    while i < d.len() && d[i] >= '0' && d[i] <= '9' { i += 1 }
+    let n = number(d[digits..i])
+    if byte_at(d, i) == ' ' { i += 1 }
+    if word == b"bin" { i = std.num.min(i + n, d.len()); return }
+    if word == b"uc" { g.instead = std.num.min(n, 100); return }
+    if g.hidden { return }
+    if word == b"par" || word == b"line" || word == b"row" || word == b"sect" || word == b"page" { if !o.at_start() { o.end() } }
+    else if word == b"tab" { o.put(" ") }
+    else if word == b"cell" { o.put(" | ") }
+    else if word == b"u" {
+        // Above 32767 it is written as a negative number.
+        o.say_char(if minus { 65536 - std.num.clamp(n, 1, 32768) } else { std.num.min(n, 0x10FFFF) }.to_u32())
+        skip = g.instead
+    } else if word == b"emdash" { o.put("—") } else if word == b"endash" { o.put("–") } else if word == b"bullet" { o.put("•") }
+    else if word == b"lquote" { o.put("‘") } else if word == b"rquote" { o.put("’") }
+    else if word == b"ldblquote" { o.put("“") } else if word == b"rdblquote" { o.put("”") }
+    else { for h in HIDDEN { if is_word(h, word) { g.hidden = true } } }
+}
+
+priv fn symbol(d: [u8], mut i: u64, mut g: Group, mut skip: u64, mut o: Out) {
+    let c = byte_at(d, i)
+    i = std.num.min(i + 1, d.len())
+    if c == '*' { g.hidden = true }
+    if c == '\'' {
+        let n = std.num.min(hex_digit(byte_at(d, i).to_u8()), 15) * 16 + std.num.min(hex_digit(byte_at(d, i + 1).to_u8()), 15)
+        i = std.num.min(i + 2, d.len())
+        if skip > 0 { skip -= 1 } else if !g.hidden { o.say_char(if n >= 0x80 && n < 0xA0 { WINDOWS[n - 0x80] } else { n.to_u32() }) }
+    } else if g.hidden { return }
+    else if c == '~' { o.put(" ") } else if c == '_' || c == '-' { if c == '_' { o.put("-") } }
+    else if c == '\n' || c == '\r' { if !o.at_start() { o.end() } }
+    else if c == '\\' || c == '{' || c == '}' { o.say_char(c.to_u32()) }
+}
