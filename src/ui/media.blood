@@ -125,11 +125,8 @@ const AS_IT_IS: u64 = 262144
 const DRAWN_WIDE: u64 = 1024
 
 /// A picture brought down to the room it is shown in.
-pub fn draw_bytes(bytes: [u8], room: (u64, u64)) -> Drawing {
-    if is_svg(bytes) {
-        let made: Option<Drawing> = try drawn_svg(bytes, room)
-        return made ?? .Refused { reason: "failed to render SVG" }
-    }
+pub fn draw_bytes(bytes: [u8], room: (u64, u64)) -> Drawing needs { std.sys.Process } {
+    if is_svg(bytes) { return svg_apart(bytes, room) ?? .Refused { reason: "failed to render SVG" } }
     match try drawn(bytes, room) {
         .Ok(d) => d.clone(),
         .Err(.PixelLimit { w, h }) => .Refused { reason: "too large to draw: $w×$h" },
@@ -175,15 +172,43 @@ priv fn packed(picture: image.Image, real: (i64, i64)) -> Drawing fails { image.
     .Ready { data: std.enc.base64_str(png.view_of(), .Standard), width: picture.w.to_i64(), height: picture.h.to_i64(), real }
 }
 
-priv fn drawn_svg(bytes: [u8], room: (u64, u64)) -> Drawing fails { svg.Error, image.Error } {
+const SVG_MS: u64 = 5000
+
+/// An SVG is a program of sorts, and a few lines of it can take minutes. It is drawn in a process of its own, which can
+/// be stopped.
+priv fn svg_apart(bytes: [u8], room: (u64, u64)) -> Option<Drawing> needs { std.sys.Process } {
+    let said = aimux.proc.feed([aimux.proc.own_path(), "svg-task", "${room.0}", "${room.1}"], bytes, LARGEST, SVG_MS) ?? { return .None }
+    let all = said.view_of()
+    let end: u64 = 0
+    while end < all.len() && end < 64 && all[end] != '\n' { end += 1 }
+    let size = std.text.from_utf8_lossy(all[0..end]).split(" ")
+    if size.len() != 4 || end >= all.len() { return .None }
+    let n = [std.num.parse_i64(s) ?? 0 for s in size]
+    .Some(.Ready { data: std.text.from_utf8_lossy(all[end + 1..all.len()]), width: n[0], height: n[1], real: (n[2], n[3]) })
+}
+
+/// The program behind it, `svg-task WIDTH HEIGHT`: an SVG on stdin; the size it was drawn at, its own, and a PNG in
+/// base64 on stdout.
+pub fn serve_svg(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    let input = std.sys.Stdio.read_all_bytes(LARGEST_CAPTURE) ?? std.bytes.Bytes.new()
+    let room = (std.num.parse_u64(args.get_cloned(1) ?? "") ?? 0, std.num.parse_u64(args.get_cloned(2) ?? "") ?? 0)
+    let made: Option<(Vec<u8>, (u64, u64), (i64, i64))> = try drawn_svg(input.view_of(), room)
+    let .Some((png, size, real)) = made else { return 1 }
+    std.sys.Stdio.write_out("${size.0} ${size.1} ${real.0} ${real.1}\n${std.enc.base64_str(png.view_of(), .Standard)}") ?? ()
+    0
+}
+
+/// A PNG of an SVG, its size, and that of the SVG.
+priv fn drawn_svg(bytes: [u8], room: (u64, u64)) -> (Vec<u8>, (u64, u64), (i64, i64)) fails { svg.Error, image.Error } {
     let v = svg.probe_svg_viewport(bytes, DRAWN_WIDE, 0)?
     // A thread of a drawing, thousands of times as high as wide.
     if v.width == 0 || v.height == 0 || v.width > LARGEST || v.height > LARGEST { fail svg.Error.LimitExceeded }
     let real = (v.width.to_i64(), v.height.to_i64())
-    if room.0 == 0 { return .Ready { data: "", width: real.0, height: real.1, real } }
+    if room.0 == 0 { return ([], (v.width, v.height), real) }
     let (w, h) = within(v.width, v.height, room)
     let s = svg.render(bytes, w, h)?
-    packed(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels }, real)?
+    let size = (s.width, s.height)
+    (image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels })?, size, real)
 }
 
 priv fn is_svg(bytes: [u8]) -> bool {
@@ -232,12 +257,14 @@ priv fn scratch(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.s
 }
 
 const PAGE_MS: u64 = 8000
+/// Three bytes for each pixel of the largest page.
+const LARGEST_PAGE: u64 = 50332000
 const COMPARE_MS: u64 = 20000
 
 priv fn pdf_page(bytes: [u8], page: u64, room: (u64, u64)) -> Drawing needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
     // The long side fits in the longer one of the room: poppler is not told the shape of a page it alone knows.
     let long = "${std.num.clamp(std.num.max(room.0, room.1), 16, LONGEST)}"
-    let made = aimux.proc.feed(["pdftoppm", "-scale-to", long.clone(), "-f", "$page", "-l", "$page", "-singlefile", "-"], bytes, LARGEST * 4, PAGE_MS)
+    let made = aimux.proc.feed(["pdftoppm", "-scale-to", long.clone(), "-f", "$page", "-l", "$page", "-singlefile", "-"], bytes, LARGEST_PAGE, PAGE_MS)
     if made is .Some(b) && b.len() > 0 { return draw_bytes(b.view_of(), room) }
     if std.sys.which("pdftoppm", .BinaryOnly) is .Some(_) { return .Refused { reason: "this PDF cannot be drawn" } }
     let failed: Drawing = .Refused { reason: "could not render this PDF (install poppler)" }
@@ -246,7 +273,7 @@ priv fn pdf_page(bytes: [u8], page: u64, room: (u64, u64)) -> Drawing needs { st
     defer { std.sys.Fs.remove_tree(dir) ?? () }
     let kept: Option<()> = try std.sys.Fs.write_atomic("$dir/in.pdf", bytes)
     let argv: Vec<str> = ["magick", "-density", "150", "$dir/in.pdf[${page - 1}]", "-resize", "${long}x$long", "$dir/out.png"]
-    if kept is .Some(_) && aimux.proc.run_spec(aimux.proc.Spec { argv, timeout_ms: PAGE_MS }).ok() && whole_file("$dir/out.png") is .Some(b) { return draw_bytes(b.view_of(), room) }
+    if kept is .Some(_) && aimux.proc.run_spec(aimux.proc.Spec { argv, timeout_ms: PAGE_MS, apart: true }).ok() && whole_file("$dir/out.png") is .Some(b) { return draw_bytes(b.view_of(), room) }
     failed
 }
 
@@ -493,7 +520,7 @@ priv fn Media.forget_id(mut m: Media, id: u64) {
 }
 
 /// Drops what was longest out of sight until the rest is within bounds.
-priv fn Media.make_room(mut m: Media) {
+fn Media.make_room(mut m: Media) {
     loop {
         let there: u64 = 0
         let here: u64 = 0
@@ -704,6 +731,7 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
     let shown: Vec<u64> = []
     for i in [0u64, 1] { if sides[i] is .Some(s) && s.size > 0 { shown.push(i) } }
     let room = area(r.x, top, r.w, r.y + r.h - top)
+    if shown.len() == 0 { u.canvas.centred(room, room.h / 2, "(empty)", p.muted) }
     let half = if shown.len() > 1 { room.w / 2 } else { room.w }
     for k in 0..shown.len() {
         let i = shown[k]
@@ -716,10 +744,12 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
         let name = "$OF_GIT${side.name()}|$page"
         // Where no picture can be drawn an image is still measured.
         let pixels: (u64, u64) = if u.media.draws { u.media.pixels(inner) } else { (0, 0) }
-        if !(pdf && counted && page > counts[i]) && inner.w > 0 && inner.h > 0 { u.want_picture(name, pixels, .Side { side: side.clone(), page, room: pixels }) }
+        // One whose pages cannot be counted is tried all the same: that tells what is wrong with it.
+        let missing = pdf && counted && page > counts[i] && counts[i] > 0
+        if !missing && inner.w > 0 && inner.h > 0 { u.want_picture(name, pixels, .Side { side: side.clone(), page, room: pixels }) }
         if pdf {
-            if counted { meta = "$meta · ${counts[i]} pages" }
-            if counted && page > counts[i] { u.canvas.centred(inner, inner.h / 2, "(no page $page)", p.muted) } else { u.place_picture(name, inner, true) }
+            if counted && counts[i] > 0 { meta = "$meta · ${counts[i]} pages" }
+            if missing { u.canvas.centred(inner, inner.h / 2, "(no page $page)", p.muted) } else { u.place_picture(name, inner, true) }
         } else {
             if format_name(path) != "svg" && u.media.find(name) is .Some(at) && u.media.pictures[at].drawing is .Some(.Ready { real, .. }) { meta = "$meta · ${real.0}×${real.1}" }
             u.place_picture(name, inner, false)
@@ -751,6 +781,7 @@ priv fn format_name(path: str) -> str {
 
 priv fn Pages.summary(g: Pages) -> str {
     if !g.compared { return "comparing pages…" }
+    if g.before + g.after == 0 { return "no pages can be read" }
     if g.changed.len() == 0 { return "no visual changes" }
     let list = if g.changed.len() > LISTED { "${g.changed.len()} pages changed" } else { "changed: ${runs_of(g.changed)}" }
     "${if g.changed.any({ c => c == g.page }) { "changed" } else { "unchanged" }} · $list"

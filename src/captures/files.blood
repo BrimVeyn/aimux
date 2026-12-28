@@ -228,7 +228,7 @@ pub fn as_png(from: str, to: str, most: u64, film: bool) -> bool needs { std.sys
     ways[0].push("--out")
     for w in mut ways { w.push(to.clone()) }
     for i in (if film { 2u64 } else { 0 })..ways.len() {
-        if aimux.proc.run_spec(aimux.proc.Spec { argv: ways[i].clone(), timeout_ms: 20000 }).ok() { return true }
+        if aimux.proc.run_spec(aimux.proc.Spec { argv: ways[i].clone(), timeout_ms: 20000, apart: true }).ok() { return true }
     }
     false
 }

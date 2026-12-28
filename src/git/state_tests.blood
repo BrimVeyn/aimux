@@ -97,3 +97,31 @@ test "of an immense change the beginning comes, of an immense file nothing" {
         assert !near.cut && near.text.lines().len() < 70
     }
 }
+
+test "an image is told by where it is, and one behind a link that leads away is not" {
+    provide { std.sys.Host } {
+        let dir = pair("image")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "printf old > 'a [0].png'; ln -s a.png was.png; git add -A; git commit -qm i; printf newer > 'a [0].png'; echo secret > ../secret.png")
+        let _ = sh("$dir/t", "ln -s ../secret.png out.png; ln -s 'a [0].png' in.png; ln -s loop.png loop.png; ln -s .. up; mkfifo pipe.png; : > none.png; rm was.png; printf x > was.png")
+        for (path, status, kind, before, after) in [
+            ("a [0].png", "M", DiffKind.Image, "old", "newer"), ("in.png", "?", .Image, "", "newer"), ("none.png", "?", .Image, "", ""),
+            ("out.png", "?", .New, "", ""), ("loop.png", "?", .New, "", ""), ("was.png", "T", .Modified, "", ""), ("up/secret.png", "?", .Image, "", ""), ("pipe.png", "?", .Image, "", ""),
+        ] {
+            let d = diff("$dir/t", FileChange { path: path.clone(), status: status.clone(), section: if status == "?" { "untracked" } else { "unstaged" }, added: .None, removed: .None }, 0, "")
+            assert d.kind == kind
+            for (side, want) in [(d.before.clone(), before.clone()), (d.after.clone(), after.clone())] {
+                let got = if side is .Some(s) { std.text.from_utf8_lossy((s.read() ?? std.bytes.Bytes.new()).view_of()) } else { "" }
+                assert got == want
+            }
+        }
+        // Written again, it is another picture; the commit's stays the same.
+        let f = FileChange { path: "a [0].png", status: "M", section: "unstaged", added: .None, removed: .None }
+        let one = diff("$dir/t", f, 0, "")
+        assert one == diff("$dir/t", f, 0, "")
+        let _ = sh("$dir/t", "printf other > 'a [0].png'")
+        let two = diff("$dir/t", f, 0, "")
+        assert one.before == two.before && one.after != two.after
+        assert read_inside("$dir/t", "../secret.png", 100) is .None && read_inside("$dir/t", "a [0].png", 3) is .None
+    }
+}

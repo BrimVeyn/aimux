@@ -14,3 +14,19 @@ test "a program replaced while it runs is where it was" {
     assert aimux.proc.installed_at("/home/me/.local/bin/aimux (deleted)") == "/home/me/.local/bin/aimux"
     assert aimux.proc.installed_at("/home/me/.local/bin/aimux") == "/home/me/.local/bin/aimux"
 }
+
+test "a program is given its input, and ends with what it started when it hangs or never stops" {
+    provide { std.sys.Host } {
+        let large: Vec<u8> = Vec.filled(3000000, 'x')
+        assert feed(["cat"], large.view_of(), 4000000, 10000) is .Some(b) && b.len() == 3000000
+        // One that does not read it to the end still answers.
+        assert feed(["sh", "-c", "echo hello"], large.view_of(), 100, 10000) is .Some(b) && std.text.from_utf8_lossy(b.view_of()) == "hello\n"
+        assert feed(["yes"], [], 100000, 10000) is .None
+        assert feed(["no-such-program-at-all"], large.view_of(), 100, 1000) is .None
+        let mark = "31.${std.sys.Clock.now() % 1000000}"
+        let since = std.sys.Clock.now()
+        assert feed(["sh", "-c", "sleep $mark; echo"], [], 100, 300) is .None
+        assert std.sys.Clock.now() - since < 5000000000
+        assert run(["pgrep", "-f", "sleep $mark"], "").stdout.trim() == ""
+    }
+}

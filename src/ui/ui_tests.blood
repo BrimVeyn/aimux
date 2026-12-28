@@ -238,3 +238,78 @@ test "a dialog's shade darkens text and surfaces and takes pictures away" {
     assert terminal.cell_style(c.grid, 0, 0).bg == terminal.hex_color(0x202020) && terminal.cell_style(c.grid, 0, 1).bg == terminal.hex_color(0x404040)
     assert terminal.unpack_glyph(terminal.cell(c.grid, 0, 0).a) == 97 && terminal.unpack_glyph(terminal.cell(c.grid, 4, 0).a) == 32
 }
+
+priv fn plain_picture(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..h { for x in 0..w { for c in [x * 7, y * 5, x ^ y, 255] { pixels.push((c & 255).to_u8()) } } }
+    image.Image { w, h, pixels }
+}
+
+test "a picture is made as large as its room, and never larger than it is" {
+    assert within(4000, 3000, (1000, 1000)) == (1000, 750) && within(300, 200, (1000, 1000)) == (300, 200)
+    assert within(100000, 1, (500, 500)) == (500, 1)
+    provide { std.sys.Host } {
+        let p = plain_picture(1600, 1200)
+        let png = image.png_encode(p)?
+        let jpeg = image.jpeg_encode(p, 90)?
+        for bytes in [png.clone(), jpeg.clone()] {
+            for (room, w) in [((400u64, 400u64), 400i64), ((160, 1000), 160), ((5000, 5000), 1600)] {
+                let .Ready { data, width, height, real } = draw_bytes(bytes.view_of(), room) else { assert false; return }
+                assert real == (1600, 1200) && width >= w && width * 4 <= w * 5 && height == width * 3 / 4
+                let made = image.probe(std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)?.view_of(), image.Caps.default()) ?? { assert false; return }
+                assert made.format == .Png && made.w.to_i64() == width
+            }
+            // To be measured only; cut short; and not a picture.
+            assert draw_bytes(bytes.view_of(), (0, 0)) is .Ready { data, real, .. } && data == "" && real == (1600, 1200)
+            assert draw_bytes(bytes.view_of()[0..bytes.len() / 2], (400, 400)) is .Refused { .. }
+        }
+        assert draw_bytes([], (400, 400)) is .Refused { .. } && draw_bytes(std.bytes.of_str("%PDF-1.4").view_of(), (400, 400)) is .Refused { .. }
+        // It says that it has more pixels than anyone draws.
+        let huge = png.clone()
+        for i in [16u64, 20] { huge[i] = 0; huge[i + 1] = 1; huge[i + 2] = 0; huge[i + 3] = 0 }
+        assert draw_bytes(huge.view_of(), (400, 400)) is .Refused { .. }
+    }
+}
+
+test "an SVG is drawn for its room, and one like a thread is refused" {
+    let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 100\"><rect width=\"9\" height=\"9\"/></svg>"
+    let (_, size, real) = drawn_svg(std.bytes.of_str(drawing).view_of(), (300, 300))?
+    assert size == (300, 150) && real == (1024, 512)
+    let thread: Option<(Vec<u8>, (u64, u64), (i64, i64))> = try drawn_svg(std.bytes.of_str(drawing.replace("200 100", "1 900000000")).view_of(), (300, 300))
+    assert thread is .None
+}
+
+test "a picture goes to the terminal in parts, and nothing about pictures comes between them" {
+    let m = Media { draws: true }
+    let ready = "x".repeat(PART * 2 + 5)
+    for name in ["a", "b"] {
+        m.pictures.push(Picture { name: name.clone(), room: (10, 10), seen: 1, drawing: .Some(.Ready { data: ready.clone(), width: 10, height: 10, real: (90, 90) }) })
+    }
+    m.wanted = [("a", area(0, 0, 2, 2)), ("b", area(4, 0, 2, 2))]
+    // Both are on their way, and neither is placed before it is there.
+    assert !m.changes(false).contains("a=p") && m.parcels.len() == 2 && !m.is_sending()
+    let (some, whole) = m.next_part()
+    assert !whole && some.contains("a=t") && some.ends_with("\u{1b}\\") && m.is_sending()
+    m.gone.push(77)
+    m.wanted = [("a", area(0, 0, 2, 2)), ("b", area(4, 0, 2, 2))]
+    assert m.changes(false) == "" && m.gone == [77]
+    let rest = m.rest()
+    assert rest.contains("m=0") && !rest.contains("a=t") && m.parcels.len() == 1
+    m.wanted = [("a", area(0, 0, 2, 2)), ("b", area(4, 0, 2, 2))]
+    let out = m.changes(false)
+    assert out.contains("i=77") && out.contains("a=p,i=${FIRST_ID}") && !out.contains("a=p,i=${FIRST_ID + 1}")
+    // What was sent is not kept twice.
+    assert m.pictures[0].drawing is .Some(.Ready { data, .. }) && data == ""
+    // One no longer wanted that was not begun is not sent.
+    m.drop("b")
+    assert m.parcels.len() == 0 && m.gone == [FIRST_ID + 1]
+}
+
+test "pictures out of sight go when there are too many, the oldest first" {
+    let m = Media { draws: true, frame: 9 }
+    for i in 0..5u64 {
+        m.pictures.push(Picture { name: "$i", room: (10, 10), seen: i, id: 100 + i, there: true, drawing: .Some(.Ready { data: "", width: 4096, height: 2048, real: (9, 9) }) })
+    }
+    m.make_room()
+    assert [p.name.clone() for p in m.pictures] == ["1", "2", "3", "4"] && m.gone == [100]
+}

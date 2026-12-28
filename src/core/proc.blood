@@ -36,6 +36,8 @@ pub struct Spec {
     pub env: Vec<(str, str)> = [],
     pub stdin: str = "",
     pub timeout_ms: u64 = 0,
+    /// In a group of its own, so that what it started itself ends with it when its time runs out.
+    pub apart: bool = false,
 }
 
 pub fn exit_code(e: std.sys.Exit) -> i64 {
@@ -100,7 +102,7 @@ pub fn Job.start(s: Spec) -> Job needs { std.sys.Process, std.sys.Env } {
     let piped = s.stdin.len() > 0
     let options = std.sys.SpawnOptions {
         stdin: if piped { .Pipe } else { .Null }, stdout: .Capture, stderr: .Capture,
-        own_group: false, reset_sigpipe: true,
+        own_group: s.apart, reset_sigpipe: true,
     }
     try {
         let child = std.sys.spawn_io(command_of(s), options)?
@@ -206,9 +208,9 @@ pub fn feed(argv: Vec<str>, input: [u8], max: u64, timeout_ms: u64) -> Option<st
     } catch { std.sys.IoError { .. } => .None }
 }
 
-/// Starts a program and gives it all of `input`; its output is for the caller to read.
+/// Starts a program, in a group of its own, and gives it all of `input`; its output is for the caller to read.
 pub fn fed(argv: Vec<str>, input: [u8], timeout_ms: u64) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
-    let options = std.sys.SpawnOptions { stdin: if input.len() > 0 { .Pipe } else { .Null }, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let options = std.sys.SpawnOptions { stdin: if input.len() > 0 { .Pipe } else { .Null }, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(plain_command(argv, timeout_ms), options)?
     if input.len() > 0 {
         // One that has seen enough closes it, which is no failure.
