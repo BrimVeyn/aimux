@@ -14,12 +14,14 @@ test "any name git allows is counted, compared and staged, from a folder of the 
         for n in names { std.sys.Fs.write_atomic("$dir/t/$n", std.bytes.of_str("one\ntwo\n").view_of()) ?? () }
         // The link leads out of the repository: what is there is not read.
         let _ = sh("$dir/t", "ln -s /etc/hosts out; ln -s loop loop; mkfifo pipe; echo x > shut; chmod 0 shut")
+        // Nothing is shut to root, which CI is in its containers.
+        let is_shut = sh("$dir/t", "cat shut 2>&1") != "x"
         for at in ["$dir/t", "$dir/t/d"] {
             let files = state(at, Asked {})
             assert files.len() == names.len() + 3
             for f in files {
                 let d = diff(f.repo, f, 0, "")
-                if f.path == "shut" { assert f.added is .None && d.text == "" && d.size_after > 0; continue }
+                if f.path == "shut" && is_shut { assert f.added is .None && d.text == "" && d.size_after > 0; continue }
                 assert f.added == .Some(1) && f.removed == .Some(0) && d.text.len() > 0
             }
         }
