@@ -258,6 +258,11 @@ pub fn Prefs.set_project_bar_visible(mut p: Prefs, on: bool) {
     aimux.json.set(mut p.raw, "projectBarVisible", aimux.json.boolean(on))
 }
 
+/// Whether the setup widget was last left on its Run tab.
+pub fn Prefs.shows_run(p: Prefs) -> bool { aimux.json.get_text(p.raw, "setupWidgetTab") == .Some("run") }
+
+pub fn Prefs.set_shows_run(mut p: Prefs, on: bool) { aimux.json.set_text(mut p.raw, "setupWidgetTab", if on { "run" } else { "setup" }) }
+
 pub fn Prefs.skipped_update(p: Prefs) -> Option<str> {
     if aimux.json.get_text(p.raw, "skippedUpdateVersion") is .Some(v) && v.len() > 0 { .Some(v) } else { .None }
 }

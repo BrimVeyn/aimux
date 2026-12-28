@@ -1,20 +1,41 @@
-/// The setup widget: the script that prepares a fresh workspace, and its output.
+/// The setup widget: the script that prepares a fresh workspace, the one that runs its dev servers, and what they say.
 namespace aimux.ui
 
 @derive(Copy, Eq, Show)
-pub enum SetupAction { Run, Stop, Edit, AskAgent, Promote }
+pub enum SetupAction {
+    Run, Stop, Edit, AskAgent, Promote,
+    /// Goes to a tab of the widget.
+    Show { run: bool },
+    /// Starts the dev servers, or stops them.
+    Toggle,
+    OpenServer,
+}
+
+priv struct Button {
+    icon: str,
+    word: str = "",
+    action: SetupAction,
+    ink: aimux.theme.Ink,
+}
+
+/// How long a start looks for its servers with the light on, when none is found.
+const STARTING_MS: i64 = 8000
+const GLOW_MS: i64 = 80
+/// The click itself, on the whole button.
+const FLASH: [f64; 5] = [0.55, 0.45, 0.3, 0.18, 0.08]
+const BAND: f64 = 0.35
 
 /// The hidden tab the setup script of the active workspace runs in.
 pub fn Ui.setup_tab(u: Ui) -> Option<u64> {
     let .Some(w) = u.app.active_workspace() else { return .None }
     for i in 0..u.app.tabs.len() {
-        if u.app.tabs[i].hidden && u.app.tabs[i].workspace == .Some(w.id.clone()) { return .Some(i) }
+        if u.app.tabs[i].hidden && !u.app.tabs[i].is_run() && u.app.tabs[i].workspace == .Some(w.id.clone()) { return .Some(i) }
     }
     .None
 }
 
-pub fn Ui.has_script(u: Ui, project: str) -> bool {
-    for (id, there) in u.setup_scripts { if id == project { return there } }
+pub fn Ui.has_script(u: Ui, script: aimux.catalog.Script, project: str) -> bool {
+    for (id, there) in if script is .Setup { u.setup_scripts } else { u.run_scripts } { if id == project { return there } }
     false
 }
 
@@ -33,6 +54,96 @@ pub fn fit_labels(actions: Vec<(str, str)>, width: i64) -> Vec<str> {
     []
 }
 
+/// How strongly a button is lit at column `x` of `w`, `ms` after it was pressed: a flash, then a band that passes
+/// over it, to the right for a start and to the left for a stop.
+pub fn glow(ms: i64, x: i64, w: i64, to_right: bool) -> f64 {
+    let frame = ms / GLOW_MS
+    let flash = if frame >= 0 && frame < FLASH.len.to_i64() { FLASH[frame.to_u64()] } else { 0.0 }
+    // It leaves on one side before it comes back on the other.
+    let at = frame % (w + 6) - 3
+    let away = std.f64.abs(((if to_right { x } else { w - 1 - x }) - at).to_f64())
+    std.f64.max(flash, BAND * (1.0 - away / 3.0))
+}
+
+/// The two tabs of the widget, and the state of the one it is on.
+priv fn Ui.setup_tabs(mut u: Ui, r: aimux.state.Rect, state: str, ink: aimux.theme.Ink) {
+    let p = u.palette()
+    let run = u.shows_run
+    let on: Option<aimux.theme.Ink> = .Some(p.element)
+    // What goes on behind the other tab.
+    let busy = !run && (u.app.active_workspace().and_then { move w => u.run_of(w.id) }) is .Some(i) && u.runs[i].phase is .Asked | .Running | .Stopping
+    let bits: Vec<Bit> = [
+        Bit { text: " Setup ", ink: if run { p.muted } else { p.text }, back: if run { .None } else { on } },
+        Bit { text: " Run ", ink: if run { p.text } else { p.muted }, back: if run { on } else { .None } },
+    ]
+    if busy { bits.push(bit("● ", p.success)) }
+    let tabs = width_of(bits)
+    bits.push(bit(" $state", ink))
+    u.canvas.line(r.x, r.y, r.w, Line { bits, parts: [(0, 7, .Setup { action: .Show { run: false } }), (7, tabs - 7, .Setup { action: .Show { run: true } })] })
+}
+
+/// The first button keeps its word as long as the others can do with their icons.
+priv fn Ui.setup_buttons(mut u: Ui, r: aimux.state.Rect, all: Vec<Button>) {
+    let p = u.palette()
+    let names: Vec<(str, str)> = [(b.icon.clone(), b.word.clone()) for b in all]
+    let labels = fit_labels(names, r.w)
+    let first = if all[0].word == "" { all[0].icon.clone() } else { "${all[0].icon} ${all[0].word}" }
+    let rest: Vec<(str, str)> = names.clone()
+    rest.try_remove(0)
+    let wide = std.text.str_width(first).to_i64() + 3
+    if labels[0] != first && rest.len() > 0 {
+        let others = fit_labels(rest, r.w - wide)
+        let used = others.len().to_i64() - 1
+        for l in others { used += std.text.str_width(l).to_i64() + 2 }
+        if used <= r.w - wide { labels = [first]; for l in others { labels.push(l.clone()) } }
+    }
+    let x = r.x
+    for i in 0..labels.len() {
+        let w = std.text.str_width(labels[i]).to_i64() + 2
+        if x + w > r.x + r.w { break }
+        u.canvas.fill(area(x, r.y, w, 1), p.element)
+        let _ = u.canvas.text(x + 1, r.y, w - 2, labels[i], all[i].ink, PLAIN)
+        u.canvas.spot(area(x, r.y, w, 1), .Setup { action: all[i].action })
+        if all[i].action is .Toggle { u.light_up(area(x, r.y, w, 1)) }
+        x += w + 1
+    }
+}
+
+/// Lights the button of the run while it comes up or goes down. It is still for as long as the servers run: each
+/// step costs a frame.
+priv fn Ui.light_up(mut u: Ui, r: aimux.state.Rect) {
+    if !u.config.flag("run.animation") { return }
+    let .Some(i) = u.app.active_workspace().and_then({ move w => u.run_of(w.id) }) else { return }
+    let ms = u.now - u.runs[i].since
+    let starting = u.runs[i].phase is .Asked || u.runs[i].phase is .Running && ms < STARTING_MS && u.run_servers().len() == 0
+    if !starting && !(u.runs[i].phase is .Stopping) { return }
+    let p = u.palette()
+    let light = if starting { p.success } else { p.error }
+    let under = p.element.over(u.canvas.page)
+    u.canvas.tint(r) { x => mix(under, light.rgb(), glow(ms, x, r.w, starting)) }
+    u.again(GLOW_MS)
+}
+
+/// What the script says, or what there is to know while it says nothing.
+priv fn Ui.setup_output(mut u: Ui, r: aimux.state.Rect, tab: Option<u64>, about: str) {
+    let p = u.palette()
+    if r.h <= 0 { return }
+    u.canvas.fill(r, aimux.theme.solid(p.on_primary.rgb()))
+    let inner = r.inset(1, 1)
+    if tab is .Some(i) {
+        u.panes.push(Drawn { tab: u.app.tabs[i].id.clone(), area: inner })
+        terminal.push_clip(mut u.canvas.grid, u.canvas.within(inner))
+        u.draw_screen(i, inner, false)
+        terminal.pop_clip(mut u.canvas.grid)
+        return
+    }
+    let y = inner.y
+    for l in wrap_text(about, inner.w) {
+        if y < inner.y + inner.h { let _ = u.canvas.text(inner.x, y, inner.w, l, p.muted, PLAIN) }
+        y += 1
+    }
+}
+
 pub fn Ui.draw_setup(mut u: Ui, r: aimux.state.Rect) {
     let p = u.palette()
     let project = u.project()
@@ -41,7 +152,9 @@ pub fn Ui.draw_setup(mut u: Ui, r: aimux.state.Rect) {
         let _ = u.canvas.text(r.x, r.y, r.w, "No workspace", p.muted, PLAIN)
         return
     }
-    let script = u.has_script((project.map { move it => it.id.clone() }) ?? "")
+    let project = (project.map { move it => it.id.clone() }) ?? ""
+    if u.shows_run { u.draw_run(r, project, (workspace.map { move it => it.id.clone() }) ?? ""); return }
+    let script = u.has_script(.Setup, project)
     let tab = u.setup_tab()
     let finished = ((workspace.clone().and_then { move it => it.setup_ran_at.clone() }) ?? "") != ""
     let running = tab is .Some(_) && !finished
@@ -58,54 +171,66 @@ pub fn Ui.draw_setup(mut u: Ui, r: aimux.state.Rect) {
         state = if code == 0 { "✓ ok" } else { "✗ exit ${if code < 0 { "?" } else { "$code" }}" }
         ink = if code == 0 { p.success } else { p.error }
     }
-    u.canvas.line(r.x, r.y, r.w, Line { bits: [Bit { text: "Setup", ink: p.text, attr: BOLD }, bit(" · ", p.muted), bit(state, ink)] })
+    u.setup_tabs(r, state, ink)
 
-    let actions: Vec<(str, str, SetupAction, aimux.theme.Ink)> = []
+    let buttons: Vec<Button> = []
     if script {
-        actions.push(if running {
-            ("■", "Stop", .Stop, p.error)
+        buttons.push(if running {
+            Button { icon: "■", word: "Stop", action: .Stop, ink: p.error }
         } else if finished {
-            ("↻", "Re-run", .Run, p.primary)
+            Button { icon: "↻", word: "Re-run", action: .Run, ink: p.primary }
         } else {
-            ("▶", "Run", .Run, p.primary)
+            Button { icon: "▶", word: "Run", action: .Run, ink: p.primary }
         })
-        actions.push(("✎", "Edit", .Edit, p.text))
+        buttons.push(Button { icon: "✎", word: "Edit", action: .Edit, ink: p.text })
     } else {
-        actions.push(("+", "Create", .Edit, p.primary))
+        buttons.push(Button { icon: "+", word: "Create", action: .Edit, ink: p.primary })
     }
-    actions.push(("✦", "Agent", .AskAgent, p.text))
-    if tab is .Some(_) { actions.push(("↗", "", .Promote, p.text)) }
-    let names: Vec<(str, str)> = []
-    for a in actions { names.push((a.0.clone(), a.1.clone())) }
-    let labels = fit_labels(names, r.w)
-    let x = r.x
-    for i in 0..labels.len() {
-        let w = std.text.str_width(labels[i]).to_i64() + 2
-        u.canvas.fill(area(x, r.y + 2, w, 1), p.element)
-        let _ = u.canvas.text(x + 1, r.y + 2, w - 2, labels[i], actions[i].3, PLAIN)
-        u.canvas.spot(area(x, r.y + 2, w, 1), .Setup { action: actions[i].2 })
-        x += w + 1
-    }
-
-    let out = area(r.x, r.y + 4, r.w, r.h - 4)
-    if out.h <= 0 { return }
-    u.canvas.fill(out, aimux.theme.solid(p.on_primary.rgb()))
-    let inner = out.inset(1, 1)
-    if tab is .Some(i) {
-        u.panes.push(Drawn { tab: u.app.tabs[i].id.clone(), area: inner })
-        terminal.push_clip(mut u.canvas.grid, u.canvas.within(inner))
-        u.draw_screen(i, inner, false)
-        terminal.pop_clip(mut u.canvas.grid)
-        return
-    }
-    let about = if script {
+    buttons.push(Button { icon: "✦", word: "Agent", action: .AskAgent, ink: p.text })
+    if tab is .Some(_) { buttons.push(Button { icon: "↗", action: .Promote, ink: p.text }) }
+    u.setup_buttons(area(r.x, r.y + 2, r.w, 1), buttons)
+    u.setup_output(area(r.x, r.y + 4, r.w, r.h - 4), tab, if script {
         "Runs automatically in each new workspace."
     } else {
         "A setup script installs what a fresh worktree lacks: dependencies, .env, caches."
+    })
+}
+
+priv fn Ui.draw_run(mut u: Ui, r: aimux.state.Rect, project: str, workspace: str) {
+    let p = u.palette()
+    let script = u.has_script(.Run, project)
+    let tab = u.run_tab()
+    let phase: RunPhase = .Stopped
+    let code: Option<i64> = .None
+    if u.run_of(workspace) is .Some(i) { phase = u.runs[i].phase; code = u.runs[i].code }
+    let alive = phase is .Asked | .Running
+    let (state, ink) = match phase {
+        .Asked | .Running => ("● running", p.success),
+        .Stopping => ("○ stopping", p.muted),
+        .Ended => if code is .Some(n) { if n == 0 { ("exit 0", p.muted) } else { ("✗ exit $n", p.error) } } else { ("✗ ended", p.error) },
+        .Stopped => (if script { "stopped" } else { "no script" }, p.muted),
     }
-    let y = inner.y
-    for l in wrap_text(about, inner.w) {
-        if y < inner.y + inner.h { let _ = u.canvas.text(inner.x, y, inner.w, l, p.muted, PLAIN) }
-        y += 1
+    u.setup_tabs(r, state, ink)
+
+    let buttons: Vec<Button> = []
+    if alive || phase is .Stopping {
+        buttons.push(Button { icon: "■", word: "Stop", action: .Toggle, ink: if alive { p.error } else { p.muted } })
+        let found = if alive { u.run_servers() } else { [] }
+        if found.len() > 0 {
+            // With several it asks which; a longer word would cost Stop its own.
+            buttons.push(Button { icon: ":${found[0].port}${if found.len() > 1 { "+" } else { "" }}", action: .OpenServer, ink: p.accent })
+        }
+    } else if script {
+        buttons.push(Button { icon: "▶", word: "Start", action: .Toggle, ink: p.primary })
     }
+    buttons.push(if script { Button { icon: "✎", word: "Edit", action: .Edit, ink: p.text } } else { Button { icon: "+", word: "Create", action: .Edit, ink: p.primary } })
+    // The room goes to the server's button while it runs.
+    if !alive && !(phase is .Stopping) { buttons.push(Button { icon: "✦", word: "Agent", action: .AskAgent, ink: p.text }) }
+    if tab is .Some(_) { buttons.push(Button { icon: "↗", action: .Promote, ink: p.text }) }
+    u.setup_buttons(area(r.x, r.y + 2, r.w, 1), buttons)
+    u.setup_output(area(r.x, r.y + 4, r.w, r.h - 4), tab, if script {
+        "Starts this workspace's dev servers. Each workspace has its own."
+    } else {
+        "A run script starts the project's dev servers, in the workspace you are in."
+    })
 }

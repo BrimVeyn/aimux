@@ -59,6 +59,7 @@ pub fn tab_from(t: aimux.ipc.Tab) -> Tab {
         status: t.status, activity: if t.activity is .Some(_) { t.activity } else { .Some(.Idle) }, buffer: t.buffer.clone(),
         error: t.error_message.clone(), exit_code: t.exit_code, session: t.session_id.clone(),
         workspace: t.workspace_id.clone(), worker: t.worker_name.clone(), auto_rename: t.auto_rename.clone(),
+        hidden: aimux.project.is_run(t.id),
     }
     out.set_view(t.viewport, t.modes)
     out
@@ -115,10 +116,13 @@ pub fn App.attached(mut a: App, tabs: Vec<aimux.ipc.Tab>, active: Option<str>) {
     let next: Vec<Tab> = []
     for t in tabs {
         let tab = tab_from(t)
+        // Dev servers start when asked to and never because aimux does: those that are gone stay gone.
+        if tab.is_run() && !tab.is_alive() { continue }
         if a.tab_index(t.id) is .Some(i) {
             tab.command = a.tabs[i].command.clone()
             tab.session = a.tabs[i].session.clone()
             tab.restart = a.tabs[i].restart
+            tab.hidden = a.tabs[i].hidden
             if tab.workspace is .None { tab.workspace = a.tabs[i].workspace.clone() }
         }
         tab.asleep = tab.status is .Disconnected

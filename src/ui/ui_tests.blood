@@ -313,3 +313,18 @@ test "pictures out of sight go when there are too many, the oldest first" {
     m.make_room()
     assert [p.name.clone() for p in m.pictures] == ["1", "2", "3", "4"] && m.gone == [100]
 }
+
+test "a run is not taken for a setup, and says its port" {
+    let setup = aimux.state.Tab { id: "tab-1", assistant: "terminal", title: "Setup", command: "bash '/p/setup.sh'", hidden: true }
+    let run = aimux.state.Tab { id: "run-1", assistant: "terminal", title: "Run", command: "env AIMUX_PORT=20010 bash '/p/run.sh'", hidden: true }
+    assert is_setup(setup) && !is_setup(run) && run.is_run() && !setup.is_run()
+    assert port_in(run.command) == .Some(20010) && port_in(setup.command) is .None && port_in("AIMUX_PORT=x") is .None
+}
+
+test "a press lights the whole button, then a band passes over it" {
+    assert glow(0, 0, 8, true) == FLASH[0] && glow(0, 7, 8, true) == FLASH[0]
+    // Once the flash is over, the light is to the right for a start and to the left for a stop.
+    let ms = 9 * GLOW_MS
+    assert glow(ms, 6, 8, true) == BAND && glow(ms, 1, 8, false) == BAND
+    assert glow(ms, 0, 8, true) == 0.0 && glow(ms, 7, 8, false) == 0.0
+}

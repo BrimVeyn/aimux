@@ -38,9 +38,14 @@ pub struct Tab {
     pub asleep: bool = false,
     /// It finished a turn nobody was watching.
     pub unseen: bool = false,
-    /// Not shown among the tabs: a running setup script.
+    /// Not shown among the tabs but in the setup widget: the setup script, or the dev servers.
     pub hidden: bool = false,
 }
+
+/// Whether the workspace's dev servers run in it.
+pub fn Tab.is_run(t: Tab) -> bool { aimux.project.is_run(t.id) }
+
+pub fn Tab.is_alive(t: Tab) -> bool { t.status is .Running | .Starting }
 
 /// Panes that share the screen.
 @derive(Eq, Show)

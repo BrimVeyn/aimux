@@ -51,6 +51,9 @@ pub fn Bar.shown(b: Bar) -> Vec<Widget> {
 }
 
 /// The columns the bar takes; the one place that decides it.
+/// Whether a widget is on screen in it.
+pub fn Bar.shows(b: Bar, widget: str) -> bool { b.visible && b.shown().any { w => w.id == widget } }
+
 pub fn Bar.columns(b: Bar) -> i64 { if !b.visible || b.shown().len() == 0 { 0 } else { clamp_bar_width(b.width) } }
 
 pub fn Bars.with_side<R>(mut b: Bars, side: Side, f: (mut Bar) -> R) -> R { if side is .Left { f(mut b.left) } else { f(mut b.right) } }

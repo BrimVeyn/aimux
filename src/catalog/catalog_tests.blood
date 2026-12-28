@@ -57,6 +57,24 @@ test "a prompt waiting for its workspace is kept, and forgotten once dropped" (s
     assert aimux.json.get(p.to_value(), "workspacePromptDraft") is .Null
 }
 
+test "a workspace remembers the port of its servers" {
+    let v = std.json.Value.parse("{\"id\":\"w\",\"name\":\"w\",\"path\":\"/w\",\"repoRoot\":\"/w\",\"source\":\"primary\",\"createdByAimux\":false,\"createdAt\":\"t\",\"updatedAt\":\"t\"}")?
+    let w = WorkspaceRecord.read(v)?
+    assert w.run_port is .None && !aimux.json.has(w.to_value(), "runPort")
+    w.run_port = .Some(20010.0)
+    assert WorkspaceRecord.read(w.to_value())?.run_port == .Some(20010.0)
+}
+
+test "the two scripts of a project lie side by side" {
+    provide { std.sys.MemFs, aimux.env.With([("HOME", "/h")]), std.sys.Env.Empty } {
+        assert script_path(.Setup, "p") == "/h/.config/aimux/default/projects/p/setup.sh"
+        assert script_path(.Run, "p") == "/h/.config/aimux/default/projects/p/run.sh"
+        aimux.files.write(script_path(.Run, "p"), RUN_STUB)?
+        assert has_script(.Run, "p") && !has_script(.Setup, "p")
+        assert RUN_STUB.contains("\"$$AIMUX_PORT\"")
+    }
+}
+
 test "version 1 is migrated to projects and workspaces, and left on disk" {
     provide { std.sys.Host } {
         let home = scratch()

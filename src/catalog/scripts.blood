@@ -1,4 +1,4 @@
-/// A project's setup script: run once in every new workspace.
+/// A project's two scripts: one prepares every new workspace, the other runs its dev servers.
 namespace aimux.catalog
 
 const HEADER: str = "#!/usr/bin/env bash\nset -euo pipefail\n\n"
@@ -19,14 +19,43 @@ set -euo pipefail
 echo "nothing to do yet — edit this script"
 """
 
-pub fn setup_path(project: str) -> str needs { std.sys.Env } { "${aimux.paths.config_dir()}/projects/$project/setup.sh" }
+const RUN_STUB: str = """
+#!/usr/bin/env bash
+set -euo pipefail
 
-pub fn has_setup(project: str) -> bool needs { std.sys.Env, std.sys.Fs } { aimux.files.exists(setup_path(project)) }
+# aimux run script.
+#
+# The Run tab starts and stops it, in the root of the selected workspace. Stay in
+# the foreground: the run lasts as long as this script. Stopping it also stops
+# everything it started.
+#
+# $$AIMUX_PORT is a free port that is this workspace's own, so that several can run
+# at once. The nine ports after it are given to no other workspace.
+#
+# One server:
+#   exec npm run dev -- --port "$$AIMUX_PORT"
+#
+# Several:
+#   (cd web && exec npm run dev -- --port "$$AIMUX_PORT") &
+#   (cd api && exec npm run dev -- --port "$$((AIMUX_PORT + 1))") &
+#   wait
+
+echo "nothing to run yet — edit this script"
+"""
+
+@derive(Copy, Eq, Show)
+pub enum Script { Setup, Run }
+
+pub fn script_path(s: Script, project: str) -> str needs { std.sys.Env } {
+    "${aimux.paths.config_dir()}/projects/$project/${if s is .Setup { "setup" } else { "run" }}.sh"
+}
+
+pub fn has_script(s: Script, project: str) -> bool needs { std.sys.Env, std.sys.Fs } { aimux.files.exists(script_path(s, project)) }
 
 /// The script's path, after making a script to edit if there was none.
-pub fn ensure_setup(project: str) -> str needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } fails { std.sys.IoError } {
-    let path = setup_path(project)
-    if !aimux.files.exists(path) { write_script(path, STUB)? }
+pub fn ensure_script(s: Script, project: str) -> str needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } fails { std.sys.IoError } {
+    let path = script_path(s, project)
+    if !aimux.files.exists(path) { write_script(path, if s is .Setup { STUB } else { RUN_STUB })? }
     path
 }
 
@@ -48,17 +77,17 @@ priv fn is_work(line: str) -> bool {
 
 /// What the script does, without the boilerplate. One line can be edited in a text field; more is a
 /// script, and a field would cut it short.
-pub fn setup_lines(project: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+pub fn script_lines(s: Script, project: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = []
-    for line in (aimux.files.read(setup_path(project)) ?? "").split("\n") {
+    for line in (aimux.files.read(script_path(s, project)) ?? "").split("\n") {
         if is_work(line) { out.push(line.trim()) }
     }
     out
 }
 
 /// Makes `command` the script's one command, leaving everything around it.
-pub fn set_setup_command(project: str, command: str) needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } fails { std.sys.IoError } {
-    let path = setup_path(project)
+pub fn set_script_command(s: Script, project: str, command: str) needs { std.sys.Env, std.sys.Fs, aimux.paths.Posix } fails { std.sys.IoError } {
+    let path = script_path(s, project)
     write_script(path, replaced(aimux.files.read(path), command.trim()))?
 }
 

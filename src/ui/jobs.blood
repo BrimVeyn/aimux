@@ -41,6 +41,8 @@ pub enum Job {
     Suggest { path: str, mark: str, assistant: str, model: Option<str>, staged: bool, tail: str, timeout_ms: u64 },
     /// Plays a sound with whichever player there is.
     Play { path: str, volume: f64 },
+    /// Finds a port for the dev servers of a workspace: `wanted` if it is free and none of `others`.
+    PickPort { workspace: str, wanted: i64, others: Vec<i64> },
     Measure { of: Vec<Measure> },
     /// The branches a workspace can start from.
     Bases { project: str, path: str },
@@ -103,6 +105,7 @@ pub enum Answer {
     Sprites { all: Vec<Sprite> },
     Suggested { mark: str, message: Option<(str, str)> },
     Unreachable { message: str, replacing: bool },
+    PortPicked { workspace: str, port: i64 },
     Measured { asked: Vec<str>, drift: Vec<(str, Drift)> },
     Bases { project: str, branches: Vec<str>, preferred: Option<str> },
     Steps { steps: Vec<str> },
@@ -161,6 +164,9 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
             }
             .Suggested { mark: mark.clone(), message }
         }
+        .PickPort { workspace, wanted, others } => .PortPicked {
+            workspace: workspace.clone(), port: aimux.servers.pick_port(wanted, others, { p => aimux.servers.is_port_taken(p) }),
+        },
         .Settle { claude_hooks } => {
             aimux.cli.install_completion_once()
             let _ = aimux.usage.start_rollup_if_due(aimux.usage.now_ms())

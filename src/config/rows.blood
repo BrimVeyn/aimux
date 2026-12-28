@@ -19,7 +19,7 @@ pub struct Row {
     pub options: str = "",
 }
 
-pub const ROWS: [Row; 41] = [
+pub const ROWS: [Row; 43] = [
     Row { id: "autoCommit.enabled", path: "auto_commit.enabled", kind: .Flag, fallback: "false" },
     Row { id: "autoCommit.timeoutMs", path: "auto_commit.timeout_ms", kind: .Number, fallback: "60000", min: 10000, max: 300000 },
     Row { id: "autoCommit.models.claude", path: "auto_commit.models.claude", kind: .Text, fallback: "" },
@@ -53,6 +53,8 @@ pub const ROWS: [Row; 41] = [
     Row { id: "captures.shortcut", path: "captures.shortcut", kind: .Text, fallback: "Control+Option+S" },
     Row { id: "notifications.sound", path: "", kind: .Text, fallback: "plane" },
     Row { id: "notifications.volume", path: "", kind: .Number, fallback: "35", min: 0, max: 100 },
+    Row { id: "run.animation", path: "run.animation", kind: .Flag, fallback: "true" },
+    Row { id: "run.sound", path: "run.sound", kind: .Flag, fallback: "true" },
     Row { id: "readyToTest.enabled", path: "ready_to_test.enabled", kind: .Flag, fallback: "true" },
     Row { id: "webPicker.enabled", path: "web_picker.enabled", kind: .Flag, fallback: "false" },
     Row { id: "pageCaptures.sizes", path: "page_captures.sizes", kind: .Text, fallback: "390x844, 820x1180, 1440x900" },

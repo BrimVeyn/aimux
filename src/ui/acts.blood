@@ -50,7 +50,11 @@ pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
         .CopyLink { aim } => u.copy_link(aim),
         .UseDevice { device, record } => u.use_device(device, record),
         .ReviewTurn { tab } => u.review(tab),
-        .GoToTab { project, workspace, tab } => { u.open_project(project, .Some(workspace.clone())); u.app.open_tab(tab) }
+        .GoToTab { project, workspace, tab } => {
+            u.open_project(project, .Some(workspace.clone()))
+            if u.app.tab_index(tab) is .Some(i) { u.app.tabs[i].hidden = false }
+            u.app.open_tab(tab)
+        }
     }
 }
 
