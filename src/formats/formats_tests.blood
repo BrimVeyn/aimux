@@ -43,15 +43,27 @@ test "a small picture of each kind is read" {
     assert bits is .Some(p) && p.pixels == [0u8, 0, 0, 255, 255, 255, 255, 255]
 }
 
-test "a broken picture is no picture, and ends nothing" {
+/// Nothing, or a picture as large as it says and as was allowed, or a part of the file.
+priv fn is_sound_find(d: [u8], ext: str) -> bool {
+    match open(d, ext, 10000) {
+        .Nothing => true,
+        .Inside { from, to } => from < to && to <= d.len(),
+        .Pixels { picture } => {
+            let n = picture.w.to_u64() * picture.h.to_u64()
+            n > 0 && n <= 10000 && picture.pixels.len() == n * 4
+        }
+    }
+}
+
+test "a broken picture is no picture, or one of the size it says" {
     for s in samples() {
-        for n in 0..s.1.len() { let _ = open(s.1.view_of()[0..n], s.0, 10000) }
+        for n in 0..s.1.len() { assert is_sound_find(s.1.view_of()[0..n], s.0) }
         for i in 0..s.1.len() {
             for v in [0u8, 1, 2, 7, 127, 128, 200, 254, 255] {
                 let d = s.1.clone()
                 d[i] = v
-                let _ = open(d.view_of(), s.0, 10000)
-                let _ = held(d.view_of())
+                assert is_sound_find(d.view_of(), s.0)
+                assert held(d.view_of()) >= 1 && held(d.view_of()) <= 8
             }
         }
     }
