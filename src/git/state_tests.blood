@@ -8,6 +8,7 @@ priv fn state(top: str, q: Asked) -> Vec<FileChange> needs { std.sys.Env, std.sy
 test "any name git allows is counted, compared and staged, from a folder of the repository too" {
     provide { std.sys.Host } {
         let dir = pair("names")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
         let names: Vec<str> = ["a b", "q\"uote", "ap'os", "new\nline", "tab\tx", "-dash", "été", "br[1]", "st*r", ":(top)x", "back\\sl", "{a => b}", "x => y"]
         for n in names { std.sys.Fs.write_atomic("$dir/t/$n", std.bytes.of_str("one\n").view_of()) ?? () }
         let _ = sh("$dir/t", "git add -A; git commit -qm names")
@@ -34,6 +35,7 @@ test "any name git allows is counted, compared and staged, from a folder of the 
 test "a state asked for again counts what changed only" {
     provide { std.sys.Host } {
         let dir = pair("again")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
         let _ = sh("$dir/t", "echo two >> a; git mv b c; echo new > n")
         let list = state("$dir/t", Asked { quick: true })
         assert list.len() == 3 && !(list.any { f => f.counted || f.added is .Some(_) })
@@ -57,6 +59,7 @@ test "a state asked for again counts what changed only" {
 test "a folder with too much in it is one row, and is not discarded from here" {
     provide { std.sys.Host } {
         let dir = pair("folder")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
         let _ = sh("$dir/t", "mkdir -p big few/in; for i in $$(seq 1100); do echo > big/$$i; done; echo x > few/in/x; echo y > few/y; git init -q few/nested")
         let files = state("$dir/t", Asked {})
         let told: Vec<str> = [f.path.clone() for f in files]
@@ -77,6 +80,7 @@ test "a folder with too much in it is one row, and is not discarded from here" {
 test "of an immense change the beginning comes, of an immense file nothing" {
     provide { std.sys.Host } {
         let dir = pair("huge")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
         let _ = sh("$dir/t", "seq 400000 > n; seq 5000000 > h; git add -A; git commit -qm n; seq 400001 800000 > n; echo 1 > h")
         let files = state("$dir/t", Asked {})
         assert files.len() == 2 && files[0].path == "h" && files[0].added is .None && files[1].added == .Some(400000)
