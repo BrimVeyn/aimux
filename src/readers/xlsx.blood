@@ -1,0 +1,210 @@
+/// Excel workbooks.
+namespace aimux.readers
+
+/// What cells refer to.
+struct Shared {
+    /// Every shared string as written, one after the other.
+    text: std.bytes.Bytes = std.bytes.Bytes.new(),
+    strings: Vec<Range> = [],
+    /// Whether the cell style of a number says it is a date.
+    dates: Vec<bool> = [],
+    /// Days between the two calendars Excel has.
+    shift: u64 = 0,
+}
+
+fn xlsx(mut z: Zip, mut o: Out) -> bool {
+    let d = z.read(b"xl/workbook.xml") ?? { return false }
+    let parts = relations(mut z, b"xl/workbook.xml")
+    let shared = Shared {}
+    shared_strings(mut z, mut shared)
+    date_styles(mut z, mut shared)
+    let x = Xml.new(d)
+    while o.has_room() {
+        let p = x.next()
+        if p.mark == .Done { break }
+        if p.mark != .Open { continue }
+        if is(d, p, b"workbookPr") && is_on(attr(d, p, b"date1904") ?? b"0") { shared.shift = 1462 }
+        if is(d, p, b"sheet") {
+            o.put("# ")
+            o.say_xml(value(d, p, b"name"))
+            if attr(d, p, b"state") is .Some(s) && s != b"visible" { o.put(" (hidden)") }
+            o.end()
+            if z.read(parts.find(value(d, p, b"r:id")) ?? { continue }) is .Some(s) { sheet(s, shared, mut o) }
+        }
+        if is(d, p, b"definedName") {
+            o.put("name ")
+            o.say_xml(value(d, p, b"name"))
+            o.put(" = ")
+            let t = x.next()
+            if t.mark == .Text { o.say_xml(d[t.start..t.end]) }
+            o.end()
+        }
+    }
+    list_media(z, b"xl/media/", mut o)
+    true
+}
+
+priv fn shared_strings(mut z: Zip, mut s: Shared) {
+    let d = z.read(b"xl/sharedStrings.xml") ?? { return }
+    let x = Xml.new(d)
+    let in_text = false
+    let from: u64 = 0
+    loop {
+        let p = x.next()
+        match p.mark {
+            .Done => { break },
+            .Text => if in_text { s.text.push_bytes(d[p.start..p.end]) },
+            .Open => {
+                let name = d[p.start..p.end]
+                if name == b"t" { in_text = true } else if name == b"si" { from = s.text.len() }
+                // How a word is pronounced is not in the cell.
+                else if name == b"rPh" || name == b"rPr" { x.skip() }
+            },
+            .Close => {
+                if is(d, p, b"t") { in_text = false }
+                if is(d, p, b"si") { s.strings.push(Range { start: from, end: s.text.len() }) }
+            },
+        }
+    }
+}
+
+priv fn date_styles(mut z: Zip, mut s: Shared) {
+    let d = z.read(b"xl/styles.xml") ?? { return }
+    let x = Xml.new(d)
+    let own: Names = Names {}
+    let in_cells = false
+    loop {
+        let p = x.next()
+        if p.mark == .Done { break }
+        if is(d, p, b"cellXfs") {
+            in_cells = p.mark == .Open
+            own.sort()
+        }
+        if p.mark != .Open { continue }
+        let id = value(d, p, b"numFmtId")
+        if is(d, p, b"numFmt") && is_date_format(value(d, p, b"formatCode")) { own.add(id, b"") }
+        if in_cells && is(d, p, b"xf") {
+            let n = number(id)
+            s.dates.push(n >= 14 && n <= 22 || n >= 45 && n <= 47 || own.find(id) is .Some(_))
+        }
+    }
+}
+
+/// Whether a number format has a day, month, year or hour outside of its quotes and brackets.
+priv fn is_date_format(code: [u8]) -> bool {
+    let i: u64 = 0
+    while i < code.len() {
+        let c = code[i]
+        i += 1
+        if c == '[' { i = std.bytes.find_byte(code, i, code.len(), ']') }
+        else if c == '"' { i = std.num.min(std.bytes.find_byte(code, i, code.len(), '"') + 1, code.len()) }
+        else if c == '&' { i = std.num.min(std.bytes.find(code, i, code.len(), b"&quot;") + 6, code.len()) }
+        else if c == '\\' { i += 1 }
+        else if c == 'd' || c == 'm' || c == 'y' || c == 'h' { return true }
+        else if c == ';' { return false }
+    }
+    false
+}
+
+/// Where a sheet is being written, and the attributes of the cell at hand.
+struct Cell { row: u64 = 0, column: u64 = 0, at: [u8], kind: [u8], style: u64 = 0, named: bool = false, empty_row: bool = true }
+
+/// A line for each row that says something: `A1: Name | B1: =SUM(B2:B9) → 42`.
+priv fn sheet(d: [u8], s: Shared, mut o: Out) {
+    let x = Xml.new(d)
+    let c = Cell { at: d[0..0], kind: d[0..0] }
+    // What the text belongs to: `f`, `v`, `t`, or nothing we show.
+    let inside: u8 = 0
+    while o.has_room() {
+        let p = x.next()
+        let name = d[p.start..p.end]
+        match p.mark {
+            .Done => { break },
+            .Open => {
+                if name == b"c" {
+                    c.at = value(d, p, b"r")
+                    c.kind = value(d, p, b"t")
+                    c.style = number(value(d, p, b"s"))
+                    c.column += 1
+                    c.named = false
+                } else if name == b"v" || name == b"t" || name == b"f" {
+                    inside = name[0]
+                    if inside == 'f' {
+                        c.name(mut o)
+                        o.put("=")
+                    }
+                } else if name == b"row" {
+                    c.row = if attr(d, p, b"r") is .Some(r) { number(r) } else { c.row + 1 }
+                    c.column = 0
+                    c.empty_row = true
+                } else if name == b"rPh" { x.skip() }
+            },
+            .Text => if inside == 'f' { o.say_xml(name) } else if inside != 0 {
+                if c.named && inside == 'v' { o.put(" → ") }
+                c.name(mut o)
+                if inside == 't' { o.say_xml(name) } else { cell_value(name, c.kind, c.style, s, mut o) }
+            },
+            .Close => {
+                if name == b"row" { if !c.empty_row { o.end() } } else if name == b"v" || name == b"t" || name == b"f" { inside = 0 }
+            },
+        }
+    }
+    if !o.at_start() { o.end() }
+}
+
+priv fn Cell.name(mut c: Cell, mut o: Out) {
+    if c.named { return }
+    if !c.empty_row { o.put(" | ") }
+    c.named = true
+    c.empty_row = false
+    if c.at.len() > 0 { o.say(c.at) } else { o.put("${column_name(c.column)}${c.row}") }
+    o.put(": ")
+}
+
+/// `A` for 1, `AA` for 27.
+fn column_name(n: u64) -> str {
+    let letters: Vec<u8> = []
+    let left = n
+    while left > 0 {
+        letters.push('A' + ((left - 1) % 26).to_u8())
+        left = (left - 1) / 26
+    }
+    letters.reverse()
+    std.text.from_utf8_lossy(letters)
+}
+
+priv fn cell_value(v: [u8], kind: [u8], style: u64, s: Shared, mut o: Out) {
+    if kind == b"s" {
+        let i = number(v)
+        if i < s.strings.len() { o.say_xml(s.text.view_range(s.strings[i].start, s.strings[i].end)) }
+    } else if kind == b"b" { o.put(if v == b"1" { "TRUE" } else { "FALSE" }) }
+    else if (kind.len() == 0 || kind == b"n") && style < s.dates.len() && s.dates[style] && date(v, s.shift) is .Some(day) { o.put(day) }
+    else { o.say_xml(v) }
+}
+
+/// The day and time that a number of days since the end of 1899 is.
+priv fn date(v: [u8], shift: u64) -> Option<str> {
+    let n = std.num.parse_f64(std.text.from_utf8_lossy(v)) ?? { return .None }
+    if !(n >= 0.0 && n < 2958466.0) { return .None }
+    .Some(moment((n * 86400.0 + 0.5).to_u64() + shift * 86400))
+}
+
+/// The same from seconds; within the first day it is only a time.
+fn moment(seconds: u64) -> str {
+    let (days, left) = (seconds / 86400, seconds % 86400)
+    let clock = "${two(left / 3600)}:${two(left / 60 % 60)}:${two(left % 60)}"
+    if days == 0 { return clock }
+    // By eras of 400 years, counted from 1 March of year 0.
+    let z = days + 693899
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    let day = "$year-${two(month)}-${two(doy - (153 * mp + 2) / 5 + 1)}"
+    if left == 0 { day } else { "$day $clock" }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

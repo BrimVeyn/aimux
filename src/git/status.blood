@@ -45,6 +45,12 @@ pub enum StatusResult {
 pub const MAX_DIFF_BYTES: u64 = 5242880
 /// Photos of today's telephones and cameras are within it. They are drawn at the size they are shown at.
 pub const MAX_IMAGE_BYTES: u64 = 33554432
+/// What cameras, scanners and Photoshop write is large for what it shows.
+pub const MAX_RAW_BYTES: u64 = 268435456
+/// Videos and sounds, which are not read into memory.
+pub const MAX_FILM_BYTES: u64 = 1073741824
+/// Documents and archives.
+pub const MAX_DOCUMENT_BYTES: u64 = 134217728
 pub const MAX_PDF_BYTES: u64 = 15728640
 /// Past this a file is neither counted nor compared: git would take seconds, and several times its size in memory.
 pub const MAX_TEXT_BYTES: u64 = 33554432

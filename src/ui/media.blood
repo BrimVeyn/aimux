@@ -6,7 +6,11 @@ namespace aimux.ui
 /// Something to turn into a PNG, in a worker. `room` is the pixels it may take, 0 to only measure it.
 pub enum Source {
     /// An image, or a page of a PDF.
-    Side { side: aimux.git.Side, page: u64, room: (u64, u64) },
+    Side { side: aimux.git.Side, page: u64, ink: str, room: (u64, u64) },
+    /// A video at a moment, in milliseconds.
+    Moment { path: str, at: i64, room: (u64, u64) },
+    /// The loudness of a sound.
+    Wave { path: str, ink: str, room: (u64, u64) },
     /// An image inside a repository.
     File { repo: str, path: str, room: (u64, u64) },
     /// A capture. Of a recording, its first picture.
@@ -41,9 +45,15 @@ pub struct Picture {
 /// A picture on its way to the terminal.
 pub struct Parcel { pub id: u64, pub data: str, pub at: u64 = 0, pub format: str = "f=100", pub then: str = "" }
 
-/// What is known of the two sides of a PDF.
+/// What is known of the two sides of a PDF, or of a video, whose pages are moments, or of a sound, which has one.
 pub struct Pages {
     pub key: str,
+    /// Of a video or a sound: the moments, the files, their lengths, what they are, and why they cannot be shown.
+    pub times: Vec<i64> = [],
+    pub files: Vec<str> = ["", ""],
+    pub lengths: Vec<i64> = [0, 0],
+    pub facts: Vec<str> = ["", ""],
+    pub why: Vec<str> = ["", ""],
     pub before: u64 = 0,
     pub after: u64 = 0,
     pub counted: bool = false,
@@ -125,13 +135,34 @@ const AS_IT_IS: u64 = 262144
 const DRAWN_WIDE: u64 = 1024
 
 /// A picture brought down to the room it is shown in.
-pub fn draw_bytes(bytes: [u8], room: (u64, u64)) -> Drawing needs { std.sys.Process } {
+pub fn draw_bytes(bytes: [u8], room: (u64, u64)) -> Drawing needs { std.sys.Process } { draw_named(bytes, "", room) }
+
+/// The same, of a file whose name ends like that: some kinds do not say what they are.
+pub fn draw_named(bytes: [u8], ext: str, room: (u64, u64)) -> Drawing needs { std.sys.Process } {
+    if aimux.formats.is_raw(ext) { return opened(bytes, ext, room) ?? .Refused { reason: "no picture in this camera file" } }
     if is_svg(bytes) { return svg_apart(bytes, room) ?? .Refused { reason: "failed to render SVG" } }
-    match try drawn(bytes, room) {
+    match try drawn(bytes, room, 1) {
         .Ok(d) => d.clone(),
         .Err(.PixelLimit { w, h }) => .Refused { reason: "too large to draw: $w×$h" },
-        .Err(_) => .Refused { reason: "this kind of image cannot be drawn" },
+        .Err(_) => opened(bytes, ext, room) ?? .Refused { reason: "this kind of image cannot be drawn" },
     }
+}
+
+/// One of the kinds `aimux.formats` reads.
+priv fn opened(bytes: [u8], ext: str, room: (u64, u64)) -> Option<Drawing> {
+    match aimux.formats.open(bytes, ext, LARGEST) {
+        .Nothing => .None,
+        .Inside { from, to } => (try drawn(bytes[from..to], room, aimux.formats.held(bytes))).ok(),
+        .Pixels { picture } => (try fitted(picture.clone(), room)).ok(),
+    }
+}
+
+priv fn fitted(move picture: image.Image, room: (u64, u64)) -> Drawing fails { image.Error } {
+    let real = (picture.w.to_i64(), picture.h.to_i64())
+    if room.0 == 0 { return .Ready { data: "", width: real.0, height: real.1, real } }
+    let (tw, th) = within(picture.w.to_u64(), picture.h.to_u64(), room)
+    if picture.w.to_u64() * 4 > tw * 5 { picture = image.resize_with_cap(picture, tw.to_u32(), th.to_u32(), LARGEST_PHOTO)? }
+    packed(picture, real)?
 }
 
 /// The size at which `w` by `h` fits in a room, never larger than it is.
@@ -141,14 +172,18 @@ pub fn within(w: u64, h: u64, room: (u64, u64)) -> (u64, u64) {
     (std.num.max(1, std.f64.round(w.to_f64() * f).to_u64()), std.num.max(1, std.f64.round(h.to_f64() * f).to_u64()))
 }
 
-priv fn drawn(bytes: [u8], room: (u64, u64)) -> Drawing fails { image.Error } {
+/// `held` is how the camera was held when the picture does not say.
+priv fn drawn(bytes: [u8], room: (u64, u64), held: u64) -> Drawing fails { image.Error } {
     let head = image.inspect(bytes, image.Caps { max_pixels: LARGEST_PHOTO })?
     let photo = head.format == .Jpeg
     let (w, h) = (head.w.to_u64(), head.h.to_u64())
     if !photo && w * h > LARGEST { fail image.Error.PixelLimit { w: head.w, h: head.h } }
-    let real = (w.to_i64(), h.to_i64())
+    let way = if !photo { 1 } else { aimux.formats.held(bytes) }
+    if photo && way == 1 { way = held }
+    let side = aimux.formats.is_on_side(way)
+    let real = if side { (h.to_i64(), w.to_i64()) } else { (w.to_i64(), h.to_i64()) }
     if room.0 == 0 { return .Ready { data: "", width: real.0, height: real.1, real } }
-    let (tw, th) = within(w, h, room)
+    let (tw, th) = within(w, h, if side { (room.1, room.0) } else { room })
     // A photo is read in eighths of its size: an eighth takes the least time, and four eighths more than all of it
     // unless it is huge.
     let part: u64 = 8
@@ -164,7 +199,7 @@ priv fn drawn(bytes: [u8], room: (u64, u64)) -> Drawing fails { image.Error } {
     }
     // Nearly the size: the terminal does the rest.
     if picture.w.to_u64() * 4 > tw * 5 { picture = image.resize_with_cap(picture, tw.to_u32(), th.to_u32(), LARGEST_PHOTO)? }
-    packed(picture, real)?
+    packed(aimux.formats.upright(move picture, way), real)?
 }
 
 priv fn packed(picture: image.Image, real: (i64, i64)) -> Drawing fails { image.Error } {
@@ -219,14 +254,73 @@ fn draw_source(s: Source) -> Drawing needs { aimux.paths.Posix, std.sys.Fs, std.
     match s {
         .File { repo, path, room } => {
             let bytes = aimux.git.read_inside(repo, path, aimux.git.MAX_IMAGE_BYTES) ?? { return .Refused { reason: "cannot be read" } }
-            draw_bytes(bytes.view_of(), room)
+            let ext = aimux.git.extension(path)
+            if aimux.formats.is_foreign(ext) { return foreign(aimux.git.Side { repo: repo.clone(), path: path.clone(), size: bytes.len() }, room) }
+            draw_named(bytes.view_of(), ext, room)
+        }
+        .Moment { path, at, room } => moment(path, at, room),
+        .Wave { path, ink, room } => {
+            let made = aimux.formats.wave(path, room, ink) ?? { return .Refused { reason: "this sound cannot be read" } }
+            larger(draw_bytes(made.view_of(), room))
         }
         .Small { path, film, room } => capture(path, film, room),
         .Kept { tab, session, id, room } => capture(aimux.captures.picture_by_id(tab, session, id) ?? { return .Refused { reason: "a picture no longer kept" } }, false, room),
-        .Side { side, page, room } => {
+        .Side { side, page, ink, room } => {
+            if side.missing { return .Refused { reason: NOT_HERE } }
+            let ext = aimux.git.extension(side.path)
+            if page == 0 && aimux.formats.is_foreign(ext) { return foreign(side, room) }
             let bytes = side.read() ?? { return .Refused { reason: "cannot be read" } }
-            if page == 0 { draw_bytes(bytes.view_of(), room) } else { pdf_page(bytes.view_of(), page, room) }
+            if page == 0 && aimux.readers.is_font(side.path) {
+                let sheet = aimux.readers.specimen(bytes.view_of()) ?? { return .Refused { reason: "this font cannot be read" } }
+                return draw_named(std.bytes.of_str(sheet.svg.replace(aimux.readers.INK, ink)).view_of(), "svg", room)
+            }
+            if page == 0 { draw_named(bytes.view_of(), ext, room) } else { pdf_page(bytes.view_of(), page, room) }
         }
+    }
+}
+
+const NOT_HERE: str = "Git LFS keeps it, and it was not downloaded: git lfs pull"
+
+/// Made for a room, of something that has more to show in a larger one.
+priv fn larger(d: Drawing) -> Drawing {
+    let .Ready { data, width, height, .. } = d else { return d.clone() }
+    .Ready { data: data.clone(), width, height, real: (width * 4, height * 4) }
+}
+
+/// A picture other programs have to read.
+priv fn foreign(side: aimux.git.Side, room: (u64, u64)) -> Drawing needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let dir = scratch("aimux-picture") ?? { return .Refused { reason: "cannot be read" } }
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    let ext = aimux.git.extension(side.path)
+    let path = side.file(dir) ?? { return .Refused { reason: "cannot be read" } }
+    if !aimux.formats.is_tame(path) {
+        let bytes = side.read() ?? { return .Refused { reason: "cannot be read" } }
+        path = "$dir/in.$ext"
+        let kept: Option<()> = try std.sys.Fs.write_atomic(path, bytes.view_of())
+        if kept is .None { return .Refused { reason: "cannot be read" } }
+    }
+    if aimux.formats.convert(path, ext, room, dir) is .Some((made, size)) {
+        if made.len() == 0 { return .Ready { data: "", width: size.0, height: size.1, real: size } }
+        if draw_bytes(made.view_of(), room) is .Ready { data, width, height, real } {
+            // A photo held upright was told on its side.
+            let own = if (real.0 > real.1) == (size.0 > size.1) { size } else { (size.1, size.0) }
+            return .Ready { data: data.clone(), width, height, real: if own.0 > 0 && own.1 > 0 { own } else { real } }
+        }
+    }
+    // It may be called what it is not.
+    let bytes = side.read() ?? { return .Refused { reason: "cannot be read" } }
+    let made = draw_bytes(bytes.view_of(), room)
+    if made is .Ready { .. } { return made }
+    .Refused { reason: if std.os.macos() || aimux.formats.has_ffmpeg() { "this image cannot be read" } else { "a preview of this kind takes ffmpeg or ImageMagick" } }
+}
+
+priv fn moment(path: str, at: i64, room: (u64, u64)) -> Drawing needs { std.sys.Process } {
+    let made = aimux.formats.frame(path, at, room) ?? { return .Refused { reason: "no picture at this moment" } }
+    let picture = aimux.formats.pnm(made.view_of(), LARGEST) ?? { return .Refused { reason: "no picture at this moment" } }
+    let whole = picture.w.to_u64() < room.0 && picture.h.to_u64() < room.1
+    match try packed(picture, (picture.w.to_i64(), picture.h.to_i64())) {
+        .Ok(d) => if whole { d.clone() } else { larger(d) },
+        .Err(_) => .Refused { reason: "no picture at this moment" },
     }
 }
 
@@ -265,7 +359,7 @@ priv fn pdf_page(bytes: [u8], page: u64, room: (u64, u64)) -> Drawing needs { st
     // The long side fits in the longer one of the room: poppler is not told the shape of a page it alone knows.
     let long = "${std.num.clamp(std.num.max(room.0, room.1), 16, LONGEST)}"
     let made = aimux.proc.feed(["pdftoppm", "-scale-to", long.clone(), "-f", "$page", "-l", "$page", "-singlefile", "-"], bytes, LARGEST_PAGE, PAGE_MS)
-    if made is .Some(b) && b.len() > 0 { return draw_bytes(b.view_of(), room) }
+    if made is .Some(b) && b.len() > 0 { return larger(draw_bytes(b.view_of(), room)) }
     if std.sys.which("pdftoppm", .BinaryOnly) is .Some(_) { return .Refused { reason: "this PDF cannot be drawn" } }
     let failed: Drawing = .Refused { reason: "could not render this PDF (install poppler)" }
     if std.sys.which("magick", .BinaryOnly) is .None { return failed }
@@ -413,6 +507,66 @@ fn compare_pdf(key: str, before: Option<aimux.git.Side>, after: Option<aimux.git
     out
 }
 
+/// Where videos git holds are written for `ffmpeg`, which wants to go back and forth in them.
+priv fn blobs_dir() -> str needs { std.sys.Env } { "${aimux.captures.own_dir()}-of-git" }
+
+const BLOBS_MS: i64 = 3600000
+const MOST_BLOBS: u64 = 1073741824
+
+/// Lets go of those of an hour ago, and of the oldest past a gigabyte.
+priv fn prune_blobs(dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    let all: Vec<(i64, u64, str)> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let s = std.sys.Fs.lstat("$dir/${e.name}") ?? { continue }
+        if s.kind is .File { all.push((s.modified.ns / 1000000, s.len, "$dir/${e.name}")) }
+    }
+    all.sort_by { a, b => b.0.cmp(a.0) }
+    let sum: u64 = 0
+    let now = aimux.ids.now_ms()
+    for f in all {
+        sum += f.1
+        if now - f.0 > BLOBS_MS || sum > MOST_BLOBS { std.sys.Fs.remove(f.2) ?? () }
+    }
+}
+
+/// Finds the files of both sides of a video or a sound, and then what they are; each is told as it is known.
+fn read_film(key: str, before: Option<aimux.git.Side>, after: Option<aimux.git.Side>, tell: (Pages) -> ()) -> Pages needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, aimux.paths.Posix, std.tasks.Tasks } {
+    let out = Pages { key: key.clone() }
+    if !aimux.formats.has_ffmpeg() {
+        let why = "a preview takes ffmpeg, which is not installed"
+        out.why = [why.clone(), why]
+        out.counted = true
+        out.compared = true
+        return out
+    }
+    let dir = blobs_dir()
+    aimux.paths.ensure_private_dir(dir)
+    prune_blobs(dir)
+    let sides = [before.clone(), after.clone()]
+    for i in [1u64, 0] {
+        let .Some(s) = sides[i] else { continue }
+        if s.missing { out.why[i] = NOT_HERE; continue }
+        // What is not on the disk yet takes a moment.
+        if s.object != "" && s.kept == "" { tell(out) }
+        if s.file(dir) is .Some(f) { out.files[i] = f } else { out.why[i] = "cannot be read" }
+    }
+    tell(out)
+    let known = std.tasks.par_map(out.files.view_of(), { f => if f == "" { Option.None } else { aimux.formats.probe(f) } })
+    for i in 0..2 {
+        if out.files[i] == "" { continue }
+        if known[i] is .Some(f) { out.lengths[i] = f.length_ms; out.facts[i] = f.words.clone() } else { out.files[i] = ""; out.why[i] = "this file cannot be read" }
+    }
+    out.times = aimux.formats.moments(std.num.max(out.lengths[0], out.lengths[1]))
+    for i in 0..2 {
+        let n: u64 = 0
+        for t in out.times { if t == 0 || t < out.lengths[i] { n += 1 } }
+        if i == 0 { out.before = n } else { out.after = n }
+    }
+    out.counted = true
+    out.compared = true
+    out
+}
+
 // Asking -----------------------------------------------------------------------------------------
 
 /// The pixels of a room of cells. A terminal that does not tell them is taken for one with a fine screen.
@@ -484,7 +638,8 @@ priv fn Media.replace(mut m: Media, at: u64) {
 
 fn Ui.hear_pages(mut u: Ui, pages: Pages) {
     let .Some(now) = u.media.pages else { return }
-    if now.key != pages.key { return }
+    // What was known of a video stays while it is read again.
+    if now.key != pages.key || now.counted && !pages.counted { return }
     let next = pages.clone()
     next.page = if !now.moved && pages.changed.len() > 0 { pages.changed[0] } else { now.page }
     next.moved = now.moved
@@ -696,11 +851,15 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
     let path = doc.diff.path.clone()
     let old = doc.diff.old_path ?? ""
     let pdf = doc.diff.kind == .Pdf
+    let film = doc.diff.kind == .Film
+    let sound = doc.diff.kind == .Sound
     let sides = [doc.diff.before.clone(), doc.diff.after.clone()]
-    let whole = if pdf { pdf_key(doc.diff) } else { "" }
+    let font = aimux.readers.is_font(path)
+    let ink = aimux.theme.hex(p.text.rgb())
+    let whole = if pdf || film || sound { pdf_key(doc.diff) } else { "" }
     let top = r.y
     if old != "" { let _ = u.canvas.text(r.x + 1, top, r.w - 2, "renamed: $old → $path", p.muted, PLAIN); top += 1 }
-    let banner = u.media.banner(if pdf { "PDF" } else { "Image" })
+    let banner = u.media.banner(if pdf { "PDF" } else if film { "Video" } else if sound { "Sound" } else { "Image" })
     for l in wrap_text(banner, r.w - 2) {
         if banner == "" { break }
         let _ = u.canvas.text(r.x + 1, top, r.w - 2, l, if u.media.draws { p.muted } else { p.warning }, PLAIN)
@@ -709,6 +868,23 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
     let page: u64 = 0
     let counts: [u64; 2] = [0, 0]
     let counted = false
+    let films = Pages { key: "" }
+    if film || sound {
+        if !u.media.reads(whole) {
+            // Read again in any case: the files it was drawn from may be gone.
+            if u.media.read.find_index({ k => k.key == whole }) is .Some(k) { u.media.pages = .Some(u.media.read[k].clone()) } else { u.media.pages = .Some(Pages { key: whole.clone() }) }
+            u.start(.ReadFilm { key: whole.clone(), before: sides[0].clone(), after: sides[1].clone() })
+        }
+        if u.media.pages is .Some(g) { films = g.clone() }
+        if film {
+            let n = films.times.len()
+            let longest = std.num.max(films.lengths[0], films.lengths[1])
+            let l = Line { bits: [bit("Reading the video…", p.muted)] }
+            if n > 0 && longest > 0 { l.bits = [bit("${aimux.captures.clock(films.now())} / ${aimux.captures.clock(longest)}", p.text), bit(" · moment ${films.page} of $n", p.muted)] } else if films.counted { l.bits = [bit("the first picture", p.muted)] }
+            u.canvas.line(r.x + 1, top, r.w - 2, l)
+            top += 1
+        }
+    }
     if pdf {
         if !u.media.reads(whole) {
             if u.media.read.find_index({ k => k.key == whole }) is .Some(k) {
@@ -744,21 +920,30 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
         let _ = u.canvas.text(box.x, box.y, box.w, if i == 0 { "old (HEAD)" } else { "new (working)" }, p.text, PLAIN)
         let inner = area(box.x, box.y + 1, box.w, box.h - 2)
         let meta = "${if pdf { "pdf" } else { format_name(path) }} · ${show_bytes(side.size)}"
-        let name = "$OF_GIT${side.name()}|$page"
+        if film || sound {
+            if films.lengths[i] > 0 { meta = "$meta · ${aimux.captures.clock(films.lengths[i])}" }
+            if films.facts[i] != "" { meta = "$meta · ${films.facts[i]}" }
+            u.draw_film(films, i, side, film, inner)
+            let _ = u.canvas.text(box.x, box.y + box.h - 1, box.w, meta, p.muted, PLAIN)
+            continue
+        }
+        let name = still_name(side, page, ink)
         // Where no picture can be drawn an image is still measured.
         let pixels: (u64, u64) = if u.media.draws { u.media.pixels(inner) } else { (0, 0) }
         // One whose pages cannot be counted is tried all the same: that tells what is wrong with it.
         let missing = pdf && counted && page > counts[i] && counts[i] > 0
-        if !missing && inner.w > 0 && inner.h > 0 { u.want_picture(name, pixels, .Side { side: side.clone(), page, room: pixels }) }
+        if !missing && inner.w > 0 && inner.h > 0 { u.want_picture(name, pixels, .Side { side: side.clone(), page, ink: ink.clone(), room: pixels }) }
         if pdf {
             if counted && counts[i] > 0 { meta = "$meta · ${counts[i]} pages" }
             if missing { u.canvas.centred(inner, inner.h / 2, "(no page $page)", p.muted) } else { u.place_picture(name, inner, true) }
         } else {
-            if format_name(path) != "svg" && u.media.find(name) is .Some(at) && u.media.pictures[at].drawing is .Some(.Ready { real, .. }) { meta = "$meta · ${real.0}×${real.1}" }
+            if format_name(path) != "svg" && !font && u.media.find(name) is .Some(at) && u.media.pictures[at].drawing is .Some(.Ready { real, .. }) { meta = "$meta · ${real.0}×${real.1}" }
             u.place_picture(name, inner, false)
         }
         let _ = u.canvas.text(box.x, box.y + box.h - 1, box.w, meta, p.muted, PLAIN)
     }
+    if doc.diff.kind == .Image { u.make_neighbours(shown, sides, key, room) }
+    if film { for i in shown { u.make_moments_ahead(films, i, sides[i], area(0, 0, half - 2, room.h - 4)) } }
     if !counted || !u.media.draws { return }
     // The pages around this one, once it is there.
     for i in shown { if sides[i] is .Some(s) && page <= counts[i] && !u.media.is_made("$OF_GIT${s.name()}|$page") { return } }
@@ -767,8 +952,73 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
             if n < 1 || n > counts[i] || sides[i] is .None { continue }
             let .Some(s) = sides[i].clone() else { continue }
             let pixels = u.media.pixels(area(0, 0, half - 2, room.h - 4))
-            u.want_picture("$OF_GIT${s.name()}|$n", pixels, .Side { side: s, page: n, room: pixels })
+            u.want_picture("$OF_GIT${s.name()}|$n", pixels, .Side { side: s, page: n, ink: ink.clone(), room: pixels })
         }
+    }
+}
+
+/// A font is drawn in the colour of text, so it is another picture in another one.
+priv fn still_name(s: aimux.git.Side, page: u64, ink: str) -> str { if aimux.readers.is_font(s.path) { "$OF_GIT${s.name()}|$ink" } else { "$OF_GIT${s.name()}|$page" } }
+
+/// The images of the files above and below in the list, once those of this one are there.
+priv fn Ui.make_neighbours(mut u: Ui, shown: Vec<u64>, sides: [Option<aimux.git.Side>; 2], key: str, room: aimux.state.Rect) {
+    if !u.media.draws { return }
+    let ink = aimux.theme.hex(u.palette().text.rgb())
+    for i in shown { if sides[i] is .Some(s) && !u.media.is_made(still_name(s, 0, ink)) { return } }
+    let keys: Vec<str> = [r.key.clone() for r in u.git.mode.rows if r.file is .Some(_)]
+    let at = keys.find_index({ k => k == key }) ?? { return }
+    for n in [at + 1, if at > 0 { at - 1 } else { at }] {
+        let .Some(next) = keys.get_cloned(n) else { continue }
+        let both: Vec<aimux.git.Side> = []
+        if u.git.mode.docs.get_view_str(next) is .Some(d) && d.diff.kind == .Image {
+            for one in [d.diff.before.clone(), d.diff.after.clone()] { if one is .Some(s) && s.size > 0 && !s.missing { both.push(s.clone()) } }
+        }
+        let wide = (if both.len() > 1 { room.w / 2 } else { room.w }) - 2
+        if wide < 1 || room.h < 5 { continue }
+        let pixels = u.media.pixels(area(0, 0, wide, room.h - 4))
+        for s in both { u.want_picture(still_name(s, 0, ink), pixels, .Side { side: s.clone(), page: 0, ink: ink.clone(), room: pixels }) }
+    }
+}
+
+/// The moment shown.
+fn Pages.now(g: Pages) -> i64 { g.times.get_cloned(g.page - 1) ?? 0 }
+
+priv fn Pages.ends_before(g: Pages, side: u64, at: i64) -> bool { at > 0 && at >= g.lengths[side] }
+
+/// One side of a video at the moment shown, or of a sound.
+priv fn Ui.draw_film(mut u: Ui, g: Pages, i: u64, side: aimux.git.Side, film: bool, inner: aimux.state.Rect) {
+    let p = u.palette()
+    if inner.w < 1 || inner.h < 1 { return }
+    if g.why[i] != "" { u.canvas.centred(inner, inner.h / 2, "(${g.why[i]})", p.warning); return }
+    if film && g.ends_before(i, g.now()) { u.canvas.centred(inner, inner.h / 2, "(it ends before)", p.muted); return }
+    if g.files[i] == "" { u.canvas.centred(inner, inner.h / 2, "reading…", p.muted); return }
+    if !u.media.draws { return }
+    if film {
+        let room = u.media.pixels(inner)
+        let name = moment_name(side, g.now())
+        u.want_picture(name, room, .Moment { path: g.files[i].clone(), at: g.now(), room })
+        u.place_picture(name, inner, true)
+        return
+    }
+    // A wave as high as the room would be all height.
+    let low = area(inner.x, inner.y, inner.w, std.num.min(inner.h, std.num.max(5, inner.w / 6)))
+    let room = u.media.pixels(low)
+    let ink = aimux.theme.hex(p.primary.rgb())
+    let name = "$OF_GIT${side.name()}|$ink"
+    u.want_picture(name, room, .Wave { path: g.files[i].clone(), ink, room })
+    u.place_picture(name, low, true)
+}
+
+priv fn moment_name(side: aimux.git.Side, at: i64) -> str { "$OF_GIT${side.name()}|$at ms" }
+
+/// The moments around the one shown, once it is there.
+priv fn Ui.make_moments_ahead(mut u: Ui, g: Pages, i: u64, side: Option<aimux.git.Side>, r: aimux.state.Rect) {
+    let .Some(s) = side else { return }
+    if !g.counted || !u.media.draws || g.files[i] == "" || r.w < 1 || r.h < 1 { return }
+    if !g.ends_before(i, g.now()) && !u.media.is_made(moment_name(s, g.now())) { return }
+    let room = u.media.pixels(r)
+    for n in [g.page, g.page + 1, if g.page > 1 { g.page - 2 } else { g.page }] {
+        if g.times.get_cloned(n) is .Some(at) && !g.ends_before(i, at) { u.want_picture(moment_name(s, at), room, .Moment { path: g.files[i].clone(), at, room }) }
     }
 }
 
@@ -803,11 +1053,11 @@ pub fn runs_of(pages: Vec<u64>) -> str {
     std.text.join(out, ", ")
 }
 
-/// Every scroll turns one page of a PDF. Whether one is what git mode shows.
+/// Every scroll turns one page of a PDF, or goes to the next moment of a video. Whether one is what git mode shows.
 fn Ui.turn_page(mut u: Ui, by: i64) -> bool {
     let .Some(f) = u.git.mode.selected_file() else { return false }
     let .Some(doc) = u.git.mode.docs.get_view_str(aimux.diff.key_of(f)) else { return false }
-    if doc.diff.kind != .Pdf { return false }
+    if doc.diff.kind != .Pdf && doc.diff.kind != .Film { return false }
     let key = pdf_key(doc.diff)
     let .Some(g) = u.media.pages else { return false }
     if g.key != key || !(u.app.focus is .Git) { return false }

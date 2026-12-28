@@ -1,0 +1,245 @@
+/// What Word, Excel and PowerPoint files have in common: parts, the relations between them, and paragraphs.
+namespace aimux.readers
+
+/// Things looked up by name; the first of a name counts.
+struct Names { list: Vec<Named> = [] }
+
+struct Named { key: Vec<u8>, what: Vec<u8> }
+
+/// Names and paths are short; one that is not would be copied over and over.
+const LONGEST: u64 = 2000
+
+fn Names.add(mut n: Names, key: [u8], what: [u8]) {
+    if key.len() <= LONGEST && what.len() <= LONGEST { n.list.push(Named { key: key.to_vec(), what: what.to_vec() }) }
+}
+
+/// Before the first `find`.
+fn Names.sort(mut n: Names) {
+    n.list.sort_by { (a: Named, b: Named) -> std.Ordering => std.bytes.cmp(a.key, b.key) }
+}
+
+fn Names.find(n: Names, key: [u8]) -> Option<[u8]> {
+    let (low, high): (u64, u64) = (0, n.list.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if std.bytes.cmp(n.list[mid].key, key) == .Less { low = mid + 1 } else { high = mid }
+    }
+    if low < n.list.len() && n.list[low].key.view_of() == key { .Some(n.list[low].what) } else { .None }
+}
+
+/// Bytes put together, for the name of a part.
+fn joined(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    out.push_bytes(b)
+    out
+}
+
+fn folder_of(path: [u8]) -> [u8] {
+    if std.bytes.rfind_byte(path, '/') is .Some(at) { path[..at + 1] } else { path[..0] }
+}
+
+/// A path as a part of `folder` writes it.
+fn resolved(folder: [u8], target: [u8]) -> Vec<u8> {
+    if std.bytes.starts_with(target, b"/") { return target[1..].to_vec() }
+    let up = folder
+    let rest = target
+    loop {
+        if std.bytes.starts_with(rest, b"./") { rest = rest[2..]; continue }
+        if !std.bytes.starts_with(rest, b"../") { break }
+        rest = rest[3..]
+        if up.len() > 0 { up = folder_of(up[..up.len() - 1]) }
+    }
+    joined(up, rest)
+}
+
+/// What the ids in a part lead to: other parts by their full name, links as they are.
+fn relations(mut z: Zip, path: [u8]) -> Names {
+    let out = Names {}
+    if path.len() > LONGEST { return out }
+    let folder = folder_of(path)
+    let name = joined(joined(folder, b"_rels/"), joined(path[folder.len()..], b".rels"))
+    let d = z.read(name) ?? { return out }
+    let x = Xml.new(d)
+    loop {
+        let p = x.next()
+        if p.mark == .Done { break }
+        if p.mark != .Open || !is(d, p, b"Relationship") { continue }
+        let target = value(d, p, b"Target")
+        if value(d, p, b"TargetMode") == b"External" { out.add(value(d, p, b"Id"), target) } else {
+            out.add(value(d, p, b"Id"), resolved(folder, target))
+            // The notes of a slide are found by what they are.
+            if std.bytes.ends_with(value(d, p, b"Type"), b"/notesSlide") { out.add(b"notes", resolved(folder, target)) }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// What the paragraphs of a document refer to.
+struct Book {
+    links: Names = Names {},
+    /// The marks a style puts before a paragraph, or `@` and the list it belongs to.
+    styles: Names = Names {},
+    /// The kind of numbers of `list/level`.
+    lists: Names = Names {},
+}
+
+/// Where the reading of paragraphs is.
+struct Flow {
+    marks: Vec<u8> = [],
+    /// What stands before the next paragraph that says something: whose note it is, or that it is a title.
+    lead: Vec<u8> = [],
+    /// Something was written for this paragraph.
+    begun: bool = false,
+    tables: u64 = 0,
+    /// This cell has text already.
+    filled: bool = false,
+    in_text: bool = false,
+    in_picture: bool = false,
+    link: Vec<u8> = [],
+}
+
+fn Flow.begin(mut f: Flow, mut o: Out) {
+    if f.begun { return }
+    f.begun = true
+    if f.tables == 0 {
+        o.say(f.lead)
+        o.say(f.marks)
+        f.lead.clear()
+    } else if f.filled { o.put(" ") }
+    f.filled = true
+}
+
+/// The paragraphs and tables of a part, a line for each paragraph and each row.
+fn paragraphs(d: [u8], book: Book, mut o: Out) {
+    let x = Xml.new(d)
+    let f = Flow {}
+    while o.has_room() {
+        let p = x.next()
+        match p.mark {
+            .Done => { break },
+            .Text => if f.in_text {
+                f.begin(mut o)
+                o.say_xml(d[p.start..p.end])
+            },
+            .Open => opened(d, p, book, mut x, mut f, mut o),
+            .Close => closed(d, p, mut f, mut o),
+        }
+    }
+    if !o.at_start() { o.end() }
+}
+
+priv fn opened(d: [u8], p: Piece, book: Book, mut x: Xml, mut f: Flow, mut o: Out) {
+    let name = d[p.start..p.end]
+    if name == b"r" { return }
+    if name == b"t" { f.in_text = true; return }
+    if name == b"p" {
+        if f.tables == 0 && f.begun { o.end() }
+        f.begun = false
+        f.marks.clear()
+    } else if name == b"pPr" { marks(d, p, book, mut x, mut f.marks) }
+    else if is_aside(name) { x.skip() }
+    else if name == b"tab" { f.begin(mut o); o.put(" ") }
+    else if name == b"br" || name == b"cr" {
+        if value(d, p, b"type") == b"page" { return }
+        if f.tables == 0 && f.begun { o.put("\n  ") } else if f.begun { o.put(" ") }
+    } else if name == b"noBreakHyphen" { f.begin(mut o); o.put("-") }
+    else if name == b"tbl" {
+        if f.tables == 0 && !o.at_start() { o.end() }
+        f.tables += 1
+    } else if name == b"tr" { if f.tables == 1 { o.put("|") } }
+    else if name == b"tc" {
+        if f.tables == 1 { o.put(" "); f.filled = false }
+        f.begun = false
+    } else if name == b"pic" { f.in_picture = true }
+    else if name == b"docPr" || name == b"cNvPr" && f.in_picture {
+        f.in_picture = false
+        f.begin(mut o)
+        let told = value(d, p, b"descr")
+        o.put("[picture: ")
+        o.say_xml(if told.len() > 0 { told } else { value(d, p, b"name") })
+        o.put("]")
+    } else if name == b"ph" {
+        let kind = value(d, p, b"type")
+        // The number of a slide and the date are not what it says.
+        if kind == b"title" || kind == b"ctrTitle" { f.lead = b"## ".to_vec() }
+    } else if name == b"fld" { if value(d, p, b"type") == b"slidenum" { x.skip() } }
+    else if name == b"hyperlink" { f.link = (book.links.find(value(d, p, b"r:id")) ?? d[0..0]).to_vec() }
+    else if name == b"footnoteReference" || name == b"endnoteReference" {
+        f.begin(mut o)
+        o.put("[^")
+        o.say(value(d, p, b"id"))
+        o.put("]")
+    } else if name == b"footnote" || name == b"endnote" { f.told_by(d, p, b"id") }
+    else if name == b"comment" { f.told_by(d, p, b"author") }
+}
+
+/// Whose words follow.
+priv fn Flow.told_by(mut f: Flow, d: [u8], p: Piece, who: [u8]) {
+    // Word keeps the lines between text and notes as notes too.
+    if attr(d, p, b"type") is .Some(_) { return }
+    let said = Out.new()
+    said.say_xml(part(value(d, p, who), 0, LONGEST))
+    f.lead = std.bytes.of_str("[${said.finish()}] ")
+}
+
+/// Settings, and what is told twice or no longer there.
+priv fn is_aside(name: [u8]) -> bool {
+    name == b"rPr" || name == b"sectPr" || name == b"tblPr" || name == b"tblGrid" || name == b"tcPr" || name == b"trPr"
+        || name == b"Fallback" || name == b"instrText" || name == b"delText" || name == b"moveFrom" || name == b"sdtPr"
+        || name == b"spPr" || name == b"bodyPr" || name == b"lstStyle" || name == b"extLst"
+}
+
+priv fn closed(d: [u8], p: Piece, mut f: Flow, mut o: Out) {
+    let name = d[p.start..p.end]
+    if name == b"r" { return }
+    if name == b"t" { f.in_text = false; return }
+    if name == b"p" {
+        if f.tables == 0 && f.begun { o.end() }
+        f.begun = false
+        f.marks.clear()
+    } else if name == b"tc" { if f.tables == 1 { o.put(" |") } }
+    else if name == b"tr" { if f.tables == 1 { o.end() } }
+    else if name == b"tbl" { f.tables -= std.num.min(f.tables, 1); f.begun = false }
+    else if name == b"sp" { f.lead.clear() }
+    else if name == b"hyperlink" && f.link.len() > 0 {
+        o.put(" <")
+        o.say_xml(f.link)
+        o.put(">")
+        f.link.clear()
+    }
+}
+
+/// What stands before a paragraph: `## `, `- `, `  1. `. Reads its settings to their end.
+priv fn marks(d: [u8], p: Piece, book: Book, mut x: Xml, mut out: Vec<u8>) {
+    let depth: u64 = 1
+    let level = number(value(d, p, b"lvl"))
+    let list = d[0..0]
+    let style = d[0..0]
+    while depth > 0 {
+        let q = x.next()
+        match q.mark {
+            .Open => {
+                depth += 1
+                let name = d[q.start..q.end]
+                if name == b"pStyle" { style = value(d, q, b"val") }
+                if name == b"ilvl" { level = number(value(d, q, b"val")) }
+                if name == b"numId" { list = value(d, q, b"val") }
+                if name == b"rPr" { x.skip(); depth -= 1 }
+            },
+            .Close => { depth -= 1 },
+            .Done => { break },
+            .Text => {},
+        }
+    }
+    let of_style = book.styles.find(style) ?? d[0..0]
+    if byte_at(of_style, 0) == '@' { if list.len() == 0 { list = of_style[1..] } } else if of_style.len() > 0 {
+        out = of_style.to_vec()
+        return
+    }
+    for _ in 0..std.num.min(level, 9) { out.push_bytes(b"  ") }
+    if list.len() == 0 || list == b"0" { return }
+    let kind = book.lists.find(joined(joined(list, b"/"), std.bytes.of_str("$level"))) ?? b"bullet"
+    // Always 1, as Markdown allows: a new item does not change the ones after it.
+    if kind == b"bullet" || kind == b"none" { out.push_bytes(b"- ") } else { out.push_bytes(b"1. ") }
+}

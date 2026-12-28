@@ -70,7 +70,7 @@ Coming from 1.x? Read [Migrating to 2.0](docs/guide/migrating-to-2.md) first.
 - a [Nerd Font](https://www.nerdfonts.com), for the icons
 
 Optional: `gh` for pull requests, `ffmpeg` for recordings, Xcode for iOS simulators, `adb` for Android, Chrome for
-web pages and the element picker, `poppler` for PDFs.
+web pages and the element picker, `poppler` for PDFs, `ffmpeg` for videos and sounds.
 
 ## Quick start
 

@@ -1,0 +1,273 @@
+/// The outlines of OpenType fonts with cubic curves: the `CFF ` table and its little language.
+namespace aimux.readers
+
+/// Bytes of glyph programs that are run for one specimen, and how deep they may call each other.
+const MAX_STEPS: u64 = 3000000
+const DEEPEST_CALL: u64 = 10
+
+/// A numbered list of byte strings. `base` is what its offsets count from.
+@derive(Copy)
+struct Index { count: u64 = 0, at: u64 = 0, size: u64 = 1, base: u64 = 0 }
+
+struct Curves {
+    d: [u8],
+    glyphs: Index,
+    shared: Index,
+    /// The programs each part of the font keeps for itself; most fonts have one part.
+    own: Vec<Index> = [],
+    /// Where the table is that says which part a glyph is of, 0 without.
+    select: u64 = 0,
+}
+
+/// Reads an index at a place and moves past it.
+priv fn read_index(d: [u8], mut at: u64) -> Index {
+    let count = be16(d, at)
+    if count == 0 { at += 2; return Index {} }
+    let size = std.num.clamp(byte_at(d, at + 2), 1, 4)
+    let i = Index { count, at: at + 3, size, base: at + 2 + (count + 1) * size }
+    at = i.base + big(d, i.at + count * size, size)
+    i
+}
+
+/// Where one of them starts and ends; nothing when that is not in the table.
+priv fn Index.item(i: Index, d: [u8], n: u64) -> Range {
+    if n >= i.count { return Range { start: 0, end: 0 } }
+    let start = i.base + big(d, i.at + n * i.size, i.size)
+    let end = i.base + big(d, i.at + (n + 1) * i.size, i.size)
+    if end < start || end > d.len() { Range { start: 0, end: 0 } } else { Range { start, end } }
+}
+
+/// The last two numbers before an operator in a dictionary. Those after an escape are 1200 and more.
+priv fn entry(d: [u8], r: Range, wanted: u64) -> Option<(u64, u64)> {
+    let (a, b): (u64, u64) = (0, 0)
+    let at = r.start
+    while at < r.end {
+        let c = byte_at(d, at)
+        at += 1
+        if c <= 21 {
+            let op = if c == 12 { at += 1; 1200 + byte_at(d, at - 1) } else { c }
+            if op == wanted { return .Some((a, b)) }
+            a = 0
+            b = 0
+            continue
+        }
+        a = b
+        if c == 28 { b = be16(d, at); at += 2 }
+        else if c == 29 { b = be32(d, at); at += 4 }
+        else if c == 30 {
+            // A real number, which nothing we look for is.
+            while at < r.end && byte_at(d, at) % 16 != 15 && byte_at(d, at) / 16 != 15 { at += 1 }
+            at += 1
+            b = 0
+        } else if c >= 32 && c <= 246 { b = std.num.max(c, 139) - 139 }
+        else if c >= 247 && c <= 250 { b = (c - 247) * 256 + byte_at(d, at) + 108; at += 1 }
+        else if c >= 251 && c <= 254 { b = 0; at += 1 }
+    }
+    .None
+}
+
+fn Curves.new(d: [u8]) -> Option<Curves> {
+    // CFF 2, of variable fonts, is another format.
+    if byte_at(d, 0) != 1 { return .None }
+    let at = byte_at(d, 2)
+    let _ = read_index(d, mut at)
+    let tops = read_index(d, mut at)
+    let _ = read_index(d, mut at)
+    let shared = read_index(d, mut at)
+    let top = tops.item(d, 0)
+    let (_, glyphs_at) = entry(d, top, 17) ?? { return .None }
+    let glyphs = read_index(d, mut glyphs_at)
+    let c = Curves { d, glyphs, shared }
+    if entry(d, top, 1236) is .Some((_, parts_at)) {
+        let from = parts_at
+        let parts = read_index(d, mut from)
+        for i in 0..std.num.min(parts.count, 256) { c.own.push(own_programs(d, parts.item(d, i))) }
+        c.select = (entry(d, top, 1237) ?? (0, 0)).1
+    } else { c.own.push(own_programs(d, top)) }
+    .Some(c)
+}
+
+priv fn own_programs(d: [u8], dict: Range) -> Index {
+    let (size, at) = entry(d, dict, 18) ?? { return Index {} }
+    if at >= d.len() { return Index {} }
+    let (_, subrs) = entry(d, Range { start: at, end: std.num.min(at + size, d.len()) }, 19) ?? { return Index {} }
+    let from = at + subrs
+    read_index(d, mut from)
+}
+
+/// Which part of the font a glyph is of.
+priv fn Curves.part_of(c: Curves, glyph: u64) -> u64 {
+    if c.select == 0 { return 0 }
+    if byte_at(c.d, c.select) == 0 { return byte_at(c.d, c.select + 1 + glyph) }
+    for i in 0..be16(c.d, c.select + 1) {
+        let at = c.select + 3 + i * 3
+        if glyph >= be16(c.d, at) && glyph < be16(c.d, at + 3) { return byte_at(c.d, at + 2) }
+    }
+    0
+}
+
+/// A glyph program being run: numbers pile up until an operator takes them all.
+struct Run { s: Vec<f64> = [], x: f64 = 0.0, y: f64 = 0.0, hints: u64 = 0, open: bool = false }
+
+priv fn Run.at(r: Run, i: u64) -> f64 { if i < r.s.len() { r.s[i] } else { 0.0 } }
+
+priv fn Run.move_by(mut r: Run, dx: f64, dy: f64, mut pen: Pen) {
+    if r.open { pen.close() }
+    r.open = true
+    r.x += dx
+    r.y += dy
+    pen.move_to(r.x, r.y)
+}
+
+priv fn Run.line_by(mut r: Run, dx: f64, dy: f64, mut pen: Pen) {
+    if !r.open { return }
+    r.x += dx
+    r.y += dy
+    pen.line_to(r.x, r.y)
+}
+
+/// Each point from the one before.
+priv fn Run.curve_by(mut r: Run, a: (f64, f64), b: (f64, f64), c: (f64, f64), mut pen: Pen) {
+    if !r.open { return }
+    let first = (r.x + a.0, r.y + a.1)
+    let second = (first.0 + b.0, first.1 + b.1)
+    r.x = second.0 + c.0
+    r.y = second.1 + c.1
+    pen.curve_to(first, second, (r.x, r.y))
+}
+
+fn Curves.draw(c: Curves, glyph: u64, mut pen: Pen) {
+    let d = c.d
+    let own = c.own.get_cloned(c.part_of(glyph)) ?? Index {}
+    let r = Run {}
+    let callers: Vec<Range> = []
+    let here = c.glyphs.item(d, glyph)
+    loop {
+        if here.start >= here.end {
+            here = callers.pop() ?? { break }
+            continue
+        }
+        pen.steps += 1
+        if pen.steps > MAX_STEPS || pen.is_spent() { break }
+        let op = byte_at(d, here.start)
+        here.start += 1
+        if op >= 32 || op == 28 {
+            let n = operand(d, op, mut here.start)
+            if r.s.len() < 192 { r.s.push(n) }
+            continue
+        }
+        if op == 10 || op == 29 {
+            let list = if op == 10 { own } else { c.shared }
+            let bias = if list.count < 1240 { 107.0 } else if list.count < 33900 { 1131.0 } else { 32768.0 }
+            let n = (r.s.pop() ?? { break }) + bias
+            if n < 0.0 || callers.len() >= DEEPEST_CALL { break }
+            callers.push(here)
+            here = list.item(d, n.to_u64())
+            continue
+        }
+        if op == 11 { here = callers.pop() ?? { break }; continue }
+        if op == 14 { break }
+        if op == 1 || op == 3 || op == 18 || op == 23 { r.hints += r.s.len() / 2 }
+        else if op == 19 || op == 20 {
+            r.hints += r.s.len() / 2
+            here.start += (r.hints + 7) / 8
+        } else if op == 12 {
+            let more = byte_at(d, here.start)
+            here.start += 1
+            flex(more, mut r, mut pen)
+        } else { path(op, mut r, mut pen) }
+        r.s.clear()
+    }
+    if r.open { pen.close() }
+}
+
+priv fn operand(d: [u8], op: u64, mut at: u64) -> f64 {
+    if op == 28 { at += 2; return signed16(d, at - 2) }
+    if op <= 246 { return op.to_f64() - 139.0 }
+    if op == 255 {
+        at += 4
+        return signed16(d, at - 4) + be16(d, at - 2).to_f64() / 65536.0
+    }
+    at += 1
+    let low = byte_at(d, at - 1)
+    if op <= 250 { ((op - 247) * 256 + low + 108).to_f64() } else { 0.0 - ((op - 251) * 256 + low + 108).to_f64() }
+}
+
+/// The operators that draw. An odd number of numbers at the start of a program is its width, which `hmtx` has too.
+priv fn path(op: u64, mut r: Run, mut pen: Pen) {
+    let n = r.s.len()
+    if op == 21 && n >= 2 { r.move_by(r.at(n - 2), r.at(n - 1), mut pen) }
+    else if op == 22 && n >= 1 { r.move_by(r.at(n - 1), 0.0, mut pen) }
+    else if op == 4 && n >= 1 { r.move_by(0.0, r.at(n - 1), mut pen) }
+    else if op == 5 { r.lines(0, n / 2, mut pen) }
+    else if op == 6 || op == 7 {
+        for i in 0..n { if (i % 2 == 0) == (op == 6) { r.line_by(r.at(i), 0.0, mut pen) } else { r.line_by(0.0, r.at(i), mut pen) } }
+    } else if op == 8 { r.curves(0, n / 6, mut pen) }
+    else if op == 24 && n >= 2 {
+        r.curves(0, (n - 2) / 6, mut pen)
+        r.line_by(r.at(n - 2), r.at(n - 1), mut pen)
+    } else if op == 25 && n >= 6 {
+        r.lines(0, (n - 6) / 2, mut pen)
+        r.curves(n - 6, 1, mut pen)
+    } else if op == 26 || op == 27 { r.level(op == 27, mut pen) }
+    else if op == 30 || op == 31 { r.turning(op == 31, mut pen) }
+}
+
+priv fn Run.lines(mut r: Run, from: u64, many: u64, mut pen: Pen) {
+    for i in 0..many { r.line_by(r.at(from + i * 2), r.at(from + i * 2 + 1), mut pen) }
+}
+
+priv fn Run.curves(mut r: Run, from: u64, many: u64, mut pen: Pen) {
+    for k in 0..many {
+        let i = from + k * 6
+        r.curve_by((r.at(i), r.at(i + 1)), (r.at(i + 2), r.at(i + 3)), (r.at(i + 4), r.at(i + 5)), mut pen)
+    }
+}
+
+/// Curves that start and end in the same direction, along the line or across it.
+priv fn Run.level(mut r: Run, along: bool, mut pen: Pen) {
+    let i = r.s.len() % 4
+    let off = if i > 0 { r.at(0) } else { 0.0 }
+    while i + 4 <= r.s.len() {
+        let (a, c) = (r.at(i), r.at(i + 3))
+        let b = (r.at(i + 1), r.at(i + 2))
+        if along { r.curve_by((a, off), b, (c, 0.0), mut pen) } else { r.curve_by((off, a), b, (0.0, c), mut pen) }
+        off = 0.0
+        i += 4
+    }
+}
+
+/// Curves that go in one direction and come out in the other, by turns.
+priv fn Run.turning(mut r: Run, along: bool, mut pen: Pen) {
+    let n = r.s.len()
+    let i: u64 = 0
+    let flat = along
+    while i + 4 <= n {
+        let last = if n - i == 5 { r.at(i + 4) } else { 0.0 }
+        let (a, c) = (r.at(i), r.at(i + 3))
+        let b = (r.at(i + 1), r.at(i + 2))
+        if flat { r.curve_by((a, 0.0), b, (last, c), mut pen) } else { r.curve_by((0.0, a), b, (c, last), mut pen) }
+        flat = !flat
+        i += 4
+    }
+}
+
+/// Two shallow curves written as one.
+priv fn flex(op: u64, mut r: Run, mut pen: Pen) {
+    let (x, y) = (r.x, r.y)
+    if op == 35 { r.curves(0, 2, mut pen) }
+    else if op == 34 {
+        r.curve_by((r.at(0), 0.0), (r.at(1), r.at(2)), (r.at(3), 0.0), mut pen)
+        r.curve_by((r.at(4), 0.0), (r.at(5), 0.0 - r.at(2)), (r.at(6), 0.0), mut pen)
+    } else if op == 36 {
+        r.curve_by((r.at(0), r.at(1)), (r.at(2), r.at(3)), (r.at(4), 0.0), mut pen)
+        r.curve_by((r.at(5), 0.0), (r.at(6), r.at(7)), (r.at(8), y - r.y - r.at(7)), mut pen)
+    } else if op == 37 {
+        let dx = r.at(0) + r.at(2) + r.at(4) + r.at(6) + r.at(8)
+        let dy = r.at(1) + r.at(3) + r.at(5) + r.at(7) + r.at(9)
+        let wide = std.f64.abs(dx) > std.f64.abs(dy)
+        r.curves(0, 1, mut pen)
+        let end = if wide { (r.at(10), 0.0 - dy) } else { (0.0 - dx, r.at(10)) }
+        r.curve_by((r.at(6), r.at(7)), (r.at(8), r.at(9)), end, mut pen)
+    }
+}
