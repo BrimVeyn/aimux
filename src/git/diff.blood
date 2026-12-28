@@ -152,9 +152,13 @@ pub fn diff(cwd: str, file: FileChange, head_offset: i64, compare_ref: str) -> D
     let large = std.num.max(file.size, std.num.max(d.size_before, d.size_after)) > WHOLE_BYTES
     let args: Vec<str> = [ref.clone(), if kind == .New { "--unified=3" } else if large { "--unified=$AROUND" } else { "--unified=99999" }, "--", file.path.clone()]
     if file.renamed_from is .Some(from) { args.push(from.clone()) }
-    let found = patch(cwd, args)
-    // `git diff REF` does not mention a file git does not track: it is compared with nothing.
-    if found is .Nothing && kind == .New { found = patch(cwd, ["--no-index", "--", "/dev/null", file.path.clone()]) }
+    let found: Found = .Nothing
+    if file.section == "untracked" {
+        // `git diff REF` does not mention it: it is compared with nothing, unless the commit still has it.
+        let there = begin(cwd, ["cat-file", "-e", "$ref:$old"])
+        found = patch(cwd, ["--no-index", "--", "/dev/null", file.path.clone()])
+        if aimux.proc.Job.finish(move there).ok() { found = patch(cwd, args) }
+    } else { found = patch(cwd, args) }
     match found {
         .Binary => {
             d.kind = .Binary

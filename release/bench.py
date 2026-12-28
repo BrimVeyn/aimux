@@ -238,11 +238,12 @@ class Aimux:
 
     def git(self):
         def file(path, status='M', section='unstaged'):
-            return dict(path=path, status=status, section=section, added=None, removed=None, renamed_from=None, repo='')
+            return dict(path=path, status=status, section=section, added=1, removed=1, renamed_from=None, repo='', counted=True)
 
         def ask(what, **request): self.command(what, 'git-task', say=json.dumps(request))
         now = dict(head_offset=0, compare_ref='')
-        ask('changed files, large repository', Status=dict(project=self.repo, repos=[], **now))
+        ask('changed files of a large repository', Status=dict(project=self.repo, repos=[], quick=True, **now))
+        ask('the same with their lines counted', Status=dict(project=self.repo, repos=[], **now))
         ask('diff of a small file', Diff=dict(cwd=self.repo, file=file('src/m0/s0/f0.ts'), **now))
         ask('diff of 8000 lines', Diff=dict(cwd=self.repo, file=file('large.ts'), **now))
         ask('diff of a new file', Diff=dict(cwd=self.repo, file=file('new1.md', '?', 'untracked'), **now))
