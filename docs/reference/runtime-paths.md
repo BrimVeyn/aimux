@@ -54,9 +54,10 @@ Data that belongs to one project rather than to the whole profile:
 | Path       | Purpose                                                      |
 | ---------- | ------------------------------------------------------------ |
 | `setup.sh` | executable setup script, run in each newly created workspace |
+| `run.sh`   | executable run script, started and stopped from the Run tab  |
 
 Keyed by project id rather than name, so renaming a project keeps its data. See
-[../guide/workspaces.md](../guide/workspaces.md) for the setup script itself.
+[../guide/workspaces.md](../guide/workspaces.md) for the scripts themselves.
 
 ## The Installation
 
@@ -64,7 +65,7 @@ Keyed by project id rather than name, so renaming a project keeps its data. See
 | ----------------------------- | -------------------------------------- |
 | `~/.local/bin/aimux`          | the program: interface, daemon and CLI |
 | `~/.local/share/aimux/skills` | the skills `aimux skill list` shows    |
-| `~/.local/share/aimux/sounds` | the shipped notification sounds        |
+| `~/.local/share/aimux/sounds` | the shipped sounds                     |
 | `~/.local/share/aimux/sprites` | the shipped activity sprites          |
 | `~/.local/share/aimux/extension` | the [browser extension](../guide/web-picker.md) |
 

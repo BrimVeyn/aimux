@@ -120,6 +120,8 @@ Read `references/review.md` before accepting the first unit.
 
 - Before opening or testing a dev server, find its address with `aimux server list`: another
   workspace may hold the usual port.
+- A tab titled `Run` whose id starts with `run-` holds the dev servers the user started for that workspace. Use
+  them rather than start others, and leave stopping them to the user.
 - `completed` means the turn ended, not that the change is correct.
 - Never accept a failing or unrun verification gate.
 - Cap correction attempts at three; then escalate with evidence.

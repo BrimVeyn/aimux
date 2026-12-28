@@ -176,6 +176,7 @@ help views.
 - `Leader+,` - open the settings screen
 - `Leader+o` - open the git log
 - `Leader+u` - open the stats screen
+- `Leader+r` - start or stop the workspace's [dev servers](workspaces.md#run-script)
 - `Leader+s` - take a picture of the screen for the assistant
 - `Leader+d`, `Leader+D` - capture or record a simulator or an Android device
 - `Leader+p` - capture a web page at three sizes

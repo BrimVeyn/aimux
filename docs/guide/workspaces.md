@@ -150,7 +150,10 @@ and **Agent** hands the job to an assistant.
 ### The setup widget
 
 The **Setup** widget is where the script lives in the UI. It ships hidden —
-right-click any widget already in a bar and pick "Show Setup" to place it.
+right-click any widget already in a bar and pick "Show Setup" to place it. Its
+top line has two tabs: **Setup**, and **Run** for the
+[dev servers](#run-script). Beside them is the state of the one you are on; a
+dot after **Run** says that servers run while you look at the setup.
 
 **Create** writes an executable stub and opens it in your `$EDITOR` (the same
 editor path the git pane and snippet picker use). **Agent** opens the assistant
@@ -160,7 +163,7 @@ inspects the repo and writes it. Both stay available once a script exists — as
 end.
 
 With a script in place the widget shows the run state for the current
-workspace — `running…`, `✓ setup ok`, or `✗ exit N` — with the live output
+workspace — `running`, `✓ ok`, or `✗ exit N` — with the live output
 underneath, plus **Run** / **Re-run** and **↗**.
 
 That last one matters. The setup PTY is a real tab, but a hidden one: it is not
@@ -174,6 +177,79 @@ read.
 A `Ctrl+P` workspace runs its setup and its assistant at the same time. The
 assistant's prompt is prefixed with a note saying so, so it knows to wait before
 running builds or tests.
+
+## Run script
+
+The **Run** tab of the setup widget starts the dev servers of the workspace you
+are in, and stops them, with one button. What it starts is a second script, one
+per project, beside the setup's:
+
+```text
+~/.config/aimux/<profile>/projects/<projectId>/run.sh
+```
+
+**Create**/**Edit** and **Agent** write it as they do the setup script, and the
+**Run** section of the settings screen takes it as one command. It never starts by
+itself: not in a new workspace, not when aimux opens, and not after a restart of
+the terminal manager. It runs in the workspace's directory, the primary
+workspace included.
+
+```text
+ Setup  Run  ● running
+
+ ■ Stop   :20430   ✎   ↗
+```
+
+- **Start** and **Stop** are the same button, and the action `toggle-run`:
+  `Leader+r`.
+- `:20430` is there once aimux [finds a web server](servers.md) in the run, and
+  opens it in your browser. With several it reads `:20430+`, and asks which.
+- **↗** puts the output in a normal tab. Closing that tab stops the servers.
+- The state is `running`, `stopping`, `stopped`, or `✗ exit N` when the script
+  ended by itself, with its last output kept below. A stop is not a failure.
+
+Each workspace has a run of its own: starting one leaves the others alone, and
+they go on while you are in another workspace or project, and once aimux is
+closed. The widget finds them again. Deleting a workspace stops its servers
+first.
+
+### Writing it
+
+Stay in the foreground: the run lasts as long as the script. With several
+servers, start each with `&` and end with `wait`:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+(cd web && exec npm run dev -- --port "$AIMUX_PORT") &
+(cd api && exec npm run dev -- --port "$((AIMUX_PORT + 1))") &
+wait
+```
+
+**Stop** asks the script and everything it started to end (`SIGTERM`), children
+of children and those that left the terminal included, and kills what is left
+after three seconds. The button says `stopping` until nothing is left, so the
+ports are free when it says `stopped`. What does not run as a process of yours,
+such as a container, needs a `trap` in the script.
+
+### `$AIMUX_PORT`
+
+The script gets a port in `$AIMUX_PORT`, and decides whether to use it. Each
+workspace has its own, between 20000 and 29990, and keeps it from one run to the
+next, so a bookmark goes on working. The nine ports after it are given to no
+other workspace, for the other servers of the same run. When another program
+already answers on the port, that run gets the next free one; only the first of
+the ten is checked.
+
+### Its button
+
+A light passes over the button while the servers come up or go down, and each
+press has a short sound, at the volume of the
+[notifications](settings.md#notification-sound). **Settings → Run** turns either
+off, and so do `run.animation` and `run.sound` in
+[`aimux.toml`](../reference/config-reference.md#run). The button is still while
+the servers run.
 
 ## In the sidebar
 
