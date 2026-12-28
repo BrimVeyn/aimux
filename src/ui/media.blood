@@ -927,8 +927,7 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
             let _ = u.canvas.text(box.x, box.y + box.h - 1, box.w, meta, p.muted, PLAIN)
             continue
         }
-        // A font is drawn in the colour of text.
-        let name = "$OF_GIT${side.name()}|${if font { ink.clone() } else { "$page" }}"
+        let name = still_name(side, page, ink)
         // Where no picture can be drawn an image is still measured.
         let pixels: (u64, u64) = if u.media.draws { u.media.pixels(inner) } else { (0, 0) }
         // One whose pages cannot be counted is tried all the same: that tells what is wrong with it.
@@ -958,11 +957,14 @@ fn Ui.draw_media(mut u: Ui, r: aimux.state.Rect, key: str) {
     }
 }
 
+/// A font is drawn in the colour of text, so it is another picture in another one.
+priv fn still_name(s: aimux.git.Side, page: u64, ink: str) -> str { if aimux.readers.is_font(s.path) { "$OF_GIT${s.name()}|$ink" } else { "$OF_GIT${s.name()}|$page" } }
+
 /// The images of the files above and below in the list, once those of this one are there.
 priv fn Ui.make_neighbours(mut u: Ui, shown: Vec<u64>, sides: [Option<aimux.git.Side>; 2], key: str, room: aimux.state.Rect) {
     if !u.media.draws { return }
     let ink = aimux.theme.hex(u.palette().text.rgb())
-    for i in shown { if sides[i] is .Some(s) && !u.media.is_made("$OF_GIT${s.name()}|${if aimux.readers.is_font(s.path) { ink.clone() } else { "0" }}") { return } }
+    for i in shown { if sides[i] is .Some(s) && !u.media.is_made(still_name(s, 0, ink)) { return } }
     let keys: Vec<str> = [r.key.clone() for r in u.git.mode.rows if r.file is .Some(_)]
     let at = keys.find_index({ k => k == key }) ?? { return }
     for n in [at + 1, if at > 0 { at - 1 } else { at }] {
@@ -974,7 +976,7 @@ priv fn Ui.make_neighbours(mut u: Ui, shown: Vec<u64>, sides: [Option<aimux.git.
         let wide = (if both.len() > 1 { room.w / 2 } else { room.w }) - 2
         if wide < 1 || room.h < 5 { continue }
         let pixels = u.media.pixels(area(0, 0, wide, room.h - 4))
-        for s in both { u.want_picture("$OF_GIT${s.name()}|${if aimux.readers.is_font(s.path) { ink.clone() } else { "0" }}", pixels, .Side { side: s.clone(), page: 0, ink: ink.clone(), room: pixels }) }
+        for s in both { u.want_picture(still_name(s, 0, ink), pixels, .Side { side: s.clone(), page: 0, ink: ink.clone(), room: pixels }) }
     }
 }
 
