@@ -1,0 +1,196 @@
+/// XML and XHTML, forgiving and in one pass. No entity but the few that everyone knows is ever expanded.
+namespace aimux.readers
+
+@derive(Copy, Eq)
+enum Mark { Open, Close, Text, Done }
+
+/// A tag or a run of text. `start..end` is the name without its prefix, or the text; the attributes go on to `stop`.
+@derive(Copy)
+struct Piece { mark: Mark, start: u64 = 0, end: u64 = 0, stop: u64 = 0 }
+
+/// `<a/>` comes as an opening and a closing one.
+struct Xml { d: [u8], at: u64 = 0, owed: Option<Piece> = .None }
+
+fn Xml.new(d: [u8]) -> Xml { Xml { d } }
+
+fn Xml.next(mut x: Xml) -> Piece {
+    if x.owed is .Some(p) {
+        x.owed = .None
+        return p
+    }
+    let d = x.d
+    while x.at < d.len() {
+        let from = x.at
+        if d[from] != '<' {
+            x.at = std.bytes.find_byte(d, from, d.len(), '<')
+            return Piece { mark: .Text, start: from, end: x.at }
+        }
+        let next = byte_at(d, from + 1)
+        if next == '!' {
+            if std.bytes.starts_with(d[from..], b"<![CDATA[") {
+                let end = std.bytes.find(d, from + 9, d.len(), b"]]>")
+                x.at = std.num.min(end + 3, d.len())
+                return Piece { mark: .Text, start: from + 9, end }
+            }
+            x.at = if std.bytes.starts_with(d[from..], b"<!--") { after(d, from + 4, b"-->") } else { after_doctype(d, from) }
+            continue
+        }
+        if next == '?' { x.at = after(d, from, b"?>"); continue }
+        return x.tag(from, next == '/')
+    }
+    Piece { mark: .Done }
+}
+
+priv fn Xml.tag(mut x: Xml, from: u64, closing: bool) -> Piece {
+    let d = x.d
+    let i = if closing { from + 2 } else { from + 1 }
+    let start = i
+    while i < d.len() {
+        let c = d[i]
+        if c == '>' || c == '/' || c <= ' ' { break }
+        i += 1
+        if c == ':' { start = i }
+    }
+    let end = i
+    while i < d.len() && d[i] != '>' {
+        let c = d[i]
+        i += 1
+        if c == '"' || c == '\'' { i = std.num.min(std.bytes.find_byte(d, i, d.len(), c) + 1, d.len()) }
+    }
+    x.at = std.num.min(i + 1, d.len())
+    if closing { return Piece { mark: .Close, start, end, stop: end } }
+    if i > end && d[i - 1] == '/' {
+        x.owed = .Some(Piece { mark: .Close, start, end, stop: end })
+        i -= 1
+    }
+    Piece { mark: .Open, start, end, stop: i }
+}
+
+/// Everything inside the element just opened, and its end.
+fn Xml.skip(mut x: Xml) {
+    let depth: u64 = 1
+    while depth > 0 {
+        match x.next().mark {
+            .Open => { depth += 1 },
+            .Close => { depth -= 1 },
+            .Done => { return },
+            .Text => {},
+        }
+    }
+}
+
+priv fn after(d: [u8], from: u64, what: [u8]) -> u64 {
+    let start = std.num.min(from, d.len())
+    std.num.min(std.bytes.find(d, start, d.len(), what) + what.len(), d.len())
+}
+
+/// Past a declaration, with the ones it may hold in brackets.
+priv fn after_doctype(d: [u8], from: u64) -> u64 {
+    let i = from
+    let inside = false
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c == '[' { inside = true }
+        if c == ']' { inside = false }
+        if c == '>' && !inside { break }
+    }
+    i
+}
+
+@inline fn is(d: [u8], p: Piece, name: [u8]) -> bool { d[p.start..p.end] == name }
+
+/// An attribute's value as written. `r:id` asks for that prefix, `id` for the first of any.
+fn attr(d: [u8], p: Piece, name: [u8]) -> Option<[u8]> {
+    let whole = std.bytes.find_byte(name, 0, name.len(), ':') < name.len()
+    let i = p.end
+    while i < p.stop {
+        if d[i] <= ' ' { i += 1; continue }
+        let from = i
+        let start = i
+        while i < p.stop && d[i] != '=' && d[i] > ' ' {
+            i += 1
+            if d[i - 1] == ':' && !whole { start = i }
+        }
+        let end = i
+        while i < p.stop && (d[i] <= ' ' || d[i] == '=') { i += 1 }
+        if i >= p.stop { break }
+        let quote = d[i]
+        if quote != '"' && quote != '\'' {
+            if i == from { i += 1 }
+            continue
+        }
+        let close = std.bytes.find_byte(d, i + 1, p.stop, quote)
+        if d[start..end] == name { return .Some(d[i + 1..close]) }
+        i = close + 1
+    }
+    .None
+}
+
+/// An attribute's value, empty when it is not there.
+fn value(d: [u8], p: Piece, name: [u8]) -> [u8] { attr(d, p, name) ?? d[0..0] }
+
+/// Whether a switch such as `<w:strike/>` or `hidden="1"` is on.
+fn is_on(v: [u8]) -> bool { !(v == b"0" || v == b"false" || v == b"off" || v == b"none") }
+
+/// Text as it is meant, its entities resolved.
+fn Out.say_xml(mut o: Out, d: [u8]) {
+    let at: u64 = 0
+    while at < d.len() && o.has_room() {
+        let amp = std.bytes.find_byte(d, at, d.len(), '&')
+        o.say(d[at..amp])
+        if amp >= d.len() { return }
+        let end = std.bytes.find_byte(d, amp, std.num.min(amp + 12, d.len()), ';')
+        let c = if end < d.len() && d[end] == ';' { entity(d[amp + 1..end]) } else { 0 }
+        if c == 0 { o.put("&") } else { o.say_char(c) }
+        at = if c == 0 { amp + 1 } else { end + 1 }
+    }
+}
+
+/// The same with every run of blanks as one space, and none at the start of a line. `spaced`: a blank came last.
+fn Out.say_flow(mut o: Out, d: [u8], mut spaced: bool) {
+    let i: u64 = 0
+    while i < d.len() && o.has_room() {
+        if d[i] <= ' ' { spaced = true; i += 1; continue }
+        let from = i
+        while i < d.len() && d[i] > ' ' { i += 1 }
+        if spaced && !o.at_start() { o.put(" ") }
+        spaced = false
+        o.say_xml(d[from..i])
+    }
+}
+
+/// Whether nothing was said on this line yet.
+fn Out.at_start(o: Out) -> bool { o.text.len() == 0 || o.text.byte(o.text.len() - 1) == '\n' }
+
+const ENTITIES: [(str, u32); 18] = [
+    ("amp", 38), ("lt", 60), ("gt", 62), ("quot", 34), ("apos", 39), ("nbsp", 160), ("copy", 169), ("laquo", 171),
+    ("raquo", 187), ("eacute", 233), ("ndash", 0x2013), ("mdash", 0x2014), ("lsquo", 0x2018), ("rsquo", 0x2019),
+    ("ldquo", 0x201C), ("rdquo", 0x201D), ("bull", 0x2022), ("hellip", 0x2026),
+]
+
+/// What `&name;` stands for, 0 when we do not know.
+priv fn entity(name: [u8]) -> u32 {
+    if byte_at(name, 0) != '#' {
+        for e in ENTITIES { if is_word(e.0, name) { return e.1 } }
+        return 0
+    }
+    let hex = byte_at(name, 1) == 'x' || byte_at(name, 1) == 'X'
+    let n: u64 = 0
+    let base: u64 = if hex { 16 } else { 10 }
+    for c in name[base / 16 + 1..] {
+        if hex_digit(c) >= base || n > 0x10FFFF { return 0 }
+        n = n * base + hex_digit(c)
+    }
+    if n > 0x10FFFF || n >= 0xD800 && n < 0xE000 { 0 } else { n.to_u32() }
+}
+
+@inline fn is_word(a: [u8], b: [u8]) -> bool { a == b }
+
+/// 16 for what is not one.
+fn hex_digit(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { (c - '0').to_u64() }
+    else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 }
+    else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 }
+    else { 16 }
+}

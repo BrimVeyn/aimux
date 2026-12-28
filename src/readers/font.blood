@@ -1,0 +1,196 @@
+/// Fonts: the file they come in, their tables, and what they say of themselves.
+namespace aimux.readers
+
+/// Where a table is, by its tag.
+@derive(Copy)
+struct Place { tag: u64, start: u64, end: u64 }
+
+/// The tables of one font. WOFF 2 writes some of them in its own way: these are `packed`.
+struct Tables { list: Vec<Place> = [], packed_glyphs: bool = false, packed_widths: bool = false }
+
+const CMAP: u64 = 0x636d6170
+const HEAD: u64 = 0x68656164
+const HHEA: u64 = 0x68686561
+const HMTX: u64 = 0x686d7478
+const MAXP: u64 = 0x6d617870
+const NAME: u64 = 0x6e616d65
+const GLYF: u64 = 0x676c7966
+const LOCA: u64 = 0x6c6f6361
+const CFF: u64 = 0x43464620
+
+const NEEDED: [u64; 9] = [CMAP, HEAD, HHEA, HMTX, MAXP, NAME, GLYF, LOCA, CFF]
+
+priv fn is_needed(tag: u64) -> bool {
+    for t in NEEDED { if t == tag { return true } }
+    false
+}
+
+fn Tables.get(t: Tables, d: [u8], tag: u64) -> [u8] {
+    for p in t.list { if p.tag == tag { return part(d, p.start, p.end - p.start) } }
+    d[0..0]
+}
+
+/// The tables of a font as it is, or of the first one of a collection.
+fn plain_tables(d: [u8]) -> Tables {
+    let at = if be32(d, 0) == 0x74746366 { be32(d, 12) } else { 0 }
+    let out = Tables {}
+    for i in 0..be16(d, at + 4) {
+        let p = at + 12 + i * 16
+        if is_needed(be32(d, p)) && out.list.len() < 20 { out.list.push(Place { tag: be32(d, p), start: be32(d, p + 8), end: be32(d, p + 8) + be32(d, p + 12) }) }
+    }
+    out
+}
+
+/// WOFF: every table compressed by itself. Only those we need are unpacked.
+fn unpack_woff(d: [u8]) -> Option<(Vec<u8>, Tables)> {
+    let out: Vec<u8> = []
+    let tables = Tables {}
+    for i in 0..be16(d, 12) {
+        let p = 44 + i * 20
+        if !is_needed(be32(d, p)) || tables.list.len() >= 20 { continue }
+        let start = out.len()
+        let packed = part(d, be32(d, p + 4), be32(d, p + 8))
+        let size = be32(d, p + 12)
+        if size > MAX_UNPACKED - std.num.min(start, MAX_UNPACKED) { return .None }
+        if packed.len() >= size { out.push_bytes(packed) } else {
+            let how = std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX, size_hint: std.num.min(size, packed.len() * 8) }
+            let _ = (try std.compress.deflate.inflate_zlib_into(packed, how, mut out)).ok() ?? { return .None }
+        }
+        tables.list.push(Place { tag: be32(d, p), start, end: out.len() })
+    }
+    .Some((out, tables))
+}
+
+/// WOFF 2: all tables one after the other in a single Brotli stream.
+fn unpack_woff2(d: [u8]) -> Option<(Vec<u8>, Tables)> {
+    // Collections have a directory of their own.
+    if be32(d, 4) == 0x74746366 { return .None }
+    let tables = Tables {}
+    let at: u64 = 48
+    let start: u64 = 0
+    for _ in 0..be16(d, 12) {
+        let flags = byte_at(d, at)
+        at += 1
+        let tag = if flags % 64 == 63 { at += 4; be32(d, at - 4) } else { known_tag(flags % 64) }
+        let how = flags / 64
+        let size = base128(d, mut at)
+        let is_outline = tag == GLYF || tag == LOCA
+        let packed = if is_outline { how != 3 } else { how != 0 }
+        if packed { size = base128(d, mut at) }
+        if packed && tag == GLYF { tables.packed_glyphs = true }
+        if packed && tag == HMTX { tables.packed_widths = true }
+        if is_needed(tag) && tables.list.len() < 20 { tables.list.push(Place { tag, start, end: start + size }) }
+        start += size
+    }
+    if start > MAX_UNPACKED { return .None }
+    let out = (try brotli.decompress(part(d, at, be32(d, 20)), MAX_UNPACKED)).ok() ?? { return .None }
+    .Some((out, tables))
+}
+
+/// The tags WOFF 2 writes as a number, of those we need.
+priv fn known_tag(n: u64) -> u64 {
+    if n < 6 { NEEDED_BY_NUMBER[n] } else if n == 10 { GLYF } else if n == 11 { LOCA } else if n == 13 { CFF } else { 0 }
+}
+
+const NEEDED_BY_NUMBER: [u64; 6] = [CMAP, HEAD, HHEA, HMTX, MAXP, NAME]
+
+/// A size in up to five bytes of seven bits.
+priv fn base128(d: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    for _ in 0..5 {
+        let b = byte_at(d, at)
+        at += 1
+        n = n * 128 + b % 128
+        if b < 128 { break }
+    }
+    n
+}
+
+/// WOFF 2's short way to write a number below 65536.
+fn short(d: [u8], mut at: u64) -> u64 {
+    let b = byte_at(d, at)
+    at += 1
+    if b < 253 { return b }
+    if b == 253 { at += 2; return be16(d, at - 2) }
+    at += 1
+    byte_at(d, at - 1) + if b == 255 { 253 } else { 506 }
+}
+
+/// What a font is called: the first of these names it has, in English when there is a choice.
+fn font_name(d: [u8], ids: [u64]) -> str {
+    let texts = be16(d, 4)
+    for id in ids {
+        let (best, found): (u64, u64) = (0, 0)
+        for i in 0..be16(d, 2) {
+            let p = 6 + i * 12
+            if be16(d, p + 6) != id { continue }
+            let (platform, language) = (be16(d, p), be16(d, p + 4))
+            let score: u64 = if platform == 3 { if language == 0x409 { 4 } else { 1 } } else if platform == 0 { 2 } else if language == 0 { 3 } else { 0 }
+            if score > best { best = score; found = p }
+        }
+        if best == 0 { continue }
+        let text = part(d, texts + be16(d, found + 10), std.num.min(be16(d, found + 8), 400))
+        let o = Out.new()
+        if best == 3 { for c in text { o.say_char(if c < 128 { c.to_u32() } else { 0xFFFD }) } } else { o.say(utf8_of(text, true)) }
+        if o.text.len() > 0 { return o.finish() }
+    }
+    ""
+}
+
+/// The table that leads from characters to glyphs: the one that knows the most.
+fn char_map(d: [u8]) -> [u8] {
+    let (best, at): (u64, u64) = (0, 0)
+    for i in 0..be16(d, 2) {
+        let from = be32(d, 4 + i * 8 + 4)
+        let format = be16(d, from)
+        let platform = be16(d, 4 + i * 8)
+        let score: u64 = if format == 12 { 4 } else if format == 4 { if platform == 1 { 2 } else { 3 } } else if format == 0 || format == 6 { 1 } else { 0 }
+        if score > best { best = score; at = from }
+    }
+    if best == 0 { d[0..0] } else { part(d, at, d.len()) }
+}
+
+/// The glyph of a character, 0 when there is none.
+fn glyph_of(map: [u8], c: u64) -> u64 {
+    let format = be16(map, 0)
+    if format == 0 { return if c < 256 { byte_at(map, 6 + c) } else { 0 } }
+    if format == 6 {
+        let first = be16(map, 6)
+        return if c >= first && c - first < be16(map, 8) { be16(map, 10 + (c - first) * 2) } else { 0 }
+    }
+    if format == 12 {
+        let i = first_at_least(map, 16 + 4, 12, be32(map, 12), c)
+        let (start, first) = (be32(map, 16 + i * 12), be32(map, 16 + i * 12 + 8))
+        return if i < be32(map, 12) && c >= start { first + (c - start) } else { 0 }
+    }
+    if format != 4 { return 0 }
+    let found = in_segments(map, c)
+    // Symbol fonts have their characters in a private place.
+    if found == 0 && c < 256 { in_segments(map, 0xF000 + c) } else { found }
+}
+
+priv fn in_segments(map: [u8], c: u64) -> u64 {
+    let twice = be16(map, 6) / 2 * 2
+    let i = first_at_least(map, 14, 2, twice / 2, c)
+    if i >= twice / 2 { return 0 }
+    let starts = 16 + twice + i * 2
+    let start = be16(map, starts)
+    if c < start { return 0 }
+    let shift = be16(map, starts + twice)
+    let offsets = starts + twice * 2
+    let offset = be16(map, offsets)
+    if offset == 0 { return (c + shift) % 65536 }
+    let g = be16(map, offsets + offset + (c - start) * 2)
+    if g == 0 { 0 } else { (g + shift) % 65536 }
+}
+
+/// Which of `count` rows is the first whose number at `at` is not below `c`. Numbers of two bytes in rows of two, else of four.
+priv fn first_at_least(d: [u8], at: u64, row: u64, count: u64, c: u64) -> u64 {
+    let (low, high): (u64, u64) = (0, count)
+    while low < high {
+        let mid = (low + high) / 2
+        let n = if row == 2 { be16(d, at + mid * 2) } else { be32(d, at + mid * row) }
+        if n < c { low = mid + 1 } else { high = mid }
+    }
+    low
+}

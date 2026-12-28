@@ -1,0 +1,144 @@
+/// Tar archives and compressed files.
+namespace aimux.readers
+
+/// What a compressed file is unpacked to at most.
+const MAX_STREAM: u64 = 128000000
+
+/// A gzip or zstd file: what is in the archive it holds, its text when it is one, and else its size and checksum.
+fn compressed(d: [u8], mut o: Out) -> bool {
+    let cut = false
+    let inner = (if le32(d, 0) == 0xFD2FB528 { (try std.compress.zstd.decompress(d, MAX_STREAM)).ok() } else { gunzip(d, mut cut) }) ?? { return false }
+    if cut { o.cut = true }
+    if is_tar(inner) { tar(inner, mut o) }
+    else if is_plain(inner) { lines(inner, mut o) }
+    else {
+        o.put("contents")
+        o.sum_of(inner)
+        o.end()
+    }
+    true
+}
+
+/// Every member, one after the other. The checksums are not looked at: a damaged file shows what it has.
+priv fn gunzip(d: [u8], mut cut: bool) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let scratch = std.compress.deflate.InflateScratch.new()
+    let at: u64 = 0
+    while le16(d, at) == 0x8b1f && byte_at(d, at + 2) == 8 {
+        if out.len() >= MAX_STREAM { cut = true; break }
+        let body = gzip_body(d, at)
+        let how = std.compress.deflate.Options { max_out: MAX_STREAM - out.len(), max_blocks: std.u64.MAX, size_hint: std.num.min((d.len() - at) * 4, MAX_STREAM - out.len()) }
+        let end = (try std.compress.deflate.inflate_prefix_with_scratch_into(d[body..], how, std.compress.deflate.WINDOW, mut scratch, mut out)).ok() ?? { cut = true; break }
+        if end is .Complete { consumed, .. } { at = body + consumed + 8 } else { cut = true; break }
+    }
+    if at == 0 && out.len() == 0 { .None } else { .Some(out) }
+}
+
+/// Past a member's header with the names it may have.
+priv fn gzip_body(d: [u8], from: u64) -> u64 {
+    let flags = byte_at(d, from + 3)
+    let at = from + 10
+    if flags / 4 % 2 == 1 { at += 2 + le16(d, at) }
+    for flag in [8u64, 16] {
+        if flags / flag % 2 == 1 && at < d.len() { at = std.bytes.find_byte(d, at, d.len(), 0) + 1 }
+    }
+    if flags / 2 % 2 == 1 { at += 2 }
+    std.num.min(at, d.len())
+}
+
+/// Text as git sees it: no zero byte near the start.
+priv fn is_plain(d: [u8]) -> bool {
+    let start = part(d, 0, 8000)
+    std.bytes.find_byte(start, 0, start.len(), 0) == start.len()
+}
+
+priv fn lines(d: [u8], mut o: Out) {
+    let at: u64 = 0
+    while at < d.len() && o.has_room() {
+        let from = at
+        let end = std.bytes.next_line(d, mut at)
+        o.say(d[from..end])
+        o.end()
+    }
+}
+
+fn is_tar(d: [u8]) -> bool { d.len() >= 512 && d[257..262] == b"ustar" }
+
+struct Member { name: Vec<u8>, link: Vec<u8> = [], kind: u8, at: u64, size: u64 }
+
+/// One line for each entry, by name, with a checksum of its contents.
+fn tar(d: [u8], mut o: Out) {
+    let members: Vec<Member> = []
+    let at: u64 = 0
+    // What a header before the entry says of it, when its name is too long for its own.
+    let (name, link): (Vec<u8>, Vec<u8>) = ([], [])
+    let said: Option<u64> = .None
+    while at < d.len() && d.len() - at >= 512 && d[at] != 0 {
+        if members.len() >= MAX_ENTRIES { o.cut = true; break }
+        let head = d[at..at + 512]
+        let kind = head[156]
+        let size = octal(head[124..136])
+        let next = kind != 'x' && kind != 'g' && kind != 'L' && kind != 'K'
+        if next && said is .Some(s) { size = s }
+        let body = part(d, at + 512, size)
+        if kind == 'x' { extended(body, mut name, mut link, mut said) }
+        else if kind == 'L' { name = part(until_zero(body), 0, LONGEST).to_vec() }
+        else if kind == 'K' { link = part(until_zero(body), 0, LONGEST).to_vec() }
+        else if next {
+            if name.len() == 0 {
+                let folder = until_zero(head[345..500])
+                name = until_zero(head[0..100]).to_vec()
+                if folder.len() > 0 && head[257..263] == b"ustar\0" { name = joined(joined(folder, b"/"), name) }
+            }
+            if link.len() == 0 && kind != '0' { link = until_zero(head[157..257]).to_vec() }
+            members.push(Member { name: std.mem.take(mut name), link: std.mem.take(mut link), kind, at: at + 512, size })
+            said = .None
+        }
+        at += 512 + (size + 511) / 512 * 512
+    }
+    if at > d.len() { o.cut = true }
+    members.sort_by { (a: Member, b: Member) -> std.Ordering => std.bytes.cmp(a.name, b.name) }
+    for m in members {
+        if !o.has_room() { break }
+        o.say(m.name)
+        if m.kind == '1' || m.kind == '2' {
+            o.put(" → ")
+            o.say(m.link)
+        } else if m.kind != '5' { o.sum(m.size, std.hash.crc32(part(d, m.at, m.size))) }
+        o.end()
+    }
+    if members.len() == 0 { o.line("(empty)") }
+}
+
+priv fn until_zero(d: [u8]) -> [u8] { d[..std.bytes.find_byte(d, 0, d.len(), 0)] }
+
+/// A size: octal digits, or a big-endian number when the first bit is set. No more than any file has.
+priv fn octal(d: [u8]) -> u64 {
+    let n: u64 = 0
+    if d[0] >= 0x80 {
+        for c in d[1..] { n = std.num.min(n * 256 + c.to_u64(), 0xFFFFFFFFFFFF) }
+        return n
+    }
+    for c in d {
+        if c >= '0' && c <= '7' { n = n * 8 + (c - '0').to_u64() } else if n > 0 { break }
+    }
+    n
+}
+
+/// `LENGTH key=value` lines.
+priv fn extended(d: [u8], mut name: Vec<u8>, mut link: Vec<u8>, mut size: Option<u64>) {
+    let at: u64 = 0
+    while at < d.len() {
+        let len = number(d[at..])
+        if len < 5 || len > d.len() - at { return }
+        let record = d[at..at + len - 1]
+        let space = std.bytes.find_byte(record, 0, record.len(), ' ')
+        let equal = std.bytes.find_byte(record, space, record.len(), '=')
+        if equal >= record.len() { return }
+        let (key, what) = (record[space + 1..equal], record[equal + 1..])
+        if key == b"path" { name = part(what, 0, LONGEST).to_vec() }
+        if key == b"linkpath" { link = part(what, 0, LONGEST).to_vec() }
+        if key == b"size" { size = .Some(number(what)) }
+        at += len
+    }
+}
