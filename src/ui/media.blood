@@ -521,6 +521,9 @@ priv fn Media.forget_id(mut m: Media, id: u64) {
 
 /// Drops what was longest out of sight until the rest is within bounds.
 fn Media.make_room(mut m: Media) {
+    // What could not be drawn is tried anew when it is looked at again.
+    let now = m.frame
+    m.pictures.retain { p => p.seen + 1 >= now || p.again || !(p.drawing is .Some(.Refused { .. })) }
     loop {
         let there: u64 = 0
         let here: u64 = 0

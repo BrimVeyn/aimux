@@ -15,8 +15,10 @@ const NOT_MADE: (i64, bool, bool) = (0, false, false)
 const ON_PAGE: str = "page|"
 
 pub struct Page {
-    /// The document it was made from; empty when it has to be made again.
+    /// The document it was made from, and where; empty when it has to be made again.
     pub key: str = "",
+    /// The repository it is in.
+    pub repo: str = "",
     pub entries: Vec<aimux.diff.Entry> = [],
     /// The long unchanged runs opened, by where they start.
     pub opened: Vec<u64> = [],
@@ -416,12 +418,17 @@ priv fn page_rows(i: PageInks, entries: Vec<aimux.diff.Entry>, opened: Vec<u64>,
     (rows, std.num.max(0, first - 2), art)
 }
 
+/// Another workspace may have changed the same file.
+fn Ui.page_key(u: Ui, key: str) -> str { "${u.git.path}|$key" }
+
 fn Ui.draw_page(mut u: Ui, r: aimux.state.Rect, key: str, path: str) {
     let split = u.git.mode.shape == .Split
-    if u.git.page.key != key {
+    let this = u.page_key(key)
+    if u.git.page.key != this {
         let entries: Vec<aimux.diff.Entry> = []
         if u.git.mode.docs.get_view_str(key) is .Some(d) { if d.patch is .Some(p) { entries = aimux.diff.compare_markdown(p) } }
-        u.git.page = Page { key: key.clone(), entries: move entries }
+        let own = if u.git.mode.selected_file() is .Some(f) { f.repo.clone() } else { "" }
+        u.git.page = Page { key: this, repo: if own == "" { u.git.path.clone() } else { own }, entries: move entries }
         u.find_page_pictures(path)
     }
     let changes: u64 = 0
@@ -473,10 +480,14 @@ fn Ui.draw_page(mut u: Ui, r: aimux.state.Rect, key: str, path: str) {
         let w = (if new { wide - left - 1 } else if split { left } else { wide }) - 2
         let to = area(r.x + x, r.y + 1 + y, w, PICTURE_ROWS.to_i64())
         let pixels = u.media.pixels(to)
-        u.want_picture("$ON_PAGE$file", pixels, .File { repo: u.git.path.clone(), path: file.clone(), room: pixels })
+        // Written again it is another picture.
+        let stamp = ""
+        for f in u.git.mode.files { if f.path == file { stamp = f.stamp.clone() } }
+        let name = "$ON_PAGE${u.git.page.repo}/$file|$stamp"
+        u.want_picture(name, pixels, .File { repo: u.git.page.repo.clone(), path: file.clone(), room: pixels })
         // The terminal draws over the cells and clips nothing: one that sticks out is left out.
         if y < 0 || y + PICTURE_ROWS.to_i64() > room { continue }
-        u.place_picture("$ON_PAGE$file", to, true)
+        u.place_picture(name, to, true)
     }
     if total > room {
         let pieces = scroll_bar(room, total, u.git.top)

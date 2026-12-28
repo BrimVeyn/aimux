@@ -170,4 +170,14 @@ project, git's views, the command line. It fails when the second is slower. What
   it, its time, its size): asked again with the last answer in `known`, a state counts only the files whose stamp moved.
 - Nothing about git is unbounded: `MAX_OPEN` files of a folder it does not track, `MAX_TEXT_BYTES` a file,
   `MAX_SHOWN` of a diff, a minute a question. Questions take no lock, so they are never in the way of a commit.
+- A picture is made in a worker, as large as the room it is shown in (`draw_bytes`), and again when the room grows. Of a
+  photo only the eighths needed are decoded; three pictures at most are made at a time, and one scrolled past is not
+  made. A diff carries where its images are (`git.Side`), and never what is in them.
+- The terminal gets pictures in parts of 128 KB between two looks at the keyboard (`Media.next_part`). Nothing else about
+  pictures may come between the parts of one, so `Media.changes` waits, and pictures of panes send the rest first.
+- What was drawn is known by its contents (the object in git, or the file's inode and times) and stays in the terminal up
+  to `MOST_THERE`, so coming back to a file costs nothing.
+- Pages of a PDF come from `pdftoppm` through a pipe, at the size shown; the pages around the one shown are made ahead.
+  Two versions are compared in runs of pages, side by side.
+- An SVG is drawn by `aimux svg-task` in a process of its own: nothing else can stop one made to take for ever.
 - What was read of the last 8 workspaces (changed files, diffs, log) is shown at once on coming back, and read again.

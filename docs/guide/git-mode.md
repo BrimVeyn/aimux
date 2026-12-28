@@ -82,9 +82,21 @@ Markdown colours, with the diff marked on top of them.
   press `e` to open them all
 - images that point at a file in the repo are drawn in a Kitty-compatible
   terminal (from the working tree, on both sides); others show as their
-  alt text and link
+  alt text and link. One that is missing or cannot be drawn says so in its
+  place, and so does a link that leads out of the repository
 
 `r` switches to the plain line diff of the source, and back.
+
+### Images
+
+A changed PNG, JPEG, WebP, GIF, BMP or SVG (up to 32 MB) is drawn, the old one
+beside the new one, no larger than it is, with its format, its size and its
+dimensions below. Of an animation it is the first picture. What cannot be
+drawn says why: AVIF, ICO and TIFF, a file cut short, an SVG that takes longer
+than 5 seconds.
+
+A symbolic link to an image is followed inside the repository. One that leads
+out of it is shown as git has it, as the path it holds.
 
 ### PDFs
 
