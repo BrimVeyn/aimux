@@ -183,7 +183,17 @@ pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) 
             let drift: Vec<(str, Drift)> = []
             let asked: Vec<str> = []
             for m in of { asked.push(m.workspace.clone()) }
-            for m in of { if measure(m) is .Some(d) { drift.push((m.workspace.clone(), d)) } }
+            let at: u64 = 0
+            while at < of.len() {
+                let some: Vec<aimux.git.Fork> = []
+                for i in at..std.num.min(at + TOGETHER, of.len()) { some.push(fork_of(of[i])) }
+                let found = aimux.git.since_fork(some)
+                for i in 0..found.len() {
+                    let .Some((d, s)) = found[i] else { continue }
+                    drift.push((of[at + i].workspace.clone(), Drift { ahead: d.ahead, behind: d.behind, added: s.added, removed: s.removed }))
+                }
+                at += TOGETHER
+            }
             .Measured { asked, drift }
         }
         .Bases { project, path } => {
@@ -349,11 +359,11 @@ pub fn player_args(bin: str, path: str, volume: f64) -> Vec<str> {
     }
 }
 
-priv fn measure(m: Measure) -> Option<Drift> needs { std.sys.Process, std.sys.Env } {
-    let base = if m.base.len() > 0 { m.base.clone() } else { "${m.branch}@{upstream}" }
-    let .Some(d) = aimux.git.divergence(m.path, base, m.branch) else { return .None }
-    let (added, removed): (i64, i64) = if aimux.git.workspace_stat(m.path, base) is .Some(s) { (s.added, s.removed) } else { (0, 0) }
-    .Some(Drift { ahead: d.ahead, behind: d.behind, added, removed })
+/// So many workspaces are measured side by side.
+const TOGETHER: u64 = 3
+
+priv fn fork_of(m: Measure) -> aimux.git.Fork {
+    aimux.git.Fork { path: m.path.clone(), base: if m.base.len() > 0 { m.base.clone() } else { "${m.branch}@{upstream}" }, branch: m.branch.clone() }
 }
 
 priv fn create(o: Order, tell: (move Answer) -> ()) -> aimux.catalog.WorkspaceRecord

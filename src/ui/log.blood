@@ -40,9 +40,17 @@ priv fn Ui.log_path(u: Ui) -> str { (u.project().and_then { move it => it.active
 
 fn Ui.read_log(mut u: Ui) {
     let path = u.log_path()
-    if path != u.log.path { u.log = Log { path: path.clone(), turn: u.log.turn } }
+    if path != u.log.path {
+        let was = Log { path: path.clone(), turn: u.log.turn }
+        // What was read of it before is shown until it is read again.
+        if u.logs.find_index({ l => l.path == path }) is .Some(at) && u.logs.try_remove(at) is .Some(l) { was.history = l.history.clone(); was.at = l.at }
+        std.mem.swap(mut was, mut u.log)
+        if was.history.entries.len() > 0 {
+            if u.logs.len() >= KEPT { let _ = u.logs.try_remove(0) }
+            u.logs.push(move was)
+        }
+    }
     u.log.turn += 1
-    u.log.files = .None
     u.log.asking = false
     if path == "" { u.log.error = NO_PROJECT; return }
     u.log.error = ""
@@ -78,7 +86,7 @@ pub fn Ui.hear_files(mut u: Ui, turn: u64, sha: str, width: i64, said: aimux.git
 pub fn Ui.look_at_log(mut u: Ui) {
     if !(u.app.focus is .Log) { return }
     if u.log_path() != u.log.path { u.read_log(); return }
-    if u.log.asking || u.log.loading || u.log.room.0 <= 0 || u.log.at >= u.log.history.entries.len() { return }
+    if u.log.asking || u.log.room.0 <= 0 || u.log.at >= u.log.history.entries.len() { return }
     let sha = u.log.history.entries[u.log.at].sha.clone()
     let width = u.log.room.0
     let known = if u.log.files is .Some(f) { f.sha == sha && f.width == width } else { false }

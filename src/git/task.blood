@@ -131,7 +131,7 @@ pub struct Task {
     job: aimux.proc.Job,
 }
 
-pub fn Task.start(r: Request) -> Task needs { std.sys.Process, std.sys.Env } {
+pub fn Task.start(r: Request) -> Task needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let me = aimux.proc.own_path()
     Task { job: aimux.proc.Job.start(aimux.proc.Spec { argv: [me, "git-task"], stdin: std.json.encode(r) }) }
 }

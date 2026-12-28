@@ -181,3 +181,24 @@ test "a diff is kept until its file changes" {
     m.refresh(aimux.git.Status { files: [more] })
     assert m.docs.len() == 0
 }
+
+test "a workspace left and come back to shows what it had, and asks for it again" {
+    let m = opened(["a", "b"])
+    let key = key_of(m.files[0])
+    m.set_diff(key, aimux.git.Diff { path: "a", kind: .Modified, text: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n" })
+    assert !m.wants(key)
+    let .Some(kept) = m.put_aside() else { assert false; return }
+    m.reset()
+    assert m.rows.len() == 0 && m.docs.len() == 0
+    m.bring_back(move kept)
+    assert m.files.len() == 2 && m.docs.contains_str(key) && m.wants(key)
+    m.gave_up(key)
+    assert m.docs.contains_str(key) && !m.wants(key)
+    // Of another commit, or too much to keep.
+    let _ = m.set_offset(1)
+    assert m.put_aside() is .None
+    let n = opened(["a"])
+    n.set_diff(key, aimux.git.Diff { path: "a", kind: .Modified, text: "x".repeat(KEPT_BYTES + 1) })
+    n.leave()
+    assert n.docs.len() == 0
+}

@@ -39,26 +39,96 @@ pub fn parse_worktrees(porcelain: str) -> Vec<Worktree> {
     out
 }
 
+/// Where the repository of a checkout keeps what its worktrees share; empty when `path` is not the top of one.
+priv fn shared_dir(path: str) -> str needs { std.sys.Fs } {
+    let dir = "$path/.git"
+    let .Some(link) = aimux.files.read(dir) else { return if aimux.files.is_dir(dir) { dir } else { "" } }
+    if !link.starts_with("gitdir: ") { return "" }
+    let to = link[8..link.len()].trim().clone()
+    dir = if to.starts_with("/") { to } else { "$path/$to" }
+    // A worktree itself: the repository is two up.
+    let up = std.path.parent(dir) ?? ""
+    if up.ends_with("/worktrees") { std.path.parent(up) ?? dir } else { dir }
+}
+
 /// The names git keeps the worktrees of a checkout's repository under, read without running git: they
 /// change when one is made or removed.
 pub fn worktree_names(path: str) -> Vec<str> needs { std.sys.Fs } {
-    let dir = "$path/.git"
-    if aimux.files.read(dir) is .Some(link) {
-        if !link.starts_with("gitdir: ") { return [] }
-        let to = link[8..link.len()].trim().clone()
-        dir = if to.starts_with("/") { to } else { "$path/$to" }
-        // A worktree itself: the repository is two up.
-        let up = std.path.parent(dir) ?? ""
-        if up.ends_with("/worktrees") { dir = std.path.parent(up) ?? dir }
-    }
+    let dir = shared_dir(path)
+    if dir == "" { return [] }
     let none: Vec<std.sys.DirEntry> = []
     let out: Vec<str> = [e.name.clone() for e in std.sys.Fs.list("$dir/worktrees") ?? none]
     out.sort_by { a, b => std.text.cmp(a, b) }
     out
 }
 
+/// What a branch or another ref points at; `None` when that is not plain to see.
+priv fn sha_of(dir: str, ref: str, mut packed: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    if aimux.files.read("$dir/$ref") is .Some(loose) { return as_sha(loose.trim()) }
+    if packed is .None { packed = .Some(aimux.files.read("$dir/packed-refs") ?? "") }
+    let all = packed ?? ""
+    let at = pos(all, " $ref\n", 0) ?? { return .None }
+    let from = at
+    while from > 0 && all.byte(from - 1) != '\n' { from -= 1 }
+    as_sha(all[from..at].clone())
+}
+
+priv fn as_sha(text: str) -> Option<str> {
+    if text.len() != 40 && text.len() != 64 { return .None }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return .None }
+    }
+    .Some(text.clone())
+}
+
+/// What the HEAD in `dir` says, on top of `w`.
+priv fn with_head(move w: Worktree, dir: str, shared: str, mut packed: Option<str>) -> Option<Worktree> needs { std.sys.Fs } {
+    let head = (aimux.files.read("$dir/HEAD") ?? "").trim().clone()
+    if after(head, "ref: ") is .Some(ref) {
+        // Any other ref may be the worktree's own.
+        let .Some(name) = after(ref, "refs/heads/") else { return .None }
+        w.head = sha_of(shared, ref, mut packed)
+        w.branch = .Some(name)
+    } else {
+        w.head = as_sha(head)
+        w.detached = true
+    }
+    if w.head is .None { .None } else { .Some(w) }
+}
+
+/// Every worktree of the repository whose top is `cwd`, read from its files: a list of projects asks this of each
+/// of them, and starting git takes longer than all the rest together. `None` for whatever is not the usual.
+fn read_worktrees(cwd: str) -> Option<Vec<Worktree>> needs { std.sys.Env, std.sys.Fs } {
+    for name in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] { if std.sys.Env.var(name) is .Some(_) { return .None } }
+    let found = shared_dir(cwd)
+    if found == "" { return .None }
+    let shared = std.sys.Fs.resolve(found) ?? { return .None }
+    // A submodule's, or one that was told to be elsewhere.
+    if !shared.ends_with("/.git") { return .None }
+    let config = std.text.ascii_lower_str(aimux.files.read("$shared/config") ?? { return .None })
+    for word in ["worktree", "refstorage", "bare = true", "bare=true"] { if config.contains(word) { return .None } }
+    let packed: Option<str> = .None
+    let .Some(main) = with_head(Worktree { path: shared[0..shared.len() - 5].clone() }, shared, shared, mut packed) else { return .None }
+    let linked: Vec<Worktree> = []
+    for name in worktree_names(cwd) {
+        let dir = "$shared/worktrees/$name"
+        let to = (aimux.files.read("$dir/gitdir") ?? "").trim().clone()
+        if !to.starts_with("/") || !to.ends_with("/.git") { return .None }
+        let w = Worktree { path: to[0..to.len() - 5].clone(), locked: aimux.files.exists("$dir/locked") }
+        w.prunable = !w.locked && !aimux.files.exists(to)
+        let .Some(whole) = with_head(move w, dir, shared, mut packed) else { return .None }
+        linked.push(whole)
+    }
+    linked.sort_by { a, b => std.text.cmp(a.path, b.path) }
+    let out: Vec<Worktree> = [main]
+    for w in linked { out.push(w.clone()) }
+    .Some(out)
+}
+
 /// Every worktree of the repository `cwd` is in; none when it is not in one.
-pub fn list_worktrees(cwd: str) -> Vec<Worktree> needs { std.sys.Process, std.sys.Env } {
-    let out = run(cwd, ["worktree", "list", "--porcelain"])
+pub fn list_worktrees(cwd: str) -> Vec<Worktree> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if read_worktrees(cwd) is .Some(all) { return all.clone() }
+    let out = look(cwd, ["worktree", "list", "--porcelain"])
     if out.ok() { parse_worktrees(out.stdout) } else { [] }
 }

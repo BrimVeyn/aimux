@@ -168,3 +168,54 @@ test "worktrees made and removed show without asking git" {
         assert worktree_names("$dir/t") == [] && worktree_names("$dir/none") == []
     }
 }
+
+test "worktrees read from the files are those git lists" {
+    provide { std.sys.Host } {
+        let dir = pair("read")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let told = told_by_git(dir)
+        assert read_worktrees("$dir/t") == .Some(told.clone()) && told.len() == 2 && read_worktrees("$dir/s") == .Some(told.clone())
+        // Detached, locked, gone, a branch with a slash, and refs in one file.
+        let _ = sh("$dir/t", "git worktree add -q --detach ../a; git worktree add -q -b x/y ../l; git worktree lock ../l; git worktree add -q -b g ../g; rm -r ../g; git pack-refs --all; git checkout -q -b later")
+        let more = told_by_git(dir)
+        assert read_worktrees("$dir/t") == .Some(more.clone()) && more.len() == 5 && more.any { w => w.prunable }
+        // Left to git: no commit yet, not the top of a checkout, no repository.
+        let _ = sh(dir, "git init -q empty")
+        assert read_worktrees("$dir/empty") is .None && read_worktrees("$dir/t/d") is .None && read_worktrees(dir) is .None
+        assert list_worktrees("$dir/t/d") == more
+    }
+}
+
+priv fn told_by_git(dir: str) -> Vec<Worktree> needs { std.sys.Env, std.sys.Process } { parse_worktrees(sh("$dir/t", "git worktree list --porcelain")) }
+
+test "a diff asked for at once is the one asked for step by step" {
+    provide { std.sys.Host } {
+        let dir = pair("quick")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let _ = sh("$dir/t", "echo two >> a; rm b; echo new > 'n [1].txt'; echo in > i; git add i; git rm -q --cached d/f; printf 'x\\0y' > bin; : > none; chmod +x a")
+        for (path, status, section) in [("a", "M", "unstaged"), ("b", "D", "unstaged"), ("n [1].txt", "?", "untracked"), ("i", "A", "staged"), ("d/f", "?", "untracked"), ("d/f", "D", "staged")] {
+            let f = FileChange { path: path.clone(), status: status.clone(), section: section.clone() }
+            let d = diff("$dir/t", f, 0, "")
+            let is_new = d.kind == .New
+            let steps = if is_new { sh("$dir/t", "x=$$(git --literal-pathspecs diff HEAD --no-color -- '$path'); [ -n \"$$x\" ] && echo \"$$x\" || git diff --no-index --no-color /dev/null -- '$path'") } else { sh("$dir/t", "git diff HEAD --unified=99999 --no-color -- '$path'") }
+            assert d.text.trim() == steps && steps != "" && d.size_after == 0
+        }
+        assert diff("$dir/t", FileChange { path: "bin", status: "?", section: "untracked" }, 0, "").kind == .Binary
+        assert diff("$dir/t", FileChange { path: "none", status: "?", section: "untracked" }, 0, "").text.contains("new file mode")
+    }
+}
+
+test "what a workspace has done since it forked is asked about for several at once" {
+    provide { std.sys.Host } {
+        let dir = pair("fork")
+        defer { let _ = aimux.proc.run(["rm", "-rf", dir], "") }
+        let base = sh("$dir/t", "git branch --show-current")
+        let branch = sh("$dir/s", "git branch --show-current")
+        let _ = sh("$dir/s", "echo more >> a; git add a; git commit -qm more; echo again >> a")
+        let _ = sh("$dir/t", "echo other > o; git add o; git commit -qm other")
+        let s = Fork { path: "$dir/s", base, branch: branch.clone() }
+        let found = since_fork([s, Fork { path: "$dir/s", base: "gone", branch }])
+        assert found.len() == 2 && found[1] is .None
+        assert found[0] == .Some((Divergence { ahead: 2, behind: 1 }, Shortstat { added: 3, removed: 1 }))
+    }
+}

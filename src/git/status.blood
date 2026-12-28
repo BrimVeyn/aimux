@@ -181,7 +181,7 @@ pub fn status(cwd: str, head_offset: i64, compare_ref: str) -> StatusResult need
     let against = compare_ref.clone()
     if against.len() == 0 && head_offset > 0 {
         against = "HEAD~$head_offset"
-        if !run(cwd, ["rev-parse", against.clone()]).ok() {
+        if !look(cwd, ["rev-parse", against.clone()]).ok() {
             let count = std.num.parse_i64(ask(cwd, ["rev-list", "--count", "HEAD"]) ?? "0") ?? 0
             return .OutOfRange { max_offset: if count > 0 { count - 1 } else { 0 } }
         }

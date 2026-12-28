@@ -12,28 +12,51 @@ pub struct Failed {
 const LITERAL: str = "--literal-pathspecs"
 
 /// `git -C cwd args…`, to its end.
-pub fn run(cwd: str, args: Vec<str>) -> aimux.proc.Captured needs { std.sys.Process, std.sys.Env } {
+pub fn run(cwd: str, args: Vec<str>) -> aimux.proc.Captured needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let argv: Vec<str> = ["git", "-C", cwd.clone()]
     for a in args { argv.push(a.clone()) }
     aimux.proc.run(argv, "")
 }
 
+/// Where Apple says which developer tools are in use.
+const SELECTED: str = "/var/db/xcode_select_link"
+const TOOLS: str = "/Library/Developer/CommandLineTools"
+const APPLE_GIT: str = "/usr/bin/git"
+
+/// The git that only looks. On macOS `/usr/bin/git` finds the real one anew each time, which takes longer than
+/// most answers do, so it is called by its own name. What runs hooks goes through `run`: Apple's sets
+/// variables that a compiler started by one may count on.
+priv fn reader() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if std.os.target_os() == 0 || std.sys.which("git", .BinaryOnly) != .Some(APPLE_GIT) { return "git" }
+    let chosen = aimux.env.get("DEVELOPER_DIR")
+    let places: Vec<str> = if chosen is .Some(d) { [d.clone()] } else { [SELECTED, TOOLS] }
+    for dir in places {
+        if std.sys.which("$dir$APPLE_GIT", .BinaryOnly) is .Some(path) { return path.clone() }
+    }
+    "git"
+}
+
+/// `run` for a question: nothing is changed and no hook runs.
+priv fn look(cwd: str, args: Vec<str>) -> aimux.proc.Captured needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    aimux.proc.Job.finish(begin(cwd, args))
+}
+
 /// The same in the background.
-priv fn begin(cwd: str, args: Vec<str>) -> aimux.proc.Job needs { std.sys.Process, std.sys.Env } {
-    let argv: Vec<str> = ["git", "-C", cwd.clone()]
+priv fn begin(cwd: str, args: Vec<str>) -> aimux.proc.Job needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let argv: Vec<str> = [reader(), "-C", cwd.clone()]
     for a in args { argv.push(a.clone()) }
     aimux.proc.Job.start(aimux.proc.Spec { argv })
 }
 
 /// What it printed, trimmed; `None` when it failed or printed nothing.
-pub fn ask(cwd: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env } {
-    let out = run(cwd, args)
+pub fn ask(cwd: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out = look(cwd, args)
     let text = out.stdout.trim()
     if out.ok() && text.len() > 0 { .Some(text) } else { .None }
 }
 
 /// Runs a command that changes something, and fails with git's own words, or `otherwise`.
-pub fn must(cwd: str, args: Vec<str>, otherwise: str) -> str needs { std.sys.Process, std.sys.Env } fails { Failed } {
+pub fn must(cwd: str, args: Vec<str>, otherwise: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
     let out = run(cwd, args)
     if out.ok() { return out.stdout }
     let said = out.stderr.trim()

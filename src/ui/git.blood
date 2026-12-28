@@ -78,7 +78,17 @@ pub struct Git {
     pub landed: Option<(u64, i64)> = .None,
     pub laid: Option<Laid> = .None,
     pub page: Page = Page {},
+    /// Workspaces seen before, the last one at the end: shown at once on coming back.
+    pub kept: Vec<Before> = [],
+    /// It was measured on being turned to.
+    pub measured: bool = false,
+    /// When another workspace was last turned to.
+    pub turned_at: i64 = 0,
 }
+
+pub struct Before { path: str, repos: Vec<aimux.git.Repo>, mode: aimux.diff.Kept }
+
+const KEPT: u64 = 8
 
 const POLL: i64 = 1000
 const POLL_MOST: i64 = 30000
@@ -134,16 +144,31 @@ pub fn Ui.look_at_git(mut u: Ui) {
 }
 
 priv fn Ui.turn_to(mut u: Ui, path: str) {
-    let first = u.git.path == ""
+    // The first is looked at now; those passed on the way to another are not.
+    let settled = u.now - u.git.turned_at >= PATH_MS
+    u.git.turned_at = u.now
+    let (left, repos) = (u.git.path.clone(), u.git.repos.clone())
+    if u.git.known && left != "" && u.git.mode.put_aside() is .Some(mode) {
+        u.git.kept.retain { k => k.path != left }
+        if u.git.kept.len() >= KEPT { let _ = u.git.kept.try_remove(0) }
+        u.git.kept.push(Before { path: left, repos, mode: move mode })
+    }
     u.git.path = path.clone()
-    u.git.mode.reset()
     u.git.repos = []
+    u.git.mode.reset()
+    if u.git.kept.find_index({ k => k.path == path }) is .Some(at) && u.git.kept.try_remove(at) is .Some(back) {
+        let Before { repos, mode, .. } = move back
+        u.git.repos = move repos
+        u.git.mode.bring_back(move mode)
+    }
     u.git.base = ""
     u.git.turn += 1
     u.git.asking = false
     u.git.known = false
     u.git.wait = POLL
-    u.git.ask_at = if first { u.now } else { u.now + PATH_MS }
+    u.git.measured = settled
+    if settled { u.measure_now() }
+    u.git.ask_at = if settled { u.now } else { u.now + PATH_MS }
     u.git.pull = u.git.pulls.lookup_str(path)
     u.git.pull_old = false
     u.git.pull_busy = false
@@ -188,7 +213,7 @@ priv fn Ui.want_diffs(mut u: Ui) {
         if u.git.mode.loading.len() >= AT_ONCE { return }
         let file = u.git.mode.files[k].clone()
         let key = aimux.diff.key_of(file)
-        if u.git.mode.docs.contains_str(key) || u.git.mode.loading.contains_str(key) { continue }
+        if !u.git.mode.wants(key) { continue }
         let _ = u.git.mode.loading.insert(key.clone())
         let cwd = if file.repo == "" { u.git.path.clone() } else { file.repo.clone() }
         u.ask(.Diff { key, turn: u.git.turn }, .Diff { cwd, file, head_offset: u.git.mode.head_offset, compare_ref: compare.clone() })
@@ -208,11 +233,13 @@ pub fn Ui.hear_git(mut u: Ui, path: str, about: About, said: aimux.git.Answer) n
         .Diff { key, turn } => {
             if !here || turn != u.git.turn { return }
             if said is .Diff { diff } {
+                // The same as before: nothing to draw again.
+                if u.git.mode.is_same(key, diff) { u.git.mode.gave_up(key); return }
                 let stale = if u.git.laid is .Some(l) { l.key == key } else { false }
                 if stale { u.git.laid = .None }
                 u.forget_pictures(key)
                 u.git.mode.set_diff(key, diff.clone())
-            } else { let _ = u.git.mode.loading.shift_remove(key) }
+            } else { u.git.mode.gave_up(key) }
         }
         .Repos => if here && said is .Repos { repos } && u.git.repos != repos {
             u.git.repos = repos.clone()
@@ -282,7 +309,7 @@ priv fn Ui.hear_status(mut u: Ui, said: aimux.git.Answer) {
             .Got { status } => {
                 let before = u.git.mode.files.clone()
                 u.git.mode.refresh(status)
-                if u.git.mode.files != before { u.git.laid = .None; u.tree_moved(); u.measure_now() }
+                if u.git.mode.files != before { u.git.laid = .None; u.tree_moved(); if u.git.known || !u.git.measured { u.measure_now() } }
                 u.git.known = true
                 u.git.wait = POLL
                 u.git.ask_at = u.now + POLL

@@ -8,6 +8,9 @@ pub bundle Wires = { std.sys.Net, std.sys.Unix, std.sys.Poll }
 const ESCAPE_MS: i64 = 25
 /// The least time between two frames nobody pressed a key for.
 const FRAME_MS: i64 = 8
+/// What comes from a program this soon after a key is drawn at once, so many times.
+const ECHO_MS: i64 = 100
+const ECHOES: u64 = 3
 const RETRY_MS: i64 = 250
 const POLL_MS: i64 = 4000
 const TREES_MS: i64 = 1000
@@ -266,6 +269,9 @@ priv fn turn_until_done(
     let drawn_at: i64 = 0
     let dirty = true
     let hurry = true
+    // The start counts as a key: the tab on screen is drawn as soon as it is known.
+    let typed_at = u.now
+    let echoes = ECHOES
     let ending: Option<Ending> = .None
     let poll_seconds = u.config.number("statusBar.aiUsage.pollSeconds").to_u64()
     let watch = aimux.usage.Watch.new(u.config.usage_tools.clone() ?? [], poll_seconds)
@@ -371,12 +377,15 @@ priv fn turn_until_done(
                 match i {
                     .Report { raw } => if u.hear_host(raw) { palette_heard = true },
                     .Resize { .. } => { u.fit(h.size()); dirty = true; hurry = true }
-                    _ => { u.on_input(i); dirty = true; hurry = true }
+                    _ => { u.on_input(i); dirty = true; hurry = true; typed_at = u.now; echoes = ECHOES }
                 }
             }
             settle_at = if reader.is_waiting() { .Some(u.now + ESCAPE_MS) } else { .None }
         }
-        if ready & terminal.WAIT_EXTRA != 0 && u.hear_daemon(mut wire) { dirty = true }
+        if ready & terminal.WAIT_EXTRA != 0 && u.hear_daemon(mut wire) {
+            dirty = true
+            if echoes > 0 && u.now - typed_at < ECHO_MS { echoes -= 1; hurry = true }
+        }
         if wire.client is .Some(c) && c.wants_write() { wire.flush() }
         loop {
             match move answers.try_recv() {

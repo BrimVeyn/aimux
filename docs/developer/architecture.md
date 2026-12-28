@@ -155,3 +155,15 @@ What Claude Code 2.1.358 does, observed in a PTY with `src/tools/outer.blood` an
 `sh release/pictures.sh AIMUX OUTER` checks it in a simulated terminal.
 
 `sh release/shortcut.sh AIMUX OUTER` checks captures from outside, and that no helper outlives its UI.
+
+## Speed
+
+`python3 release/bench.py BEFORE AFTER` times two builds by turns in a throwaway home: the start, a key, a change of
+project, git's views, the command line. It fails when the second is slower. What keeps them short:
+
+- Starting git costs more than most of its answers. `list_worktrees` reads the repository's files and asks git only
+  about what is unusual (a bare or submodule repository, reftable, `GIT_DIR`…).
+- `look`, `ask` and `begin` are for questions. On macOS they call the git Xcode selected rather than
+  `/usr/bin/git`, which looks for it each time. What changes something or runs a hook goes through `run` or `must`.
+- The first output after a key is sent and drawn at once, when it is small; the rest is gathered for 8 ms.
+- What was read of the last 8 workspaces (changed files, diffs, log) is shown at once on coming back, and read again.

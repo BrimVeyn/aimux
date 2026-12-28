@@ -56,7 +56,22 @@ pub struct GitMode {
     pub docs: Map<str, Doc> = Map.new(),
     pub folds: Map<str, Folds> = Map.new(),
     pub loading: Set<str> = Set.new(),
+    /// Diffs from before: shown at once, and asked for again.
+    pub old: Set<str> = Set.new(),
 }
+
+/// What is known of a workspace that is not on screen.
+pub struct Kept {
+    branch: Option<str>,
+    ahead: i64,
+    behind: i64,
+    files: Vec<aimux.git.FileChange>,
+    docs: Map<str, Doc>,
+    folds: Map<str, Folds>,
+}
+
+/// More bytes of diffs than this are not kept for later: laid out they take several times that.
+const KEPT_BYTES: u64 = 2000000
 
 /// The filter the list obeys: what is being typed, as it is typed.
 pub fn GitMode.active_filter(m: GitMode) -> str { m.draft.clone() ?? m.filter.clone() }
@@ -111,10 +126,57 @@ pub fn GitMode.leave(mut m: GitMode) {
     m.message = ""
     m.filter = ""
     m.draft = .None
+    if m.is_now() { m.age_diffs() } else { m.drop_diffs() }
     m.against_base = false
     m.head_offset = 0
-    m.drop_diffs()
     m.rebuild("", [])
+}
+
+/// Whether the files are compared with the last commit.
+priv fn GitMode.is_now(m: GitMode) -> bool { m.head_offset == 0 && !m.against_base }
+
+/// The diffs stay to be shown, but may no longer be true.
+priv fn GitMode.age_diffs(mut m: GitMode) {
+    let bytes: u64 = 0
+    for d in m.docs.values_view() { bytes += d.diff.text.len() + (d.diff.before ?? "").len() + (d.diff.after ?? "").len() }
+    if bytes > KEPT_BYTES { m.drop_diffs(); return }
+    m.loading = Set.new()
+    for k in m.docs.keys_view() { let _ = m.old.insert(k.clone()) }
+}
+
+/// Takes what is known out, to be put back with `bring_back`; `None` when it is not of the last commit.
+pub fn GitMode.put_aside(mut m: GitMode) -> Option<Kept> {
+    if !m.is_now() || m.error is .Some(_) { return .None }
+    m.age_diffs()
+    let docs: Map<str, Doc> = Map.new()
+    let folds: Map<str, Folds> = Map.new()
+    std.mem.swap(mut docs, mut m.docs)
+    std.mem.swap(mut folds, mut m.folds)
+    .Some(Kept { branch: m.branch.clone(), ahead: m.ahead, behind: m.behind, files: m.files.clone(), docs: move docs, folds: move folds })
+}
+
+pub fn GitMode.bring_back(mut m: GitMode, move k: Kept) {
+    let Kept { branch, ahead, behind, files, docs, folds } = move k
+    m.reset()
+    m.branch = move branch
+    m.ahead = ahead
+    m.behind = behind
+    m.files = move files
+    m.docs = move docs
+    m.folds = move folds
+    m.age_diffs()
+    m.rebuild("", [])
+}
+
+pub fn GitMode.is_same(m: GitMode, key: str, d: aimux.git.Diff) -> bool { if m.docs.get_view_str(key) is .Some(old) { old.diff == d } else { false } }
+
+/// Whether the diff of `key` has to be asked for.
+pub fn GitMode.wants(m: GitMode, key: str) -> bool { !m.loading.contains_str(key) && (!m.docs.contains_str(key) || m.old.contains_str(key)) }
+
+/// There is no answer about `key`.
+pub fn GitMode.gave_up(mut m: GitMode, key: str) {
+    let _ = m.loading.shift_remove(key)
+    let _ = m.old.shift_remove(key)
 }
 
 /// Forgets every diff, for when they are taken against another commit.
@@ -122,6 +184,7 @@ priv fn GitMode.drop_diffs(mut m: GitMode) {
     m.docs = Map.new()
     m.folds = Map.new()
     m.loading = Set.new()
+    m.old = Set.new()
 }
 
 /// The list read again. Diffs of files that moved since are forgotten; ask for them anew.
@@ -290,8 +353,12 @@ pub fn GitMode.toggle_base(mut m: GitMode) {
 /// A diff git answered. Its text is read here, some milliseconds for a hundred thousand lines; the
 /// same text again keeps what was read and coloured.
 pub fn GitMode.set_diff(mut m: GitMode, key: str, move d: aimux.git.Diff) {
-    let _ = m.loading.shift_remove(key)
-    if m.docs.get_view_str(key) is .Some(old) { if old.diff == d { return } }
+    m.gave_up(key)
+    if m.docs.get_view_str(key) is .Some(old) {
+        if old.diff == d { return }
+        // They were of other lines.
+        let _ = m.folds.shift_remove(key)
+    }
     let paint = Paint.new(d.path)
     let patch: Option<Patch> = if d.text.len() > 0 { parse(d.text) } else { .None }
     m.docs.insert(key.clone(), Doc { diff: d, patch, paint })

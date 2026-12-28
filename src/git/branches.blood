@@ -2,36 +2,36 @@
 namespace aimux.git
 
 /// The repository's own checkout, wherever in its worktrees `cwd` is.
-pub fn main_root(cwd: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+pub fn main_root(cwd: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let all = list_worktrees(cwd)
     if all.len() > 0 { .Some(all[0].path.clone()) } else { .None }
 }
 
 /// `None` when HEAD is detached, or this is no repository.
-pub fn current_branch(cwd: str) -> Option<str> needs { std.sys.Process, std.sys.Env } { ask(cwd, ["branch", "--show-current"]) }
+pub fn current_branch(cwd: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } { ask(cwd, ["branch", "--show-current"]) }
 
-pub fn head_sha(cwd: str) -> Option<str> needs { std.sys.Process, std.sys.Env } { ask(cwd, ["rev-parse", "HEAD"]) }
+pub fn head_sha(cwd: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } { ask(cwd, ["rev-parse", "HEAD"]) }
 
-pub fn is_dirty(cwd: str) -> bool needs { std.sys.Process, std.sys.Env } fails { Failed } {
+pub fn is_dirty(cwd: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
     must(cwd, ["status", "--porcelain"], "failed to inspect worktree: $cwd")?.trim().len() > 0
 }
 
-pub fn count_dirty(cwd: str) -> u64 needs { std.sys.Process, std.sys.Env } {
+pub fn count_dirty(cwd: str) -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     lines_of(run(cwd, ["status", "--porcelain"]).stdout).len()
 }
 
 /// Local branches, the most recently committed first.
-pub fn branches(cwd: str) -> Vec<str> needs { std.sys.Process, std.sys.Env } {
+pub fn branches(cwd: str) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     lines_of(run(cwd, ["for-each-ref", "--sort=-committerdate", "refs/heads", "--format=%(refname:short)"]).stdout)
 }
 
 /// The commit a ref names in this repository.
-pub fn resolve(repo: str, ref: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+pub fn resolve(repo: str, ref: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     ask(repo, ["rev-parse", "--verify", "--quiet", ref.clone()])
 }
 
 /// What a new workspace forks from unless told otherwise: origin's HEAD, else `main` or `master`.
-pub fn default_branch(repo: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+pub fn default_branch(repo: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     if ask(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) is .Some(ref) {
         return .Some(after(ref, "origin/") ?? ref.clone())
     }
@@ -41,26 +41,26 @@ pub fn default_branch(repo: str) -> Option<str> needs { std.sys.Process, std.sys
 }
 
 /// `false` when git refuses, most likely because the name is taken.
-pub fn rename_branch(repo: str, from: str, to: str) -> bool needs { std.sys.Process, std.sys.Env } {
+pub fn rename_branch(repo: str, from: str, to: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     from.len() > 0 && to.len() > 0 && from != to && run(repo, ["branch", "-m", from.clone(), to.clone()]).ok()
 }
 
 /// `false` when git refuses, which it does for a branch checked out somewhere.
-pub fn delete_branch(repo: str, branch: str) -> bool needs { std.sys.Process, std.sys.Env } {
+pub fn delete_branch(repo: str, branch: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     run(repo, ["branch", "-D", branch.clone()]).ok()
 }
 
 /// The `--` says that it is a branch: git would else take a name that is none for a path, and bring
 /// that back to what was committed.
-pub fn checkout(cwd: str, branch: str) needs { std.sys.Process, std.sys.Env } fails { Failed } {
+pub fn checkout(cwd: str, branch: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
     let _ = must(cwd, ["checkout", branch.clone(), "--"], "failed to check out $branch")?
 }
 
-pub fn prune_worktrees(repo: str) needs { std.sys.Process, std.sys.Env } { let _ = run(repo, ["worktree", "prune"]) }
+pub fn prune_worktrees(repo: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } { let _ = run(repo, ["worktree", "prune"]) }
 
 /// Whether a branch has commits that no other branch and no remote has: deleting it loses them.
-priv fn has_own_commits(repo: str, branch: str) -> bool needs { std.sys.Process, std.sys.Env } {
-    let out = run(repo, ["rev-list", "-n", "1", "refs/heads/$branch", "--not", "--exclude=$branch", "--branches", "--remotes"])
+priv fn has_own_commits(repo: str, branch: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out = look(repo, ["rev-list", "-n", "1", "refs/heads/$branch", "--not", "--exclude=$branch", "--branches", "--remotes"])
     !out.ok() || out.stdout.trim().len() > 0
 }
 
@@ -77,11 +77,11 @@ pub struct Loss {
 pub fn loss_of(path: str, repo: str, branch: Option<str>) -> Loss needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let out = Loss { files: .Some(0), commits: .Some(0) }
     if aimux.files.exists(path) {
-        let said = run(path, ["status", "--porcelain", "--untracked-files=all"])
+        let said = look(path, ["status", "--porcelain", "--untracked-files=all"])
         out.files = if said.ok() { .Some(lines_of(said.stdout).len()) } else { .None }
     }
     if branch is .Some(b) && b != "" && resolve(repo, "refs/heads/$b") is .Some(_) {
-        let said = run(repo, ["rev-list", "--count", "refs/heads/$b", "--not", "--exclude=$b", "--branches", "--remotes"])
+        let said = look(repo, ["rev-list", "--count", "refs/heads/$b", "--not", "--exclude=$b", "--branches", "--remotes"])
         let count: Option<u64> = try std.num.parse_u64(said.stdout.trim())
         out.commits = if said.ok() { count } else { .None }
     }
@@ -90,7 +90,7 @@ pub fn loss_of(path: str, repo: str, branch: Option<str>) -> Loss needs { std.sy
 
 /// Deletes the `aimux/` branches no worktree holds any more; answers how many. One with work found
 /// nowhere else stays: nobody asked for it to go.
-pub fn prune_orphans(repo: str) -> u64 needs { std.sys.Process, std.sys.Env } {
+pub fn prune_orphans(repo: str) -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     prune_worktrees(repo)
     let n: u64 = 0
     for b in branches(repo) { if b.starts_with("aimux/") && !has_own_commits(repo, b) && delete_branch(repo, b) { n += 1 } }
@@ -101,14 +101,14 @@ pub fn prune_orphans(repo: str) -> u64 needs { std.sys.Process, std.sys.Env } {
 /// one, else the ref as given. The refspec is spelled out because a remote may have none configured,
 /// and the fetch would then leave a stale `origin/main` in place. Only a branch has a counterpart
 /// there: `HEAD`, `main~2` or a commit mean what they are here.
-pub fn fresh_base(repo: str, base: str) -> str needs { std.sys.Process, std.sys.Env } {
+pub fn fresh_base(repo: str, base: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     if !is_branch_name(repo, base) { return base.clone() }
     let remote = "origin/$base"
     let _ = run(repo, ["fetch", "origin", "+$base:refs/remotes/$remote"])
     if resolve(repo, remote) is .Some(_) { remote } else { base.clone() }
 }
 
-priv fn is_branch_name(repo: str, name: str) -> bool needs { std.sys.Process, std.sys.Env } {
+priv fn is_branch_name(repo: str, name: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     if name == "HEAD" || name == "@" || !run(repo, ["check-ref-format", "refs/heads/$name"]).ok() { return false }
     if resolve(repo, "refs/heads/$name") is .Some(_) { return true }
     // Not the start of a commit's own name.
@@ -117,7 +117,7 @@ priv fn is_branch_name(repo: str, name: str) -> bool needs { std.sys.Process, st
 
 /// Makes a worktree at `path` on a new branch, and answers the ref it forked from. `refresh` fetches
 /// the base first. The branch tracks nothing: `git push` from it must not land on its base.
-pub fn add_worktree(repo: str, path: str, branch: str, base: str, refresh: bool) -> str needs { std.sys.Process, std.sys.Env } fails { Failed } {
+pub fn add_worktree(repo: str, path: str, branch: str, base: str, refresh: bool) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed } {
     let from = if refresh { fresh_base(repo, base) } else { base.clone() }
     let out = run(repo, ["worktree", "add", "--quiet", "--no-track", "-b", branch.clone(), path.clone(), from.clone()])
     // A post-checkout hook that fails makes git fail after the worktree is made: it is there.
@@ -181,15 +181,19 @@ pub struct Divergence {
 }
 
 /// `None` when the two cannot be compared.
-pub fn divergence(repo: str, base: str, branch: str) -> Option<Divergence> needs { std.sys.Process, std.sys.Env } {
-    let .Some(text) = ask(repo, ["rev-list", "--left-right", "--count", "$base...$branch"]) else { return .None }
-    let n = text.split_whitespace()
+pub fn divergence(repo: str, base: str, branch: str) -> Option<Divergence> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    parse_divergence(look(repo, ["rev-list", "--left-right", "--count", "$base...$branch"]))
+}
+
+priv fn parse_divergence(said: aimux.proc.Captured) -> Option<Divergence> {
+    if !said.ok() { return .None }
+    let n = said.stdout.split_whitespace()
     if n.len() < 2 { return .None }
     .Some(Divergence { ahead: std.num.parse_i64(n[1]) ?? 0, behind: std.num.parse_i64(n[0]) ?? 0 })
 }
 
 /// The commit `ref` and its base last had in common.
-pub fn merge_base(repo: str, base: str, ref: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+pub fn merge_base(repo: str, base: str, ref: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     ask(repo, ["merge-base", base.clone(), ref.clone()])
 }
 
@@ -217,9 +221,35 @@ pub fn parse_shortstat(output: str) -> Option<Shortstat> {
     if any { .Some(s) } else { .None }
 }
 
+/// A checkout, and the ref its branch started from.
+pub struct Fork { pub path: str, pub base: str, pub branch: str }
+
+/// How far each has gone from its base, and the lines it changed since, committed or not. All are asked about at
+/// once. `None` where the two cannot be compared.
+pub fn since_fork(of: Vec<Fork>) -> Vec<Option<(Divergence, Shortstat)>> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let counts: Vec<aimux.proc.Job> = []
+    let lines: Vec<aimux.proc.Job> = []
+    for f in of {
+        counts.push(begin(f.path, ["rev-list", "--left-right", "--count", "${f.base}...${f.branch}"]))
+        lines.push(begin(f.path, ["diff", "--shortstat", "--merge-base", f.base.clone()]))
+    }
+    let far: Vec<Option<Divergence>> = []
+    for j in move counts { far.push(parse_divergence(aimux.proc.Job.finish(move j))) }
+    let out: Vec<Option<(Divergence, Shortstat)>> = []
+    let i: u64 = 0
+    for j in move lines {
+        let said = aimux.proc.Job.finish(move j)
+        // A git before 2.30 has no `--merge-base` here.
+        let stat: Option<Shortstat> = if said.ok() { parse_shortstat(said.stdout) } else if far[i] is .Some(_) { workspace_stat(of[i].path, of[i].base) } else { .None }
+        out.push(if far[i] is .Some(d) { .Some((d, stat ?? Shortstat { added: 0, removed: 0 })) } else { .None })
+        i += 1
+    }
+    out
+}
+
 /// The lines a workspace has changed since it forked, committed or not.
-pub fn workspace_stat(path: str, base: str) -> Option<Shortstat> needs { std.sys.Process, std.sys.Env } {
+pub fn workspace_stat(path: str, base: str) -> Option<Shortstat> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let .Some(from) = merge_base(path, base, "HEAD") else { return .None }
-    let out = run(path, ["diff", "--shortstat", from])
+    let out = look(path, ["diff", "--shortstat", from])
     if out.ok() { parse_shortstat(out.stdout) } else { .None }
 }
