@@ -1,0 +1,335 @@
+namespace aimux.readers
+
+/// An archive of parts that are not compressed.
+fn zip_of(parts: [(str, str)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let directory = std.bytes.Bytes.new()
+    for (name, body) in parts {
+        let at = out.len().to_u32()
+        let crc = std.hash.crc32(std.bytes.of_str(body))
+        let size = body.len().to_u32()
+        out.push_bytes(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0")
+        directory.push_bytes(b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0")
+        for n in [crc, size, size, name.len().to_u32()] { out.push_u32_le(n); directory.push_u32_le(n) }
+        directory.push_bytes(b"\0\0\0\0\0\0\0\0\0\0")
+        directory.push_u32_le(at)
+        out.push_str(name)
+        directory.push_str(name)
+        out.push_str(body)
+    }
+    let at = out.len().to_u32()
+    out.push_bytes(directory)
+    out.push_bytes(b"PK\x05\x06\0\0\0\0")
+    out.push_u16_le(parts.len().to_u16())
+    out.push_u16_le(parts.len().to_u16())
+    out.push_u32_le(directory.len().to_u32())
+    out.push_u32_le(at)
+    out.push_u16_le(0)
+    out.into_vec()
+}
+
+fn read(path: str, bytes: [u8]) -> str { as_text(path, bytes) ?? "(none)" }
+
+test "what is read, and what is left to those who read text" {
+    for yes in ["a.docx", "B.XLSX", "dir/a.tar.gz", "x.jar", "db.sqlite3", "Info.plist"] { assert reads(yes) }
+    for no in ["a.ts", "a.mts", "a.csv", "a.ipynb", "a.svg", "a.drawio", "docx", "zip/readme"] { assert !reads(no) }
+    assert as_text("a.docx", b"not one") is .None
+    assert as_text("a.db", b"some other database") is .None
+}
+
+test "a Word document, a line for each paragraph and row" {
+    let body = r#"<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Titre1"/></w:pPr><w:r><w:t>Report</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Fish &amp; </w:t></w:r><w:del><w:r><w:delText>no</w:delText></w:r></w:del><w:r><w:t>chips&#x21;</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p>
+<w:p><w:hyperlink r:id="r1"><w:r><w:t>here</w:t></w:r></w:hyperlink></w:p><w:p/>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#
+    let d = zip_of([
+        ("word/document.xml", body),
+        ("word/styles.xml", r#"<w:style w:styleId="Titre1"><w:name w:val="heading 2"/></w:style>"#),
+        ("word/numbering.xml", r#"<w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="2"><w:abstractNumId w:val="7"/></w:num>"#),
+        ("word/_rels/document.xml.rels", r#"<Relationship Id="r1" Target="https://e.org" TargetMode="External"/>"#),
+        ("word/footnotes.xml", r#"<w:footnote w:type="separator" w:id="0"><w:p/></w:footnote><w:footnote w:id="3"><w:p><w:r><w:t>small</w:t></w:r></w:p></w:footnote>"#),
+        ("word/media/a.png", "png"),
+    ])
+    assert read("a.docx", d) == "## Report\nFish & chips!\n  1. one\nhere <https://e.org>\n| a b | c |\n--- footnotes ---\n[3] small\n--- files ---\nword/media/a.png  3  83180390\n"
+}
+
+test "a workbook, a line for each row, dates as dates" {
+    let d = zip_of([
+        ("xl/workbook.xml", r#"<sheets><sheet name="S" sheetId="1" r:id="r1"/></sheets>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationship Id="r1" Target="worksheets/s.xml"/>"#),
+        ("xl/sharedStrings.xml", "<sst><si><t>Item</t></si><si><r><t>Te</t></r><r><t>a</t></r></si></sst>"),
+        ("xl/styles.xml", r#"<cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>"#),
+        ("xl/worksheets/s.xml", r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>99</v></c></row><row r="2"><c r="A2"/></row><row r="3"><c r="A3" s="1"><v>45322.75</v></c><c><f>SUM(A1:A2)</f><v>3.5</v></c></row>"#),
+    ])
+    assert read("a.xlsx", d) == "# S\nA1: Item | B1: Tea | C1: \nA3: 2024-01-31 18:00:00 | B3: =SUM(A1:A2) → 3.5\n"
+    assert (column_name(1), column_name(26), column_name(27), column_name(703)) == ("A", "Z", "AA", "AAA")
+}
+
+test "slides in their order, with notes" {
+    let d = zip_of([
+        ("ppt/presentation.xml", r#"<p:sldId id="256" r:id="r2"/><p:sldId id="257" r:id="r1"/>"#),
+        ("ppt/_rels/presentation.xml.rels", r#"<Relationship Id="r1" Target="slides/s1.xml"/><Relationship Id="r2" Target="slides/s2.xml"/>"#),
+        ("ppt/slides/s1.xml", "<a:p><a:t>last</a:t></a:p>"),
+        ("ppt/slides/s2.xml", r#"<p:sp><p:ph type="title"/><a:p><a:t>Hello</a:t></a:p></p:sp><a:p><a:pPr lvl="1"/><a:t>point</a:t></a:p>"#),
+        ("ppt/slides/_rels/s2.xml.rels", r#"<Relationship Id="r1" Type="x/notesSlide" Target="../notes/n.xml"/>"#),
+        ("ppt/notes/n.xml", "<a:p><a:t>slowly</a:t></a:p>"),
+    ])
+    assert read("a.pptx", d) == "# Slide 1\n## Hello\n  point\nNotes:\nslowly\n# Slide 2\nlast\n"
+}
+
+test "OpenDocument" {
+    let text = zip_of([("content.xml", r#"<text:h text:outline-level="2">A  title</text:h><text:p>x<text:s/>y<text:note><text:note-citation>1</text:note-citation><text:p>n</text:p></text:note></text:p><text:list><text:list-item><text:p>one</text:p></text:list-item></text:list>"#)])
+    assert read("a.odt", text) == "## A title\nx y [^ n]\n- one\n"
+    let sheet = zip_of([("content.xml", r#"<table:table table:name="S"><table:table-row table:number-rows-repeated="3"><table:table-cell table:number-columns-repeated="2"><text:p>v</text:p></table:table-cell><table:table-cell table:formula="of:=[.A1]"><text:p>4</text:p></table:table-cell></table:table-row><table:table-row table:number-rows-repeated="99999999999999999999"><table:table-cell/></table:table-row></table:table>"#)])
+    assert read("a.ods", sheet) == "# S\nA1:B1: v | C1: =[.A1] → 4 (and 2 more rows)\n"
+}
+
+test "a book, by chapter in reading order" {
+    let d = zip_of([
+        ("META-INF/container.xml", r#"<rootfile full-path="O/c.opf"/>"#),
+        ("O/c.opf", r#"<dc:title>Book</dc:title><item id="a" href="a%20b.xhtml"/><item id="z" href="z.xhtml"/><itemref idref="z"/><itemref idref="a"/>"#),
+        ("O/a b.xhtml", "<ul><li><p>item</p></li></ul><table><tr><td>1</td><td>2</td></tr></table>"),
+        ("O/z.xhtml", "<head><title>no</title></head><h2>One</h2>\n<p>It\n was <b>dark</b>&nbsp;&mdash; &x;</p>"),
+    ])
+    assert read("a.epub", d) == "title: Book\n--- O/z.xhtml ---\n## One\nIt was dark\u{A0}— &x;\n--- O/a b.xhtml ---\n- item\n| 1 | 2 |\n"
+}
+
+test "an archive is its entries by name" {
+    let d = zip_of([("b.txt", "hello"), ("a/", ""), ("a/x\x1b[31m", "")])
+    assert read("a.zip", d) == "a/\na/x\u{FFFD}[31m  0  00000000\nb.txt  5  3610a686\n"
+    // A document that is none is still an archive.
+    assert read("a.docx", d) == read("a.zip", d)
+    assert as_text("a.zip", d[..d.len() - 30]) is .None
+    // What was put before it does not matter.
+    assert read("a.zip", joined(b"#!/bin/sh\n", d)) == read("a.zip", d)
+}
+
+fn put(mut d: Vec<u8>, at: u64, s: str) { for i in 0..s.len() { d[at + i] = s.byte(i) } }
+
+fn tar_entry(name: str, kind: u8, link: str, body: str) -> Vec<u8> {
+    let head: Vec<u8> = Vec.filled(512, 0)
+    put(mut head, 0, name)
+    put(mut head, 124, "0000000000${body.len()}")
+    put(mut head, 157, link)
+    put(mut head, 257, "ustar")
+    head[156] = kind
+    head.push_str(body)
+    while head.len() % 512 != 0 { head.push(0) }
+    head
+}
+
+test "tar and gzip" {
+    let d = joined(tar_entry("b", '0', "", "hello"), tar_entry("a", '2', "b", ""))
+    assert read("a.tar", d) == "a → b\nb  5  3610a686\n"
+    assert read("a.tgz", std.compress.gzip.compress(d)) == read("a.tar", d)
+    let two = joined(std.compress.gzip.compress(b"one\n"), std.compress.gzip.compress(b"two\n"))
+    assert read("a.json.gz", two) == "one\ntwo\n"
+    assert read("a.gz", std.compress.gzip.compress(b"\0\0")) == "contents  2  41d912ff\n"
+    let whole = std.compress.gzip.compress(b"a longer text that is cut in the middle of it")
+    assert read("a.gz", whole[..whole.len() - 20]).ends_with("… the rest is not shown\n")
+}
+
+/// A page of a database: its cells from the end, and where they are at the start.
+fn page_of(kind: u8, first: bool, cells: [Vec<u8>]) -> Vec<u8> {
+    let page: Vec<u8> = Vec.filled(512, 0)
+    let at: u64 = if first { 100 } else { 0 }
+    page[at] = kind
+    page[at + 4] = cells.len().to_u8()
+    let end: u64 = 512
+    for i in 0..cells.len() {
+        end -= cells[i].len()
+        for j in 0..cells[i].len() { page[end + j] = cells[i][j] }
+        let slot = at + (if kind == 5 { 12 } else { 8 }) + i * 2
+        page[slot] = (end / 256).to_u8()
+        page[slot + 1] = (end % 256).to_u8()
+    }
+    page
+}
+
+/// A database with the page `rows` as its only table.
+fn database(rows: Vec<u8>) -> Vec<u8> {
+    let sql = "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT, n)"
+    let record = std.bytes.Bytes.new()
+    record.push_bytes(b"\x06\x17\x0f\x0f\x01\x75")
+    record.push_str("tablett")
+    record.push_byte(2)
+    record.push_str(sql)
+    let cell = joined([record.len().to_u8(), 1], record)
+    let first = page_of(13, true, [cell])
+    for i in 0..16u64 { first[i] = b"SQLite format 3\0"[i] }
+    first[16] = 2
+    first[59] = 1
+    joined(first, rows)
+}
+
+test "a database: schema, rows, count" {
+    let rows = page_of(13, false, [b"\x08\x01\x04\0\x13\x01Bob\xFE".to_vec(), b"\x05\x05\x04\0\x0F\x0Cz".to_vec()])
+    let said = read("a.db", database(rows))
+    assert said == "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT, n)\n\n# t\nid | name | n\n1 | Bob | -2\n5 | z | x''\n2 rows\n"
+}
+
+test "a database whose pages lead to themselves ends" {
+    let rows = page_of(5, false, [b"\0\0\0\x02\x01".to_vec(), b"\0\0\0\x01\x01".to_vec()])
+    rows[11] = 2
+    assert read("a.db", database(rows)).ends_with("0 rows\n")
+}
+
+test "the columns of a table" {
+    assert columns_of("create table t(\"a, b\" int, -- one, two\n c decimal(3,2), id INTEGER, primary key(\"id\" autoincrement))") == ("a, b | c | id", Option.Some(2))
+    assert columns_of("create table t(a integer, b, primary key(a, b)") == ("a | b", Option.None)
+    for bad in ["(", "(--", "(-,-,-\n", "('", "(a '", "(primary key", "(primary key(", "(a, primary key(\"", "(\"", "())", "(-- primary key"] { let _ = columns_of(bad) }
+    assert columns_of("create virtual table t") == ("", Option.None)
+}
+
+/// A property list of these values, the first one on top.
+fn plist_of(values: [Vec<u8>]) -> Vec<u8> {
+    let out = b"bplist00".to_vec()
+    let places: Vec<u8> = []
+    for v in values {
+        places.push(out.len().to_u8())
+        out.push_bytes(v)
+    }
+    let table = out.len().to_u8()
+    out.push_bytes(places)
+    out.push_bytes(b"\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0")
+    out.push(values.len().to_u8())
+    out.push_bytes(b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0")
+    out.push(table)
+    out
+}
+
+test "a property list, keys in order, and one that holds itself" {
+    let d = plist_of([b"\xD2\x02\x01\x03\x04".to_vec(), b"\x51a".to_vec(), b"\x51b".to_vec(), b"\x13\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFE".to_vec(), b"\xA2\x05\x06".to_vec(), b"\x09".to_vec(), b"\x62\0\xe9\0!".to_vec()])
+    assert read("a.plist", d) == "a:\n  - true\n  - é!\nb: -2\n"
+    let loops = read("a.plist", plist_of([b"\xAE\0\0\0\0\0\0\0\0\0\0\0\0\0\0".to_vec()]))
+    assert loops.len() < MAX_TEXT + 100 && loops.ends_with("… the rest is not shown\n")
+}
+
+test "rich text" {
+    let d = b"{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}\\pard It\\rquote s caf\\'e9 \\u8364?\\par {\\*\\hid x}\\{b\\}\\par}"
+    assert read("a.rtf", d) == "It’s café €\n{b}\n"
+}
+
+test "what is too much is cut, and said" {
+    let long = std.bytes.Bytes.new()
+    for _ in 0..50000 { long.push_str("<w:p><w:t>éééééééééééééééééééééééééééééé</w:t></w:p>") }
+    let said = read("a.docx", zip_of([("word/document.xml", long.to_str()?)]))
+    assert said.len() < MAX_TEXT + 100 && said.ends_with("… the rest is not shown\n")
+    let deep = read("a.rtf", joined(b"{\\rtf", Vec.filled<u8>(20000, 123)))
+    assert deep == "… the rest is not shown\n"
+}
+
+test "tags that lie" {
+    for bad in ["<", "<a", "<a b", "<a b=", "<a b='", "</", "<!--", "<![CDATA[", "<!DOCTYPE [", "<?", "<w:p><w:pPr", "<w:t>&#x110000;&#;&amp", "<a =\"\"/><a b=c d>"] {
+        let _ = read("a.docx", zip_of([("word/document.xml", bad.clone())]))
+        let _ = read("a.odt", zip_of([("content.xml", bad.clone())]))
+        let _ = read("a.ods", zip_of([("content.xml", bad.clone())]))
+    }
+    assert read("a.docx", zip_of([("word/document.xml", "<w:p><w:t>&lol;&#xD800;&#27;</w:t></w:p>")])) == "&lol;&#xD800;\u{FFFD}\n"
+}
+
+fn be(numbers: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in numbers { out.push_u16_be(n.to_u16()) }
+    out
+}
+
+/// The tables every font has. All characters from the blank to `~` lead to glyph 1.
+fn common_tables() -> Vec<(u64, Vec<u8>)> {
+    let head: Vec<u8> = Vec.filled(54, 0)
+    head[19] = 100
+    let hhea: Vec<u8> = Vec.filled(36, 0)
+    hhea[35] = 1
+    let map = be([0, 1, 3, 1, 0, 12, 6, 200, 0, 32, 95])
+    for _ in 0..95 { map.push_bytes(b"\0\x01") }
+    let name = be([0, 2, 30, 3, 1, 0x409, 1, 4, 0, 3, 1, 0x409, 5, 2, 4])
+    name.push_bytes(b"\0T\0i\0\x31")
+    [(HEAD, head), (HHEA, hhea), (HMTX, be([120, 0])), (MAXP, be([0, 1, 3])), (CMAP, map), (NAME, name)]
+}
+
+fn font_of(more: [(u64, Vec<u8>)]) -> Vec<u8> {
+    let tables = common_tables()
+    for (tag, d) in more { tables.push((tag, d.clone())) }
+    let out = be([1, 0, tables.len(), 0, 0, 0])
+    let at = 12 + tables.len() * 16
+    for (tag, d) in tables {
+        for n in [tag, 0, at, d.len()] { out.push_u32_be(n.to_u32()) }
+        at += d.len()
+    }
+    for (_, d) in tables { out.push_bytes(d) }
+    out
+}
+
+/// A triangle, written as `glyf` has it.
+const TRIANGLE: [u8; 24] = b"\0\x01\0\0\0\0\0\0\0\0\0\x02\0\0\x31\x33\x35\x64\x64\0\0\0\0\0"
+
+fn draws(font: [u8]) -> bool {
+    let s = specimen(font) ?? { return false }
+    let drawn = svg.render(std.bytes.of_str(s.svg.replace(INK, "#ff0000")), 500, 0) ?? { return false }
+    let red: u64 = 0
+    for i in 0..drawn.pixels.len() / 4 { if drawn.pixels[i * 4] == 255 && drawn.pixels[i * 4 + 3] == 255 { red += 1 } }
+    s.family == "Ti" && s.version == "1" && s.glyphs == 3 && red > 500
+}
+
+test "TrueType: a triangle, and glyphs made of glyphs" {
+    let glyf = TRIANGLE.to_vec()
+    // Glyph 1 twice.
+    glyf.push_bytes(b"\xFF\xFF\0\0\0\0\0\0\0\0\0\x22\0\x01\x01\x01\0\x02\0\x01\x01\x01")
+    assert draws(font_of([(GLYF, glyf.clone()), (LOCA, be([0, 0, 12, 23]))]))
+    let turned = font_of([(GLYF, glyf), (LOCA, be([0, 12, 23, 23]))])
+    let s = specimen(turned) ?? { return assert false }
+    assert !s.svg.contains("M")
+    for n in 0..turned.len() { let _ = specimen(turned[..n]) }
+}
+
+test "curves of CFF, and a program that calls itself" {
+    // Name, dictionary, strings and shared programs, then the glyphs.
+    let start = b"\x01\0\x04\x01\0\x01\x01\x01\x02T\0\x01\x01\x01\x05\x1c\0\x20\x11".to_vec()
+    // An index of none is two bytes: strings, and here one shared program that calls itself.
+    start.push_bytes(b"\0\0\0\x01\x01\x01\x03\x20\x1d")
+    while start.len() < 32 { start.push(0) }
+    let triangle = b"\x8b\x8b\x15\xef\x06\xef\x07\x0e"
+    let glyphs = b"\0\x03\x01\x01\x01\x09\x0b".to_vec()
+    glyphs.push_bytes(triangle)
+    glyphs.push_bytes(b"\x20\x1d")
+    assert draws(font_of([(CFF, joined(start, glyphs))]))
+}
+
+test "WOFF 2, its outlines in streams" {
+    // One triangle: no glyph, a triangle, no glyph.
+    let glyf = be([0, 0, 3, 0, 0, 6, 0, 1, 0, 3, 0, 4, 0, 0, 0, 4, 0, 0, 0, 1, 0])
+    glyf.push(3)
+    glyf.push_bytes(b"\0\x0B\x01")
+    glyf.push_bytes(b"\0\x64\x64\0\0\0\0\0")
+    let data: Vec<u8> = []
+    let directory: Vec<u8> = []
+    let numbers: [u8; 6] = [1, 2, 3, 4, 0, 5]
+    let tables = common_tables()
+    for i in 0..tables.len() {
+        let size = tables[i].1.len()
+        directory.push(numbers[i])
+        if size > 127 { directory.push((128 + size / 128).to_u8()) }
+        directory.push((size % 128).to_u8())
+        data.push_bytes(tables[i].1)
+    }
+    directory.push_bytes([10, 0, glyf.len().to_u8(), 11, 0, 0])
+    data.push_bytes(glyf)
+    // Brotli with everything in one piece that is not compressed.
+    let packed: Vec<u8> = []
+    packed.push_u24_le(((data.len() - 1) * 16 + 0x100000).to_u32())
+    packed.push_bytes(data)
+    packed.push(3)
+    let out = b"wOF2\0\x01\0\0\0\0\0\0\0\x08\0\0\0\0\0\0".to_vec()
+    out.push_u32_be(packed.len().to_u32())
+    while out.len() < 48 { out.push(0) }
+    out.push_bytes(directory)
+    out.push_bytes(packed)
+    assert draws(out)
+    for n in 0..out.len() { let _ = specimen(out[..n]) }
+}
+
+test "no font" {
+    assert is_font("a/B.TTF") && is_font("x.woff2") && !is_font("ttf") && !is_font("a.txt")
+    for bad in ["", "OTTO", "wOFF", "wOF2", "ttcf", "\0\x01\0\0\0\x09"] { assert specimen(std.bytes.of_str(bad)) is .None }
+}
