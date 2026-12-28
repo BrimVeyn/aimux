@@ -90,7 +90,9 @@ priv fn cannot_take(t: aimux.state.Tab, name: str) -> Option<str> {
     if is_elsewhere(t.command) { return .Some("$name runs on another machine, which does not have the file") }
     if t.screen is .Some(s) {
         // The program's own screen, wherever the view is.
-        let lines: Vec<str> = if s.tail is .Some(tail) { [l.text() for l in tail] } else { [l.text() for l in s.lines] }
+        let lines: Vec<str> = if s.viewport_y != s.base_y && s.tail is .Some(tail) { [l.text() for l in tail] } else { [l.text() for l in s.lines] }
+        // A question near the top of a screen with nothing below it is at the end too.
+        while lines.len() > 0 && lines[lines.len() - 1].trim() == "" { lines.try_remove(lines.len() - 1) }
         let last = if lines.len() > 0 { lines[lines.len() - 1].trim_start() } else { "" }
         let look = aimux.status.Look { lines, last_line: .Some(last) }
         // An answer to a question is typed too: a path must not become one.

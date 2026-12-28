@@ -37,7 +37,7 @@ pub fn Line.text(l: Line) -> str {
 @derive(Eq, Show)
 pub struct Screen {
     pub lines: Vec<Line> = [],
-    /// The bottom rows of the live screen, sent when the view is scrolled away from them.
+    /// The bottom rows of the live screen, which count when the view is scrolled away from them.
     pub tail: Option<Vec<Line>> = .None,
     /// The view is at the bottom when these two are equal.
     pub viewport_y: i64 = 0,
