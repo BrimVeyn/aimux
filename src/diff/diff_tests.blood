@@ -227,3 +227,27 @@ test "everything is staged at once, and a whole folder is one row" {
     m.move_all { f => if f.section == "staged" { .None } else { .Some("staged") } }
     assert m.files.len() == 2 && !(m.files.any { f => f.section != "staged" }) && m.totals.lookup_str("staged") == .Some(2)
 }
+
+test "two long documents that differ in a few places are told apart there only" {
+    let a: Vec<str> = []
+    let b: Vec<str> = []
+    for i in 0..5000u64 {
+        a.push("line ${i % 700}")
+        if i == 40 || i == 4990 { b.push("changed $i"); continue }
+        if i == 2000 { continue }
+        if i == 3000 { b.push("added") }
+        b.push("line ${i % 700}")
+    }
+    let steps = script(a, b)
+    let (x, y): (Vec<str>, Vec<str>) = ([], [])
+    for s in steps {
+        if s.op != .Add { x.push(a[s.a].clone()) }
+        if s.op != .Del { y.push(b[s.b].clone()) }
+        if s.op == .Same { assert a[s.a] == b[s.b] }
+    }
+    assert x == a && y == b
+    assert (steps.filter { s => s.op != .Same }).len() == 6
+    // A removal comes before what replaces it.
+    let at = steps.find_index({ s => s.op != .Same }) ?? 0
+    assert steps[at] == Step { op: .Del, a: 40 } && steps[at + 1] == Step { op: .Add, b: 40 }
+}

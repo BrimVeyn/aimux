@@ -12,6 +12,10 @@ pub struct Step { pub op: Op, pub a: u64 = 0, pub b: u64 = 0 }
 /// is 16 MB at that size.
 const MAX_PAIRS: u64 = 4000000
 
+/// From so many pairs on it is quicker to look for a few edits first, and up to how many.
+const MANY_PAIRS: u64 = 250000
+const FEW_EDITS: i64 = 1000
+
 /// Deletions come before additions within a changed run. The common start and end are set aside first:
 /// an edit touches a few places in the middle, and only those pay for the table.
 pub fn script(a: Vec<str>, b: Vec<str>) -> Vec<Step> {
@@ -27,7 +31,16 @@ pub fn script(a: Vec<str>, b: Vec<str>) -> Vec<Step> {
     for i in 0..start { out.push(Step { op: .Same, a: i, b: i }) }
     let n = end_a - start
     let m = end_b - start
-    if n * m > MAX_PAIRS {
+    let quick: Option<Vec<Step>> = if n * m > MANY_PAIRS { few_edits(a, b, start, n.to_i64(), m.to_i64()) } else { .None }
+    if quick is .Some(steps) {
+        let adds: Vec<Step> = []
+        for s in steps {
+            if s.op == .Add { adds.push(s); continue }
+            if s.op == .Same { out.append_copy(adds); adds.clear() }
+            out.push(s)
+        }
+        out.append_copy(adds)
+    } else if n * m > MAX_PAIRS {
         for i in 0..n { out.push(Step { op: .Del, a: start + i }) }
         for j in 0..m { out.push(Step { op: .Add, b: start + j }) }
     } else {
@@ -67,6 +80,53 @@ pub fn script(a: Vec<str>, b: Vec<str>) -> Vec<Step> {
     for k in 0..a.len() - end_a { out.push(Step { op: .Same, a: end_a + k, b: end_b + k }) }
     out
 }
+
+/// The fewest edits between two long sequences that are nearly the same, by Myers: `reach[k]` is how far down `a` one gets
+/// on the diagonal `k` with so many edits. `None` when it takes more than a few.
+priv fn few_edits(a: Vec<str>, b: Vec<str>, start: u64, n: i64, m: i64) -> Option<Vec<Step>> {
+    let reach: Vec<i64> = Vec.filled((2 * FEW_EDITS + 3).to_u64(), 0)
+    let zero = FEW_EDITS + 1
+    // What `reach` was after each number of edits, from its diagonal `-d` to `d`.
+    let trail: Vec<Vec<i64>> = []
+    let found = false
+    for d in 0..FEW_EDITS + 1 {
+        let k = 0 - d
+        while k <= d && !found {
+            let (left, right) = (reach[(zero + k - 1).to_u64()], reach[(zero + k + 1).to_u64()])
+            let x: i64 = if d == 0 { 0 } else if k == 0 - d || k != d && left < right { right } else { left + 1 }
+            while x < n && x - k < m && a[start + x.to_u64()] == b[start + (x - k).to_u64()] { x += 1 }
+            reach[(zero + k).to_u64()] = x
+            found = x >= n && x - k >= m
+            k += 2
+        }
+        trail.push(reach.view_of()[(zero - d).to_u64()..(zero + d + 1).to_u64()].to_vec())
+        if found { break }
+    }
+    if !found { return .None }
+    let back: Vec<Step> = []
+    let (x, y) = (n, m)
+    let d = trail.len().to_i64() - 1
+    while d >= 0 {
+        let (from_x, from_y): (i64, i64) = if d == 0 { (0, 0) } else {
+            let k = x - y
+            let (left, right) = (reached(trail[(d - 1).to_u64()], d - 1, k - 1), reached(trail[(d - 1).to_u64()], d - 1, k + 1))
+            if k == 0 - d || k != d && left < right { (right, right - k - 1) } else { (left, left - k + 1) }
+        }
+        while x > from_x && y > from_y {
+            x -= 1
+            y -= 1
+            back.push(Step { op: .Same, a: start + x.to_u64(), b: start + y.to_u64() })
+        }
+        if d > 0 { back.push(if x == from_x { Step { op: .Add, b: start + from_y.to_u64() } } else { Step { op: .Del, a: start + from_x.to_u64() } }) }
+        x = from_x
+        y = from_y
+        d -= 1
+    }
+    back.reverse()
+    .Some(back)
+}
+
+priv fn reached(was: Vec<i64>, d: i64, k: i64) -> i64 { if k < 0 - d || k > d { -1 } else { was[(k + d).to_u64()] } }
 
 /// Text cut where a change may start: words, runs of blanks, and marks one by one, so that an added
 /// comma is a comma and not the word it hangs off.
