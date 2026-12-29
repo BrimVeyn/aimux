@@ -162,11 +162,12 @@ priv fn Ui.link_in(mut u: Ui, i: u64, width: i64, at: aimux.input.Cell) -> Optio
     let out: Option<Linked> = .None
     let settled = false
     for m in strip.marks() {
-        if settled || n < m.from || n >= m.to { continue }
+        if n < m.from || n >= m.to { continue }
+        // What comes after one that has to wait is asked in the same go.
         match u.settle(bases, m) {
             .No => {}
             .Wait => settled = true,
-            .Yes { aim } => { settled = true; out = .Some(Linked { aim: aim.clone(), sure: m.sure, spans: strip.spans(m.from, m.to) }) }
+            .Yes { aim } => if !settled { settled = true; out = .Some(Linked { aim: aim.clone(), sure: m.sure, spans: strip.spans(m.from, m.to) }) }
         }
     }
     u.ask_links()

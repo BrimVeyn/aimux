@@ -15,7 +15,8 @@ a click would open it.
 - Paths that exist: absolute, from `~`, or relative. Relative ones are looked for where the tab's
   program is working, then in the workspace, then at the root of the repository. A line may follow:
   `src/app.ts:12:5`, `src/app.ts(12,5)`, `notes.md#L12`.
-- Paths with spaces, when they stand between quotes or backticks, or in a Markdown link.
+- Paths with spaces, when they start with `/` or `~/`, stand between quotes or backticks, are shown in a
+  colour of their own, or are in a Markdown link. They may be folded over several lines.
 
 ## With the mouse
 

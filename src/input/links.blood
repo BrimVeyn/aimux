@@ -36,6 +36,7 @@ pub struct Strip {
     /// Where each one is.
     pub at: Vec<Cell> = [],
     priv links: Vec<str> = [],
+    priv inks: Vec<aimux.ipc.Color> = [],
     /// Where a program that folds its own lines may have folded this one.
     priv folds: Vec<u64> = [],
 }
@@ -45,6 +46,8 @@ const MARGIN: u64 = 6
 const MAX_ROWS: u64 = 12
 const MAX_PATH: u64 = 1024
 const MAX_QUOTED: u64 = 300
+/// How many words a bare path with spaces may go on for: each one is a question to the disk.
+const MAX_WORDS: u64 = 16
 
 priv fn scalar(g: str) -> u32 { if g.len() == 0 { 32 } else { std.text.scalar_at(g, 0) } }
 
@@ -63,15 +66,15 @@ priv fn is_word(g: str) -> bool {
 
 priv fn is_prose(g: str) -> bool { g == "." || g == "," || g == ";" || g == ":" || g == "!" || g == "?" || g == "*" }
 
-/// The text of a row, its blank end left out: each glyph with its column and its link.
-priv fn row_of(line: aimux.ipc.Line) -> Vec<(str, i64, str)> {
-    let out: Vec<(str, i64, str)> = []
+/// The text of a row, its blank end left out: each glyph with its column, its link and its colour.
+priv fn row_of(line: aimux.ipc.Line) -> Vec<(str, i64, str, aimux.ipc.Color)> {
+    let out: Vec<(str, i64, str, aimux.ipc.Color)> = []
     let end: u64 = 0
     let col: i64 = 0
     for s in line.spans {
         let url = s.link.clone() ?? ""
         for g in cells(aimux.ipc.Line { spans: [aimux.ipc.Span { text: s.text.clone() }] }) {
-            if g != "" { out.push((g.clone(), col, url.clone())) }
+            if g != "" { out.push((g.clone(), col, url.clone(), s.fg)) }
             if g.trim().len() > 0 { end = out.len() }
             col += 1
         }
@@ -86,12 +89,12 @@ pub fn strip_at(lines: Vec<aimux.ipc.Line>, row: u64, width: u64) -> Strip {
     let out = Strip {}
     if row >= lines.len() { return out }
     let first = row
-    while first > 0 && row - first < MAX_ROWS && (lines[first].wrapped || may_fold(lines, first - 1, width)) { first -= 1 }
+    while first > 0 && row - first < MAX_ROWS && (lines[first].wrapped || goes_below(lines, first - 1, width)) { first -= 1 }
     let last = row
-    while last + 1 < lines.len() && last - row < MAX_ROWS && (lines[last + 1].wrapped || may_fold(lines, last, width)) { last += 1 }
+    while last + 1 < lines.len() && last - row < MAX_ROWS && (lines[last + 1].wrapped || goes_below(lines, last, width)) { last += 1 }
     for r in first..last + 1 {
         let started = !(r > first && !lines[r].wrapped)
-        for (g, col, link) in row_of(lines[r]) {
+        for (g, col, link, ink) in row_of(lines[r]) {
             if !started {
                 if g.trim().len() == 0 { continue }
                 started = true
@@ -100,6 +103,7 @@ pub fn strip_at(lines: Vec<aimux.ipc.Line>, row: u64, width: u64) -> Strip {
             out.glyphs.push(g.clone())
             out.at.push(Cell { row: r.to_i64(), col })
             out.links.push(link.clone())
+            out.inks.push(ink)
         }
     }
     out
@@ -110,15 +114,67 @@ priv fn may_fold(lines: Vec<aimux.ipc.Line>, row: u64, width: u64) -> bool {
     if row + 1 >= lines.len() { return false }
     let here = row_of(lines[row])
     if here.len() == 0 { return false }
-    let (tail, col, _) = here[here.len() - 1].clone()
+    let (tail, col, _, _) = here[here.len() - 1].clone()
     if col.to_u64() + MARGIN < width || is_stop(tail) { return false }
     // Only what looks like an address or a path is worth following.
     let i = here.len()
     let slash = false
     while i > 0 && !is_stop(here[i - 1].0) { i -= 1; if here[i].0 == "/" { slash = true } }
     if !slash { return false }
-    for (g, _, _) in row_of(lines[row + 1]) { if g.trim().len() > 0 { return !is_stop(g) } }
+    for (g, _, _, _) in row_of(lines[row + 1]) { if g.trim().len() > 0 { return !is_stop(g) } }
     false
+}
+
+priv fn goes_below(lines: Vec<aimux.ipc.Line>, row: u64, width: u64) -> bool { may_fold(lines, row, width) || may_wrap(lines, row, width) }
+
+/// Whether a path with spaces may go on in the next row: the program folded the text at a space, as the next word had
+/// no room left.
+priv fn may_wrap(lines: Vec<aimux.ipc.Line>, row: u64, width: u64) -> bool {
+    if row + 1 >= lines.len() || !path_open(lines, row) { return false }
+    let here = row_of(lines[row])
+    let end = here[here.len() - 1].1.to_u64() + 1
+    let word: u64 = 0
+    let first = ""
+    for (g, _, _, _) in row_of(lines[row + 1]) {
+        if g.trim().len() == 0 { if word > 0 { break } else { continue } }
+        if word == 0 { if is_stop(g) { return false }; first = g.clone() }
+        word += std.num.max(1, std.text.grapheme_width(g))
+    }
+    // A dash or a star on its own begins the next item of a list.
+    if word == 0 || word == 1 && (first == "-" || first == "*" || first == "+") { return false }
+    end + 1 + word + MARGIN > width
+}
+
+/// Whether a row ends inside what may be a path with spaces, which may have begun a few rows above.
+priv fn path_open(lines: Vec<aimux.ipc.Line>, row: u64) -> bool {
+    let r = row
+    for _ in 0..4u64 {
+        let here = row_of(lines[r])
+        if here.len() == 0 { return false }
+        let ink = here[here.len() - 1].3
+        let i = here.len()
+        let inked = !(ink is .Default)
+        while i > 0 {
+            i -= 1
+            let g = here[i].0.clone()
+            if here[i].3 != ink { inked = false }
+            if inked && g == "/" { return true }
+            if ends_path(g) { return false }
+            if g == "/" && (i == 0 || opens_path(here[i - 1].0) || here[i - 1].0 == "~" && (i == 1 || opens_path(here[i - 2].0))) { return true }
+        }
+        if r == 0 { return false }
+        r -= 1
+    }
+    false
+}
+
+/// Whether a bare path may begin after this glyph.
+priv fn opens_path(g: str) -> bool { is_stop(g) && !is_quote(g) || "([{=:,;".contains(g) }
+priv fn is_quote(g: str) -> bool { g == "`" || g == "\"" || g == "'" || g == "“" || g == "«" || g == "‘" }
+/// No path goes on over these, quoted or drawn around it.
+priv fn ends_path(g: str) -> bool {
+    let c = scalar(g)
+    g == "`" || g == "\"" || g == "<" || g == ">" || g == "|" || c >= 0x2190 && c <= 0x2bff
 }
 
 /// The glyph drawn over a cell.
@@ -191,6 +247,8 @@ pub fn Strip.marks(s: Strip) -> Vec<Mark> {
     s.markdown(mut sure, mut maybe)
     s.addresses(mut sure)
     s.quoted(mut maybe)
+    s.inked(mut maybe)
+    s.spaced(mut maybe)
     s.words(mut maybe)
     for m in maybe { sure.push(m.clone()) }
     sure
@@ -278,6 +336,82 @@ priv fn Strip.quoted(s: Strip, mut out: Vec<Mark>) {
                 if places.len() > 0 { out.push(Mark { from: f + 1, to: i, aim: .File { host: "", places } }) }
             }
             if g == open { from = .Some(i) }
+        }
+    }
+}
+
+/// What a stretch may name: a fold in it may have taken the place of a space.
+priv fn Strip.named(s: Strip, from: u64, to: u64) -> Vec<Place> {
+    let folds: Vec<u64> = []
+    for f in s.folds { if f > from && f < to { folds.push(f) } }
+    let texts: Vec<str> = [""]
+    let at = from
+    // Every way to read the first folds, and a space in the others.
+    for k in 0..folds.len() {
+        let part = s.text(at, folds[k])
+        at = folds[k]
+        let more: Vec<str> = []
+        if k < 3 { for t in texts { more.push("$t$part") } }
+        for t in texts { more.push("$t$part ") }
+        texts = move more
+    }
+    let last = s.text(at, to)
+    let out: Vec<Place> = []
+    for t in texts { for p in places_of("$t$last") { out.push(p.clone()) } }
+    out
+}
+
+/// Paths in a colour of their own, which may hold spaces: how an assistant shows what it wrote between backticks.
+priv fn Strip.inked(s: Strip, mut out: Vec<Mark>) {
+    let n = s.glyphs.len()
+    let i: u64 = 0
+    while i < n {
+        let from = i
+        let ink = s.inks[i]
+        let (slash, gap) = (false, false)
+        while i < n && s.inks[i] == ink {
+            if s.glyphs[i] == "/" { slash = true }
+            if is_stop(s.glyphs[i]) || i > from && s.folds.contains(i) { gap = true }
+            i += 1
+        }
+        let to = i
+        while to > from && s.glyphs[to - 1].trim().len() == 0 { to -= 1 }
+        while from < to && s.glyphs[from].trim().len() == 0 { from += 1 }
+        if ink is .Default || !slash || !gap || to - from > MAX_QUOTED { continue }
+        let places = s.named(from, to)
+        if places.len() > 0 { out.push(Mark { from, to, aim: .File { host: "", places } }) }
+    }
+}
+
+/// Whole paths with spaces and nothing around them. Where one ends only the disk can tell: the longest is tried first.
+priv fn Strip.spaced(s: Strip, mut out: Vec<Mark>) {
+    let n = s.glyphs.len()
+    for from in 0..n {
+        if from > 0 && !opens_path(s.glyphs[from - 1]) && !s.folds.contains(from) { continue }
+        if !s.starts(from, "/") && !s.starts(from, "~/") { continue }
+        let ends: Vec<u64> = []
+        let gap = false
+        let words: u64 = 0
+        let k = from
+        while k <= n && k - from <= MAX_QUOTED && words < MAX_WORDS {
+            let blank = k < n && s.glyphs[k].trim().len() == 0
+            let over = k == n || ends_path(s.glyphs[k]) || blank && k + 1 < n && s.glyphs[k + 1].trim().len() == 0
+            let fold = k < n && k > from && s.folds.contains(k)
+            if over || fold || is_stop(s.glyphs[k]) || "()[]{},;".contains(s.glyphs[k]) {
+                let end = s.trim(from, k)
+                // Up to the first gap it is a word like any other.
+                if gap && end > from && !ends.contains(end) { ends.push(end) }
+                words += 1
+                if over { break }
+                if fold || is_stop(s.glyphs[k]) { gap = true }
+            }
+            k += 1
+        }
+        let j = ends.len()
+        while j > 0 {
+            j -= 1
+            let places = s.named(from, ends[j])
+            if places.len() > 0 { out.push(Mark { from, to: ends[j], aim: .File { host: "", places } }) }
         }
     }
 }
