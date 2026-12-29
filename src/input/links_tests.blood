@@ -96,3 +96,37 @@ test "any text can be read" {
         let _ = aim_of(t)
     }
 }
+
+test "a path with spaces needs nothing around it" {
+    let film = "/Users/x/Captures/Enregistrement de l’écran 2026-12-28 à 22.43.43-compressed.mp4"
+    // Anywhere on it, at its end as at its start.
+    for col in [0i64, 20, 36, 42, 60, 79] { assert names(film, col).contains(film) }
+    assert names("in (~/My Files/a (1).pdf), and more", 12).contains("~/My Files/a (1).pdf")
+    assert names("see /x/my app.c:12:5: no", 10).contains("/x/my app.c") && names("from /a b/c to /d e/f.", 18).contains("/d e/f")
+    // Not over a frame, nor from one column of a table to the next.
+    assert !names("│ /x/a b │ c d", 4).contains("/x/a b │ c d") && names("│ /x/a b │ c d", 4).contains("/x/a b")
+    assert !names("/x/a b  c", 2).contains("/x/a b  c")
+    // A relative one shows by its colour.
+    let blue = aimux.ipc.Span { text: "docs/Mon été.md", fg: .Indexed { index: 4 } }
+    let l = aimux.ipc.Line { spans: [aimux.ipc.Span { text: "see " }, blue, aimux.ipc.Span { text: " now" }] }
+    assert seen([l], 0, 14, 80) == "[docs/Mon été.md]"
+}
+
+/// Everything the text at a place may name.
+priv fn all_names(lines: Vec<aimux.ipc.Line>, r: i64, col: i64, width: u64) -> Vec<str> {
+    let s = strip_at(lines, r.to_u64(), width)
+    let out: Vec<str> = []
+    let i = s.index(Cell { row: r, col }) ?? 0
+    for m in s.marks() { if i >= m.from && i < m.to && m.aim is .File { places, .. } { for p in places { out.push(p.path.clone()) } } }
+    out
+}
+
+test "a path with spaces may be folded at one of them" {
+    let own: Vec<aimux.ipc.Line> = [row("  /x/Captures/Enregistrement"), row("  de l’écran 2026-12-28 à"), row("  22.43.43.mp4 is ready")]
+    let whole = "/x/Captures/Enregistrement de l’écran 2026-12-28 à 22.43.43.mp4"
+    for r in 0..3i64 { assert all_names(own, r, 5, 32).contains(whole) }
+    // With room left for the next word the program ended the line itself.
+    assert !all_names(own, 0, 5, 80).contains(whole)
+    let list: Vec<aimux.ipc.Line> = [row("- /x/Captures/one file"), row("- /x/Captures/two files")]
+    assert strip_at(list, 0, 24).glyphs.len() == 22
+}
