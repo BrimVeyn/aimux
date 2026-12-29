@@ -67,7 +67,8 @@ later, in the project you had open last.
 1. In the picker, press `Enter` on **Create new project**.
 2. Type part of the name of a repository. aimux looks for them under your home directory. `Enter` takes the one
    selected and proposes its name; `Enter` again creates the project.
-3. Press `Ctrl+N` and choose what to start: Claude, Codex, OpenCode, Grok, Kimi, Antigravity or a terminal.
+3. Press `Ctrl+N` and choose what to start: Claude, Codex, OpenCode, Grok, Kimi, Antigravity, a terminal or a
+   [browser tab](guide/live-page.md#a-browser-tab).
 4. You are typing in it now. `Ctrl+Z` goes back to navigation, and `i` into the terminal again.
 5. `Ctrl+P` starts a second task beside it, in a [workspace](guide/workspaces.md) of its own.
 

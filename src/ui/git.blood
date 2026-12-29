@@ -593,7 +593,7 @@ priv fn Ui.send_change(mut u: Ui) {
     u.toast(.Success, "Change added to $title's prompt")
 }
 
-priv fn is_live_agent(t: aimux.state.Tab) -> bool { t.assistant != "terminal" && t.status is .Running }
+priv fn is_live_agent(t: aimux.state.Tab) -> bool { t.is_agent() && t.status is .Running }
 
 // The pull request ------------------------------------------------------------------------------
 

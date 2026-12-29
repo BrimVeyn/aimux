@@ -74,6 +74,7 @@ priv fn is_elsewhere(command: str) -> bool {
 
 pub fn Ui.tab_label(u: Ui, tab: str) -> str {
     let .Some(i) = u.app.tab_index(tab) else { return "" }
+    if u.app.tabs[i].site is .Some(_) { return "Browser" }
     for a in aimux.state.assistants(u.app.shell, u.app.custom_commands) { if a.id == u.app.tabs[i].assistant { return a.label.clone() } }
     u.app.tabs[i].assistant.clone()
 }
@@ -82,6 +83,7 @@ pub fn Ui.tab_label(u: Ui, tab: str) -> str {
 fn Ui.no_taker(u: Ui, tab: Option<str>) -> Option<str> {
     let at: Option<u64> = if tab is .Some(id) { u.app.tab_index(id) } else { .None }
     let .Some(i) = at else { return .Some("no assistant is open") }
+    if u.app.tabs[i].site is .Some(_) { return .Some("a browser tab is no assistant") }
     cannot_take(u.app.tabs[i], u.tab_label(u.app.tabs[i].id))
 }
 

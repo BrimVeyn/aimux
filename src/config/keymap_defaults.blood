@@ -2,7 +2,7 @@
 namespace aimux.keymaps
 
 /// Mode, keys, action, description, and whether it repeats while the leader is not pressed again.
-pub const DEFAULTS: [(str, str, str, str, bool); 412] = [
+pub const DEFAULTS: [(str, str, str, str, bool); 432] = [
     ("navigation", "<C-c>", "quit", "Quit", false),
     ("navigation", "<C-n>", "new-tab", "New tab", false),
     ("navigation", "<C-p>", "create-workspace-modal", "Create workspace", false),
@@ -206,26 +206,46 @@ pub const DEFAULTS: [(str, str, str, str, bool); 412] = [
     ("stats", "?", "help-modal stats", "Help", false),
     ("live-page", "<C-z>", "leave-live-page", "Leave the page", false),
     ("live-page", "<Leader>e", "point-live-page", "Point at an element", false),
-    ("live-page", "<Leader>W", "toggle-live-page", "Close the page", false),
+    ("live-page", "<Leader>W", "toggle-live-page", "Live page", false),
     ("live-page", "<Leader>r", "reload-live-page", "Reload", false),
     ("live-page", "<Leader>[", "live-page-back", "Back", false),
     ("live-page", "<Leader>a", "live-page-address", "Address", false),
     ("live-page", "<Leader>m", "live-page-width", "Width", false),
     ("live-page", "<Leader>o", "open-live-page-in-browser", "Open in the browser", false),
-    ("live-page", "<Leader>n", "switch-live-page-engine", "Other engine", false),
     ("live-page", "<Leader>h", "focus-pane left", "Focus left", false),
+    ("live-page", "<Leader>j", "focus-pane down", "Focus down", false),
+    ("live-page", "<Leader>k", "focus-pane up", "Focus up", false),
+    ("live-page", "<Leader>l", "focus-pane right", "Focus right", false),
+    ("live-page", "<Leader>|", "split-vertical", "Split vertical", false),
+    ("live-page", "<Leader>-", "split-horizontal", "Split horizontal", false),
+    ("live-page", "<Leader>q", "close-pane", "Close", false),
+    ("live-page", "<Leader>1", "switch-tab-by-index 1", "Tab 1", false),
+    ("live-page", "<Leader>2", "switch-tab-by-index 2", "Tab 2", false),
+    ("live-page", "<Leader>3", "switch-tab-by-index 3", "Tab 3", false),
+    ("live-page", "<Leader>4", "switch-tab-by-index 4", "Tab 4", false),
+    ("live-page", "<Leader>5", "switch-tab-by-index 5", "Tab 5", false),
+    ("live-page", "<Leader>6", "switch-tab-by-index 6", "Tab 6", false),
+    ("live-page", "<Leader>7", "switch-tab-by-index 7", "Tab 7", false),
+    ("live-page", "<Leader>8", "switch-tab-by-index 8", "Tab 8", false),
+    ("live-page", "<Leader>9", "switch-tab-by-index 9", "Tab 9", false),
     ("live-page.pointing", "<CR>", "live-page-pick", "Pick", false),
     ("live-page.pointing", "<Up>", "live-page-parent", "Its parent", false),
     ("live-page.pointing", "<Esc>", "stop-live-page-pointing", "Use the page", false),
     ("live-page.pointing", "<C-z>", "leave-live-page", "Leave the page", false),
     ("live-page.pointing", "<Leader>e", "stop-live-page-pointing", "Use the page", false),
-    ("live-page.pointing", "<Leader>W", "toggle-live-page", "Close the page", false),
+    ("live-page.pointing", "<Leader>W", "toggle-live-page", "Live page", false),
     ("modal.live-page-address", "<CR>", "confirm-live-page-address", "Go", false),
     ("modal.live-page-address", "<Esc>", "close-modal", "Cancel", false),
     ("modal.live-page-remark", "<CR>", "attach-live-page-remark", "Attach", false),
     ("modal.live-page-remark", "<S-CR>", "snippet-editor-newline", "Newline", false),
     ("modal.live-page-remark", "<C-CR>", "snippet-editor-newline", "Newline", false),
     ("modal.live-page-remark", "<Esc>", "close-modal", "Cancel", false),
+    ("modal.new-page", "<CR>", "open-browser-tab", "Open", false),
+    ("modal.new-page", "<Down>", "move-modal-selection 1", "Next", false),
+    ("modal.new-page", "<Up>", "move-modal-selection -1", "Previous", false),
+    ("modal.new-page", "<C-n>", "move-modal-selection 1", "", false),
+    ("modal.new-page", "<C-p>", "move-modal-selection -1", "", false),
+    ("modal.new-page", "<Esc>", "close-modal", "Cancel", false),
     ("modal.page-sizes", "<CR>", "take-page", "Capture", false),
     ("modal.page-sizes", "<Down>", "move-modal-selection 1", "Next server", false),
     ("modal.page-sizes", "<Up>", "move-modal-selection -1", "Previous server", false),
@@ -418,7 +438,7 @@ pub const DEFAULTS: [(str, str, str, str, bool); 412] = [
 ]
 
 /// Modes where a key nobody bound is typed into the field being edited.
-pub const PASSTHROUGH: [str; 25] = [
+pub const PASSTHROUGH: [str; 26] = [
     "modal.live-page-address",
     "modal.live-page-remark",
     "modal.picture.note",
@@ -429,6 +449,7 @@ pub const PASSTHROUGH: [str; 25] = [
     "modal.flash-jump",
     "modal.turn-review",
     "modal.page-sizes",
+    "modal.new-page",
     "modal.rename-tab",
     "modal.settings-search.filtering",
     "modal.setting-text",
@@ -448,7 +469,7 @@ pub const PASSTHROUGH: [str; 25] = [
 
 /// Every action a key can be bound to, and the arguments it takes: `integer`, `number`, `text`, `mode`,
 /// or the words to choose from. A `?` makes one optional.
-pub const ACTIONS: [(str, str); 202] = [
+pub const ACTIONS: [(str, str); 203] = [
     ("activate-settings-row", ""),
     ("adjust-settings-row", "integer"),
     ("approve-turn", ""),
@@ -553,10 +574,12 @@ pub const ACTIONS: [(str, str); 202] = [
     ("move-settings-selection", "integer"),
     ("move-stats-page", "integer"),
     ("move-tab", "integer"),
+    ("new-browser-tab", ""),
     ("new-tab", ""),
     ("next-picture-mark", "integer"),
     ("next-sidebar-item", ""),
     ("next-tab", ""),
+    ("open-browser-tab", ""),
     ("open-capture-file", ""),
     ("open-captures", ""),
     ("open-create-project-modal", ""),
@@ -623,7 +646,6 @@ pub const ACTIONS: [(str, str); 202] = [
     ("swap-pane", "left|right|up|down"),
     ("switch-create-workspace-field", ""),
     ("switch-field", ""),
-    ("switch-live-page-engine", ""),
     ("switch-project-by-index", "integer"),
     ("switch-tab-by-index", "integer"),
     ("take-capture", ""),

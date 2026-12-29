@@ -11,7 +11,7 @@ pub fn Lines.new() -> Lines { Lines { bytes: std.bytes.Bytes.new() } }
 
 pub fn Lines.next(mut l: Lines) -> Option<str> {
     let size = l.bytes.len()
-    while l.seen < size && l.bytes.view_of()[l.seen] != '\n' { l.seen += 1 }
+    l.seen = std.bytes.find_byte(l.bytes.view_of(), l.seen, size, '\n')
     if l.seen >= size { return .None }
     let text = std.text.from_utf8_lossy(l.bytes.view_of()[0..l.seen])
     l.bytes.consume(l.seen + 1)

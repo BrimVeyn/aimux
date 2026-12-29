@@ -26,6 +26,9 @@ test "a removed workspace leaves no tab, split or active tab behind" {
     assert !aimux.json.has(alone, "layoutTrees")
     assert !aimux.json.has(alone, "tabGroupMap")
     assert prune_workspace(v, "other") == v
+    let pages = std.json.Value.parse("{\"activeTabId\":\"p2\",\"tabs\":[],\"browserTabs\":[{\"id\":\"p1\",\"workspaceId\":\"w1\"},{\"id\":\"p2\",\"workspaceId\":\"w2\"}]}")?
+    let rest = prune_workspace(pages, "w2")
+    assert aimux.json.items(aimux.json.get(rest, "browserTabs")).len() == 1 && aimux.json.get_text(rest, "activeTabId") == .Some("p1")
 }
 
 test "unknown members survive, a bad record costs itself, and the original is kept" {

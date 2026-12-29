@@ -113,6 +113,7 @@ while asked=$(dd bs=65536 count=1 <&3 2>/dev/null | tr '\0' '\n') && [ -n "$aske
           event Inspector.targetCrashed '{}'
         fi
         ;;
+      *'"Browser.getWindowForTarget"'*) say "{\"id\":$id,\"result\":{\"windowId\":7}}" ;;
       *'"Browser.close"'*) exit 0 ;;
       *) say "{\"id\":$id,\"result\":{}}" ;;
     esac
@@ -122,9 +123,14 @@ LINES
 done
 BROWSER
 chmod +x "$root/bin/made-up-browser"
-order="{\"do\":\"open\",\"page\":\"w\",\"engine\":\"chrome\",\"program\":\"$root/bin/made-up-browser\",\"url\":\"http://localhost:5173/\",\"width\":400,\"height\":300,\"scale\":1,\"mostWidth\":400,\"mostHeight\":300}"
+order="{\"do\":\"open\",\"page\":\"w\",\"program\":\"$root/bin/made-up-browser\",\"url\":\"http://localhost:5173/\",\"width\":400,\"height\":300,\"scale\":1,\"mostWidth\":400,\"mostHeight\":300}"
 # It ends with its stdin, as when the interface does.
-{ printf '%s\n' "$order"; while [ ! -e "$root/enough" ]; do sleep 0.1; done; } |
+{
+  printf '%s\n' '{"do":"way","way":"file"}' "$order"
+  while [ ! -e "$root/unseen" ]; do sleep 0.1; done
+  printf '%s\n' '{"do":"hide","page":"w"}'
+  while [ ! -e "$root/enough" ]; do sleep 0.1; done
+} |
   env -i PATH="$PATH" HOME="$root/home" XDG_RUNTIME_DIR="$root/run" TMPDIR="$root/run" AIMUX_PROFILE=smoke \
     "$binary" live-helper "$root" >"$root/said" 2>"$root/errors" &
 helper=$!
@@ -138,12 +144,20 @@ says() {
 }
 says frame 1
 picture=$(sed -n 's/.*"path":"\([^"]*\)".*/\1/p' "$root/said" | head -n 1)
-[ -s "$picture" ] || fail "the live page's picture is not at $picture"
+# Its one pixel, as red, green, blue and how solid it is.
+[ "$(wc -c <"$picture")" -eq 4 ] || fail "the live page's picture is not at $picture"
 says dialog 1
 says crashed 1
 says frame 2
 grep -q '"Page.handleJavaScriptDialog"' "$root/home/asked" || fail "the page's question was never answered"
 ok "the live page shows, and opens again after a crash"
+: >"$root/unseen"
+tries=0
+until grep -q '"windowState":"minimized"' "$root/home/asked"; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 100 ] || fail "a page nobody sees keeps its window"
+  sleep 0.1
+done
 : >"$root/enough"
 wait "$helper" || fail "the live page's helper ended badly" "$(cat "$root/errors")"
 left=$(ps -A -o pid= -o command= | awk -v b="$root/bin/made-up-browser" '$3 == b') || :

@@ -8,14 +8,16 @@ pub struct Said {
     pub n: i64 = 0,
     pub w: i64 = 0,
     pub h: i64 = 0,
-    /// A picture for the terminal: a file, or the PNG in base64.
+    /// A picture for the terminal: its pixels in shared memory or a file, or a PNG in base64.
+    pub shared: str = "",
     pub path: str = "",
     pub data: str = "",
     /// What a page says of a picked element, as JSON.
     pub element: str = "",
     pub socket: str = "",
-    /// A file for the terminal to try.
+    /// A file for the terminal to try, and memory.
     pub attempt: str = "",
+    pub attempt_shared: str = "",
 }
 
 pub fn read_said(line: str) -> Option<Said> {
@@ -23,9 +25,10 @@ pub fn read_said(line: str) -> Option<Said> {
     let word = aimux.json.get_text(v, "what")?
     .Some(Said {
         what: word, page: aimux.json.get_text(v, "page") ?? "", text: aimux.json.get_text(v, "text") ?? "", n: int_of(v, "n"), w: int_of(v, "w"), h: int_of(v, "h"),
-        path: aimux.json.get_text(v, "path") ?? "", data: aimux.json.get_text(v, "data") ?? "",
+        shared: aimux.json.get_text(v, "shared") ?? "", path: aimux.json.get_text(v, "path") ?? "", data: aimux.json.get_text(v, "data") ?? "",
         element: if aimux.json.has(v, "element") { aimux.json.get(v, "element").encode() } else { "" },
         socket: aimux.json.get_text(v, "socket") ?? "", attempt: aimux.json.get_text(v, "try") ?? "",
+        attempt_shared: aimux.json.get_text(v, "tryShared") ?? "",
     })
 }
 

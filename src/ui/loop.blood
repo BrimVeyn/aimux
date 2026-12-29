@@ -418,7 +418,7 @@ priv fn turn_until_done(
                 .Ok(a) => {
                     // The folder of captures is looked at all day long, mostly for nothing.
                     let news = !(a is .Captures { seen, .. } && seen.found is .None)
-                    if a is .Drawn { .. } { hurry = true }
+                    if a is .Drawn { .. } || a is .Live { said } && said.what == "frame" { hurry = true }
                     u.take_or_connect(mut wire, move a)
                     if news { dirty = true }
                 }
@@ -468,7 +468,7 @@ fn Ui.on_input(mut u: Ui, i: aimux.input.Input) needs { Local } {
 /// Takes an answer about the terminal's colours. Whether it was the last one.
 priv fn Ui.hear_host(mut u: Ui, raw: str) -> bool {
     u.pictures.hear(raw)
-    if raw.starts_with("\u{1b}_G") && raw.contains("i=$LIVE_QUESTION") { u.hear_live_reads(raw.contains(";OK")) }
+    u.hear_live_picture(raw)
     if !raw.starts_with("\u{1b}]") { return false }
     let end = raw.len() - if raw.ends_with("\u{07}") { 1 } else { 2 }
     let text = raw[2..end].clone()
@@ -521,7 +521,8 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     if u.attached && !u.app.focus.is_view() {
         if u.told_active != u.app.active {
             u.told_active = u.app.active.clone()
-            u.send(.SetActiveTab { tab: u.app.active.clone() })
+            // The daemon does not know of a page.
+            u.send(.SetActiveTab { tab: if u.app.active_at() is .Some(i) && u.app.tabs[i].site is .Some(_) { .None } else { u.app.active.clone() } })
         }
         // A tab without a process starts when it is looked at.
         if u.app.active_at() is .Some(i) && u.app.tabs[i].asleep { u.restart_tab(u.app.tabs[i].id.clone()); changed = true }

@@ -39,8 +39,8 @@ pub fn page_address(typed: str) -> Option<str> {
     let low = std.text.ascii_lower_str(text)
     if low.starts_with("http://") || low.starts_with("https://") { return if text.len() > 8 { .Some(text) } else { .None } }
     if text == "" || text.contains("://") { return .None }
-    // `:5173` and `5173` are this machine's.
-    if (std.num.parse_u64(text) ?? 0) > 0 { return .Some("http://localhost:$text") }
+    // `:5173`, `5173` and `5173/about` are this machine's.
+    if (std.num.parse_u64(text.split("/")[0]) ?? 0) > 0 { return .Some("http://localhost:$text") }
     if text.starts_with(":") { return .Some("http://localhost$text") }
     let local = low.starts_with("localhost") || low.starts_with("127.0.0.1") || low.starts_with("[::1]")
     for scheme in ["javascript:", "data:", "file:", "about:", "chrome:", "view-source:"] { if low.starts_with(scheme) { return .None } }

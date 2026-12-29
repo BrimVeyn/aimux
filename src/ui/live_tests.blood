@@ -12,7 +12,7 @@ priv fn a_page() -> Ui needs { std.sys.Host, std.sys.Env, aimux.paths.Posix } {
     u.app.projects = [aimux.catalog.ProjectRecord { id: "p", name: "p", workspaces: .Some([a_space("w1"), a_space("w2")]), active_workspace_id: .Some("w1") }]
     u.app.current = .Some("p")
     u.live.pages = [LivePage {
-        workspace: "w1", project: "p", open: true, url: "http://localhost:5173/", engine: .Some(.Blood), state: .Shown, opened: true, shown: true,
+        id: "w1", workspace: "w1", project: "p", open: true, url: "http://localhost:5173/", state: .Shown, opened: true, shown: true,
         told: LiveSize { width: 400, height: 500, scale: 2, most_w: 800, most_h: 1000 },
     }]
     // Never written to: what is told stays in `out`.
@@ -58,20 +58,180 @@ test "a new picture replaces the one before, and goes to the terminal as a file"
         let u = a_page()
         u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, w: 800, h: 1000, path: "/tmp/1.png" })
         u.pictures.begin()
-        u.draw_live(u.places().page)
+        u.draw_live(0, u.places().page)
         let (before, after) = u.settle_pictures()
-        assert before.contains("a=t,t=t,f=100") && before.contains(std.enc.base64_str(std.bytes.of_str("/tmp/1.png").view_of(), .Standard)) && after.contains("a=p")
+        assert before.contains("a=t,t=t,f=32,s=800,v=1000") && !before.contains("q=") && before.contains(std.enc.base64_str(std.bytes.of_str("/tmp/1.png").view_of(), .Standard)) && after.contains("a=p")
         u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 2, w: 800, h: 1000, data: "QUJD" })
         u.pictures.begin()
-        u.draw_live(u.places().page)
+        u.draw_live(0, u.places().page)
         let (before, after) = u.settle_pictures()
         assert before.contains("QUJD") && (before.contains("a=d") || after.contains("a=d"))
         assert u.pictures.held.len() == 1
         // One of another browser's, still under way, is no picture of this page.
         u.live.pages[0].frame = 0
         u.pictures.begin()
-        u.draw_live(u.places().page)
+        u.draw_live(0, u.places().page)
         assert u.pictures.laid.len() == 0
+    } }
+}
+
+/// Another tab of p, in w1.
+priv fn a_browser_tab(mut u: Ui, address: str, split: Option<aimux.state.Axis>) -> str needs { std.sys.Host } {
+    u.open_page_tab(address, "", split, .Some("w1"))
+    u.app.active.clone() ?? ""
+}
+
+test "a terminal that has read a picture is what the helper hears of, once" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.way = "shared"
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, w: 800, h: 1000, shared: "/aimux-1" })
+        u.pictures.begin()
+        u.draw_live(0, u.places().page)
+        let (before, _) = u.settle_pictures()
+        assert before.contains("a=t,t=s,f=32,s=800,v=1000") && before.contains(std.enc.base64_str(std.bytes.of_str("/aimux-1").view_of(), .Standard))
+        u.live_drawn()
+        assert !told(mut u).contains("drew") && u.live.unread.len() == 1
+        let id = u.live.unread[0].0
+        u.hear_live_picture("\u{1b}_Gi=${id + 1};OK\u{1b}\\")
+        assert u.live.unread.len() == 1
+        u.hear_live_picture("\u{1b}_Gi=$id;OK\u{1b}\\")
+        let said = told(mut u)
+        assert said.contains("\"do\":\"drew\"") && said.contains("\"n\":1") && u.live.unread.len() == 0
+        // Drawn again, it is not sent again.
+        u.live_drawn()
+        assert u.live.unread.len() == 0
+    } }
+}
+
+test "pictures go by memory where the terminal reads it, then by files, then whole" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_SHARED;ENOENT\u{1b}\\")
+        assert u.live.way == ""
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_FILE;OK\u{1b}\\")
+        assert u.live.way == "file" && told(mut u).contains("\"way\":\"file\"")
+        u.live.way = ""
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_SHARED;OK\u{1b}\\")
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_FILE;OK\u{1b}\\")
+        assert u.live.way == "shared"
+        u.live.way = ""
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_FILE;EBADF\u{1b}\\")
+        assert u.live.way == "inline"
+    } }
+}
+
+test "a browser tab has the whole pane, its own page and the keys, beside the page of the workspace" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.pages[0].open = false
+        let tab = a_browser_tab(mut u, "localhost:3000", .None)
+        assert u.app.tabs[0].title == "localhost:3000" && u.app.tabs[0].site == .Some(aimux.state.Site { url: "http://localhost:3000" })
+        assert u.app.focus is .Insert && u.focus_mode() == "live-page"
+        u.meet_live(0)
+        let i = u.live_named(tab) ?? { assert false; return }
+        let rooms = u.live_rooms()
+        assert rooms.len() == 1 && rooms[0].0 == i && rooms[0].1 == u.places().panes && u.live_at() == .Some(i)
+        let body = u.live_body(i)
+        assert body.w == u.places().panes.w && body.h == u.places().panes.h - 1
+        // The one beside the panes is another, and the keys go to one of them.
+        u.live.pages[0].open = true
+        assert u.live_rooms().len() == 2 && u.live_at() == .Some(i)
+        u.app.focus = .Page
+        assert u.live_at() == .Some(0)
+        // Another tab in front, or a view over it all, and it is not on screen.
+        u.app.focus = .Navigation
+        let other = a_browser_tab(mut u, "localhost:4000", .None)
+        u.meet_live(1)
+        assert u.live_rooms().any({ r => u.live.pages[r.0].id == other }) && !u.live_rooms().any({ r => r.0 == i })
+        u.app.focus = .Git
+        assert u.live_rooms().len() == 0
+    } }
+}
+
+test "a browser tab can share the screen, and goes with its tab" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.pages = []
+        let one = a_browser_tab(mut u, "localhost:3000", .None)
+        let two = a_browser_tab(mut u, "localhost:4000", .Some(.Vertical))
+        u.meet_live(0)
+        u.meet_live(1)
+        assert u.app.entries().len() == 1 && u.live_rooms().len() == 2
+        assert !u.is_orphan(0) && !u.is_orphan(1)
+        u.close_tab(two)
+        assert u.app.active == .Some(one.clone()) && !u.is_orphan(0) && u.is_orphan(1)
+        // Another project on screen does not end it; its own being gone does.
+        u.app.current = .Some("q")
+        u.app.tabs = []
+        assert !u.is_orphan(0)
+        u.app.projects = []
+        assert u.is_orphan(0)
+    } }
+}
+
+test "a browser tab is called what its page is, unless it was given a name" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        let tab = a_browser_tab(mut u, "localhost:3000", .None)
+        u.meet_live(0)
+        u.title_live(1, "Shop \u{1b}[31m\nand more")
+        assert u.app.tabs[0].title == "Shop [31m and more"
+        u.title_live(1, "")
+        assert u.app.tabs[0].title == "Shop [31m and more"
+        u.app.modal = aimux.state.Modal { kind: .RenameTab, fields: [aimux.state.field("mine")], about: .Some(tab) }
+        u.confirm_tab_name()
+        u.title_live(1, "Another")
+        assert u.app.tabs[0].title == "mine"
+    } }
+}
+
+priv fn a_server(port: u16, w: str) -> aimux.servers.Server { aimux.servers.Server { tab: "", address: "http://localhost:$port", port, title: "vite", workspace: .Some(w.clone()), speaks: .Http } }
+
+test "a new browser tab is offered the servers of here, then the others, then what is typed" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.servers = [a_server(3001, "w2"), a_server(3000, "w1")]
+        u.open_new_page(.None)
+        assert u.app.modal.kind is .NewPage && u.mode() == "modal.new-page"
+        let all = u.page_choices()
+        assert all.len() == 2 && all[0].address == "http://localhost:3000" && all[0].title == "vite" && all[1].title == "vite · w2"
+        // What is just a server is that server; another address goes first; a word looks among them.
+        u.app.type_text("3001")
+        assert u.page_choices()[0].address == "http://localhost:3001" && u.page_choices().len() == 1
+        u.app.modal.fields[0] = aimux.state.field("example.com/a")
+        assert u.page_choices()[0].address == "https://example.com/a"
+        u.app.modal.fields[0] = aimux.state.field("w2")
+        assert u.page_choices()[0].address == "http://localhost:3001"
+        u.app.modal.fields[0] = aimux.state.field("localhost:9999")
+        u.confirm_new_page()
+        assert u.app.tabs.len() == 1 && u.app.tabs[0].site == .Some(aimux.state.Site { url: "http://localhost:9999" }) && !u.app.modal.is_open()
+    } }
+}
+
+test "a remark no assistant is there for waits until one is" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        let tab = a_browser_tab(mut u, "localhost:3000", .None)
+        u.meet_live(0)
+        u.hear_picked(1, aimux.live.Said { what: "picked", page: tab.clone(), element: "{\"selector\":\"h1\"}" })
+        assert u.app.modal.kind is .PageRemark
+        u.app.type_text("bigger")
+        u.send_remark()
+        assert !u.app.modal.is_open() && u.live.picked is .Some(_) && u.toasts.len() == 1
+        u.tend_remark()
+        assert !u.app.modal.is_open()
+        // Its tab is in front once it is opened, and the page not on screen.
+        u.app.add_tab(aimux.state.Tab { id: "a1", assistant: "claude", title: "Claude", command: "claude", status: .Running, workspace: .Some("w1") })
+        u.tend_remark()
+        assert !u.app.modal.is_open() && u.live.picked is .Some(_)
+        u.app.open_tab(tab)
+        u.tend_remark()
+        assert u.app.modal.kind is .PageRemark && u.app.modal.text() == "bigger"
+        // Left, it is dropped.
+        u.app.close_modal()
+        u.tend_remark()
+        assert u.live.picked is .None && u.live_mode() == .Some("live-page")
     } }
 }
 
@@ -80,11 +240,11 @@ test "what is pressed and typed goes to the page, in its own pixels" {
         let u = a_page()
         u.live.pages[0].frame_w = 800
         u.live.pages[0].frame_h = 1000
-        let at = u.live_picture(0, live_body(u.places().page))
-        u.live_mouse("press", aimux.input.Mouse { kind: .Down, x: at.x, y: at.y })
+        let at = u.live_picture(0, u.live_body(0))
+        u.live_mouse("w1", "press", aimux.input.Mouse { kind: .Down, x: at.x, y: at.y })
         let said = told(mut u)
         assert said.contains("\"do\":\"press\"") && said.contains("\"x\":4") && said.contains("\"page\":\"w1\"")
-        u.live_mouse("move", aimux.input.Mouse { kind: .Move, x: at.x + at.w, y: at.y })
+        u.live_mouse("w1", "move", aimux.input.Mouse { kind: .Move, x: at.x + at.w, y: at.y })
         assert told(mut u).contains("\"x\":400")
         u.app.focus = .Page
         assert u.focus_mode() == "live-page"

@@ -34,6 +34,7 @@ pub fn Ui.report_sizes(mut u: Ui) {
     }
     let sizes: Vec<(str, (i64, i64))> = []
     for t in u.app.tabs {
+        if t.site is .Some(_) { continue }
         if t.hidden {
             for d in u.panes {
                 if d.tab == t.id { sizes.push((t.id.clone(), (std.num.max(MIN_COLS, d.area.w), std.num.max(MIN_ROWS, d.area.h)))) }
@@ -45,7 +46,10 @@ pub fn Ui.report_sizes(mut u: Ui) {
     for g in u.app.groups {
         let first = g.tree.rects(room)
         let workspace: Option<str> = if first.len() > 0 && u.app.tab_index(first[0].0) is .Some(i) { u.app.tabs[i].workspace.clone() } else { .None }
-        for (tab, r) in g.tree.rects(u.room_of(workspace)) { sizes.push((tab.clone(), program_size(r))) }
+        for (tab, r) in g.tree.rects(u.room_of(workspace)) {
+            if u.app.tab_index(tab) is .Some(i) && u.app.tabs[i].site is .Some(_) { continue }
+            sizes.push((tab.clone(), program_size(r)))
+        }
     }
     for i in 0..sizes.len() {
         let (tab, size) = sizes[i].clone()
@@ -161,6 +165,7 @@ pub fn Ui.launch_tab(mut u: Ui, assistant: str, prompt: str, workspace: Option<s
 
 pub fn Ui.restart_tab(mut u: Ui, id: str) needs { Local } {
     let .Some(i) = u.app.tab_index(id) else { return }
+    if u.app.tabs[i].site is .Some(_) { u.app.open_tab(id); let _ = u.run_live("reload-live-page"); return }
     if u.app.tabs[i].is_run() { u.restart_run(u.app.tabs[i].workspace ?? "", !u.app.tabs[i].hidden); return }
     let typing = u.app.focus is .Insert
     let was_open = u.app.active == .Some(id.clone())
@@ -179,10 +184,12 @@ pub fn Ui.restart_tab(mut u: Ui, id: str) needs { Local } {
 
 pub fn Ui.close_tab(mut u: Ui, id: str) {
     if aimux.project.is_run(id) && u.put_away_run(id) { return }
+    let page = u.app.tab_index(id) is .Some(i) && u.app.tabs[i].site is .Some(_)
     u.app.close_tab(id)
     u.app.forget_activity(id)
     u.forget_tab(id)
-    u.send(.CloseTab { tab: id.clone() })
+    // Its page goes with it in `tend_live`.
+    if !page { u.send(.CloseTab { tab: id.clone() }) }
     u.save()
 }
 
@@ -217,6 +224,7 @@ pub fn Ui.launch_selected(mut u: Ui) needs { Local } {
     if u.app.modal.kind != .NewTab || u.app.modal.launching { return }
     let options = u.app.new_tab_options()
     let .Some(chosen) = options.get_view(u.app.modal.selected) else { return }
+    if chosen.id == aimux.state.BROWSER { u.open_new_page(.None); return }
     let .Some(pending) = u.app.modal.pending.clone() else {
         let prompt = u.app.modal.prompt.clone()
         u.app.close_modal()
@@ -231,6 +239,7 @@ pub fn Ui.launch_selected(mut u: Ui) needs { Local } {
 pub fn Ui.edit_command(mut u: Ui, index: u64) {
     let options = u.app.new_tab_options()
     let .Some(chosen) = options.get_cloned(index) else { return }
+    if chosen.id == aimux.state.BROWSER { return }
     u.app.modal.selected = index
     u.app.modal.editing = .Some(chosen.id.clone())
     u.app.modal.fields[0] = aimux.state.field(aimux.state.custom_command(u.app.custom_commands, chosen.id) ?? chosen.command)
@@ -265,6 +274,7 @@ pub fn Ui.confirm_split(mut u: Ui) needs { Local } {
     let axis = u.app.modal.axis
     let options = u.app.new_tab_options()
     let .Some(chosen) = options.get_view(u.app.modal.selected) else { return }
+    if chosen.id == aimux.state.BROWSER { u.open_new_page(.Some(axis)); return }
     u.app.close_modal()
     u.split_with(chosen.id, axis, (u.app.active_workspace().map { move it => it.id.clone() }))
 }
@@ -274,7 +284,9 @@ pub fn Ui.split_as(mut u: Ui, tab: str, axis: aimux.state.Axis) needs { Local } 
     let .Some(i) = u.app.tab_index(tab) else { return }
     let assistant = u.app.tabs[i].assistant.clone()
     let workspace = u.app.tabs[i].workspace.clone()
+    let site = u.app.tabs[i].site.clone()
     u.app.open_tab(tab)
+    if site is .Some(s) { u.open_page_tab(s.url, s.size, .Some(axis), workspace); return }
     u.split_with(assistant, axis, workspace)
 }
 
@@ -301,7 +313,7 @@ pub fn Ui.confirm_tab_name(mut u: Ui) {
     let .Some(i) = u.app.tab_index(about) else { return }
     u.app.tabs[i].title = name.clone()
     u.app.tabs[i].auto_rename = .Some("attempted")
-    u.send(.RenameTab { tab: about, title: name })
+    if u.app.tabs[i].site is .None { u.send(.RenameTab { tab: about, title: name }) }
     u.save()
 }
 
@@ -310,6 +322,7 @@ pub fn Ui.confirm_tab_name(mut u: Ui) {
 /// Sends keys to a program, bringing its view back to the bottom first.
 pub fn Ui.type_into(mut u: Ui, tab: str, data: str) {
     let .Some(i) = u.app.tab_index(tab) else { return }
+    if u.app.tabs[i].site is .Some(_) { return }
     if u.app.tabs[i].screen is .Some(s) && s.viewport_y < s.base_y { u.send(.ScrollToBottom { tab: tab.clone() }) }
     u.send(.Write { tab: tab.clone(), data: data.clone() })
 }

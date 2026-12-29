@@ -211,14 +211,6 @@ A web page at several sizes; see [Sharing images](../guide/sharing-images.md#a-w
 | `page_captures.sizes`   | string | `"390x844, 820x1180, 1440x900"`  | Width x height of each picture, six at most.                |
 | `page_captures.browser` | string | empty                            | The browser that takes them. Empty finds Chrome or its kin. |
 
-## `live_page`
-
-The site of a workspace beside its panes. See [Live page](../guide/live-page.md).
-
-| Key                | Type                                | Default  | What it does                                                                                    |
-| ------------------ | ----------------------------------- | -------- | ----------------------------------------------------------------------------------------------- |
-| `live_page.engine` | `"auto"`, `"blood"` or `"chrome"` | `"auto"` | What shows it. `auto` takes Blood Browser when installed, and Chrome when not or a page comes out blank. |
-
 ## `web_picker`
 
 | Key                  | Type    | Default |                                                                                                     |
@@ -287,7 +279,7 @@ left out.
 | `close-captures`                         |                                    | Close, Cancel                      |
 | `close-modal`                            |                                    | Close, Cancel, Hide                |
 | `close-overlay-modal`                    |                                    | Close                              |
-| `close-pane`                             |                                    | Close pane                         |
+| `close-pane`                             |                                    | Close pane, Close                  |
 | `close-picture`                          |                                    | Close                              |
 | `close-settings-modal`                   |                                    | Close, Cancel                      |
 | `close-tab`                              |                                    | Close tab, Close                   |
@@ -375,10 +367,12 @@ left out.
 | `move-settings-selection`                | `integer`                          | Next, Prev                         |
 | `move-stats-page`                        | `integer`                          | Next page, Prev page               |
 | `move-tab`                               | `integer`                          |                                    |
+| `new-browser-tab`                        |                                    | New browser tab                    |
 | `new-tab`                                |                                    | New tab                            |
 | `next-picture-mark`                      | `integer`                          | Next mark                          |
 | `next-sidebar-item`                      |                                    | Next project/workspace             |
 | `next-tab`                               |                                    | Next tab                           |
+| `open-browser-tab`                       |                                    | Open                               |
 | `open-capture-file`                      |                                    | Open                               |
 | `open-captures`                          |                                    | Captures                           |
 | `open-create-project-modal`              |                                    |                                    |
@@ -445,7 +439,6 @@ left out.
 | `swap-pane`                              | `left\|right\|up\|down`            |                                    |
 | `switch-create-workspace-field`          |                                    | Next field                         |
 | `switch-field`                           |                                    | Next field                         |
-| `switch-live-page-engine`                |                                    | Other engine                       |
 | `switch-project-by-index`                | `integer`                          |                                    |
 | `switch-tab-by-index`                    | `integer`                          | Tab 1, Tab 2, Tab 3                |
 | `take-capture`                           |                                    | Capture the screen                 |
@@ -461,7 +454,7 @@ left out.
 | `toggle-git-pane-tab`                    |                                    | Git pane diff/github               |
 | `toggle-git-review-base`                 |                                    | Review vs base                     |
 | `toggle-git-reviewed`                    |                                    | Mark file reviewed                 |
-| `toggle-live-page`                       |                                    | Live page, Close the page          |
+| `toggle-live-page`                       |                                    | Live page                          |
 | `toggle-mode`                            |                                    | Toggle light/dark                  |
 | `toggle-project-bar`                     |                                    | Toggle project bar                 |
 | `toggle-run`                             |                                    | Start or stop the dev servers      |

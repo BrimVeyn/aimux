@@ -330,7 +330,7 @@ fn Ui.delete_workspace(mut u: Ui, project: str, workspace: str) needs { std.sys.
 /// Takes a workspace out of the lists, with its tabs.
 pub fn Ui.drop_workspace(mut u: Ui, project: str, workspace: str) {
     let gone: Vec<str> = []
-    for t in u.app.tabs { if t.workspace == .Some(workspace.clone()) { gone.push(t.id.clone()) } }
+    for t in u.app.tabs { if t.workspace == .Some(workspace.clone()) && t.site is .None { gone.push(t.id.clone()) } }
     for id in gone { u.send(.CloseTab { tab: id.clone() }); u.forget_tab(id) }
     u.runs.retain { r => r.workspace != workspace }
     u.app.remove_workspace(project, workspace)

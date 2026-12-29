@@ -7,9 +7,9 @@ pub fn Ui.modal_focus(u: Ui) -> bool { u.app.modal.is_open() && !u.app.modal.kin
 /// The mode as named in the badge.
 priv fn Ui.mode_name(u: Ui) -> str {
     if u.modal_focus() { return if u.app.modal.kind.is_plain() { "MODAL" } else { "EDIT" } }
+    if u.live_mode() is .Some(m) { return if m == "live-page" { "PAGE" } else { "POINT" } }
     match u.app.focus {
         .Insert => "INSERT",
-        .Page => if u.live_at() is .Some(i) && u.live.pages[i].pointing { "POINT" } else { "PAGE" },
         .Git => "GIT",
         .Log => "LOG",
         .Settings => "SET",

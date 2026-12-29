@@ -23,6 +23,7 @@ pub enum Act {
     ReviewTurn { tab: str },
     GoToTab { project: str, workspace: str, tab: str },
     ShowLive { address: str },
+    ShowTab { address: str },
     LiveWidth { size: str },
     SendElement { tab: str },
 }
@@ -54,6 +55,7 @@ pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
         .UseDevice { device, record } => u.use_device(device, record),
         .ReviewTurn { tab } => u.review(tab),
         .ShowLive { address } => { let _ = u.open_live(address) }
+        .ShowTab { address } => u.open_page_tab(address, "", .None, u.app.active_workspace().map({ move w => w.id.clone() })),
         .LiveWidth { size } => u.set_live_width(size),
         .SendElement { tab } => u.send_element(tab, u.live.remark.take() ?? ""),
         .GoToTab { project, workspace, tab } => {

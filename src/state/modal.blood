@@ -34,7 +34,9 @@ pub enum ModalKind {
     TurnReview,
     /// The address of a page to take at several sizes; `about` is the tab the pictures are for.
     PageSizes,
-    /// The address of the live page, typed where it is shown; `about` is the workspace.
+    /// Where a new browser tab goes: a server, or an address that is typed. `stage` is `split` when it splits the pane.
+    NewPage,
+    /// The address of the live page, typed where it is shown; `about` is the page.
     PageAddress,
     /// What to say about an element picked on the live page, typed under it.
     PageRemark,
@@ -257,7 +259,7 @@ pub fn App.option_count(a: App) -> u64 {
         .ThemePicker | .Help | .SettingSearch | .Captures | .Recording => m.count,
         .WorkspaceMove => a.move_targets().len(),
         .UpdateAvailable => 2,
-        .PageSizes => m.count,
+        .PageSizes | .NewPage => m.count,
         .None | .ProjectName | .RenameTab | .RenameWorkspace | .SnippetEditor | .MoveConfirm | .DeleteConfirm | .FlashJump
             | .BreakingUpdate | .GitFilter | .GitCommit | .SettingText | .Quotas | .TurnReview | .Picture | .PageAddress | .PageRemark => 0,
     }
@@ -298,7 +300,7 @@ pub enum Edit { Backspace, Delete }
 priv fn App.after_edit(mut a: App) {
     match a.modal.kind {
         .NewTab => if a.modal.editing is .None { a.modal.selected = 0 }
-        .ProjectPicker | .SnippetPicker | .ThemePicker | .SplitPicker | .Help | .SettingSearch => a.modal.selected = 0
+        .ProjectPicker | .SnippetPicker | .ThemePicker | .SplitPicker | .NewPage | .Help | .SettingSearch => a.modal.selected = 0
         .CreateWorkspace => {
             a.modal.problem = .None
             if a.modal.part == 1 {

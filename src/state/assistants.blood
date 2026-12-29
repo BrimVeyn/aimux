@@ -35,6 +35,9 @@ pub fn assistants(shell: str, custom: Vec<(str, str)>) -> Vec<Assistant> {
     out
 }
 
+/// What opens a page instead of a program. No id the user makes up has a space.
+pub const BROWSER: str = "a page"
+
 /// What the new-tab list shows for a filter. A workspace is being made for a prompt, which a shell
 /// cannot take, so there `no_shell` leaves it out.
 pub fn matching_assistants(all: Vec<Assistant>, filter: str, no_shell: bool) -> Vec<Assistant> {
@@ -43,6 +46,7 @@ pub fn matching_assistants(all: Vec<Assistant>, filter: str, no_shell: bool) -> 
         if no_shell && a.id == "terminal" { continue }
         if has_text(a.label, filter) || has_text(a.description, filter) { out.push(a.clone()) }
     }
+    if !no_shell && has_text("Browser", filter) { out.push(Assistant { id: BROWSER, label: "Browser", command: "", description: "A running server, or any address" }) }
     out
 }
 

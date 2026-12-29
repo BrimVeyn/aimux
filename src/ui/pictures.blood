@@ -356,7 +356,8 @@ fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
     for id in std.mem.take(mut u.pictures.fresh) {
         for h in u.pictures.held {
             if h.id != id { continue }
-            if h.format == "file" { before.push_str("\u{1b}_Ga=t,t=t,f=100,i=$id,q=2;${h.data}\u{1b}\\"); continue }
+            // It says when it has read it.
+            if h.format == "file" || h.format == "shared" { before.push_str("\u{1b}_Ga=t,t=${if h.format == "file" { "t" } else { "s" }},f=32,s=${h.width},v=${h.height},i=$id;${h.data}\u{1b}\\"); continue }
             let raw = if h.format == "rgb" { "f=24" } else { "f=32" }
             let format = if h.format == "png" { "f=100" } else { "$raw,s=${h.width},v=${h.height}" }
             let then = if h.rows > 0 { "\u{1b}_Ga=p,U=1,i=$id,c=${h.cols},r=${h.rows},q=2;\u{1b}\\" } else { "" }

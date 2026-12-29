@@ -355,15 +355,6 @@ pub fn Prefs.set_live_page(mut p: Prefs, workspace: str, url: str, size: str) {
     aimux.json.set(mut p.raw, "livePages", move all)
 }
 
-/// The browser that shows a server, when that was found out or chosen; empty when not.
-pub fn Prefs.live_engine(p: Prefs, server: str) -> str { aimux.json.get_text(aimux.json.get(p.raw, "livePageEngines"), server) ?? "" }
-
-pub fn Prefs.set_live_engine(mut p: Prefs, server: str, engine: str) {
-    let all = if aimux.json.has(p.raw, "livePageEngines") { aimux.json.get(p.raw, "livePageEngines") } else { aimux.json.obj() }
-    aimux.json.set_text(mut all, server, engine)
-    aimux.json.set(mut p.raw, "livePageEngines", move all)
-}
-
 /// The share of the panes' width the live page takes.
 pub fn Prefs.live_share(p: Prefs) -> f64 { std.num.clamp(aimux.json.get_num(p.raw, "livePageShare") ?? 0.5, 0.15, 0.85) }
 pub fn Prefs.set_live_share(mut p: Prefs, share: f64) { aimux.json.set(mut p.raw, "livePageShare", aimux.json.num(share)) }

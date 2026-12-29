@@ -84,7 +84,7 @@ pub enum Spot {
     Picture { path: str },
     /// The servers of a workspace that has more than are listed.
     Servers { workspace: str },
-    Live { action: LiveAction },
+    Live { page: str, action: LiveAction },
 }
 
 pub struct Hit {

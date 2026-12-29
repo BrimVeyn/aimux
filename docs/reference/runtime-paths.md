@@ -126,8 +126,8 @@ Examples for the default profile when `XDG_RUNTIME_DIR=/run/user/1000`:
 
 ## Live Page
 
-The browser profiles of the [live page](../guide/live-page.md), one per browser, are in
-`~/.local/state/aimux-<profile>/live-page/`: `blood` and `chrome`, with a number behind the name for a second aimux of the
+The browser profile of the [live page](../guide/live-page.md) and of browser tabs is in
+`~/.local/state/aimux-<profile>/live-page/`: `chrome`, with a number behind the name for a second aimux of the
 same profile. The pictures on their way to the terminal are in a folder of the temporary directory named
 `aimux-tty-graphics-protocol-…`, and leave it as the terminal reads them.
 

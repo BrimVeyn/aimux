@@ -14,7 +14,7 @@ pub fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new() } }
 /// The next message received whole; `Null` for one that is no JSON.
 pub fn Inbox.next(mut i: Inbox) -> Option<std.json.Value> {
     let size = i.bytes.len()
-    while i.seen < size && i.bytes.view_of()[i.seen] != 0 { i.seen += 1 }
+    i.seen = std.bytes.find_byte(i.bytes.view_of(), i.seen, size, 0)
     if i.seen >= size { return .None }
     let text = std.text.from_utf8_lossy(i.bytes.view_of()[0..i.seen])
     i.bytes.consume(i.seen + 1)

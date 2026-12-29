@@ -41,7 +41,7 @@ pub fn Ui.draw_servers(mut u: Ui, workspace: str, r: aimux.state.Rect) {
 
 pub fn Ui.server_menu(u: Ui, address: str) -> Vec<(str, Act)> {
     let aim = aimux.input.aim_of(address)
-    let out: Vec<(str, Act)> = [("Open $address", .FollowLink { aim: aim.clone() }), ("Show beside the panes", .ShowLive { address: address.clone() }), ("Copy address", .CopyLink { aim })]
+    let out: Vec<(str, Act)> = [("Open $address", .FollowLink { aim: aim.clone() }), ("Show beside the panes", .ShowLive { address: address.clone() }), ("Show in a tab", .ShowTab { address: address.clone() }), ("Copy address", .CopyLink { aim })]
     for s in u.servers { if s.address == address && s.workspace is .Some(w) { out.push(("Go to ${s.title}", .GoToTab { project: s.project.clone(), workspace: w.clone(), tab: s.tab.clone() })) } }
     out
 }

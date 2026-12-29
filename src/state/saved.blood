@@ -65,6 +65,31 @@ pub fn tab_from(t: aimux.ipc.Tab) -> Tab {
     out
 }
 
+/// The browser tabs, each after the tab it stood after. They are kept apart from the others: a daemon or an aimux that
+/// knows nothing of them would take one for a program to run.
+priv fn App.read_browser_tabs(mut a: App, snapshot: std.json.Value, workspaces: Vec<str>) {
+    for v in aimux.json.items(aimux.json.get(snapshot, "browserTabs")) {
+        let (id, url) = (aimux.json.get_text(v, "id") ?? "", aimux.json.get_text(v, "url") ?? "")
+        let workspace = aimux.json.get_text(v, "workspaceId")
+        if id == "" || url == "" || a.tab_index(id) is .Some(_) { continue }
+        if workspace is .Some(w) && workspaces.len() > 0 && !workspaces.contains(w) { continue }
+        let tab = browser_tab(id, Site { url, size: aimux.json.get_text(v, "size") ?? "" }, workspace)
+        tab.title = aimux.json.get_text(v, "title") ?? tab.title.clone()
+        tab.auto_rename = aimux.json.get_text(v, "autoRenameStatus")
+        a.insert_after(aimux.json.get_text(v, "after") ?? "", move tab)
+    }
+}
+
+/// Puts a tab after another; first when that is empty, last when it is gone.
+priv fn App.insert_after(mut a: App, before: str, move tab: Tab) {
+    let at: u64 = if before == "" { 0 } else if a.tab_index(before) is .Some(i) { i + 1 } else { a.tabs.len() }
+    a.tabs.insert(at, move tab) ?? ()
+}
+
+pub fn browser_tab(id: str, site: Site, workspace: Option<str>) -> Tab {
+    Tab { id: id.clone(), assistant: "browser", title: "Browser", command: "", status: .Running, activity: .None, workspace: workspace.clone(), site: .Some(site.clone()) }
+}
+
 /// Opens a project from its saved tabs. Their processes are the daemon's to tell about: until it
 /// answers, a tab that was running counts as disconnected, unless `live` says to trust the file.
 pub fn App.load_project(mut a: App, id: str, live: bool) {
@@ -90,6 +115,7 @@ pub fn App.load_project(mut a: App, id: str, live: bool) {
             a.tabs.push(move tab)
         }
     }
+    a.read_browser_tabs(snapshot, known)
     a.groups = read_groups(snapshot, a.tabs)
     a.gather_groups()
     a.current = .Some(id.clone())
@@ -129,7 +155,16 @@ pub fn App.attached(mut a: App, tabs: Vec<aimux.ipc.Tab>, active: Option<str>) {
         tab.restart = if tab.status is .Error { .Some(tab.restart ?? .Restore) } else { .None }
         next.push(move tab)
     }
+    // Those the daemon does not know stay where they were.
+    let own: Vec<(str, Tab)> = []
+    let last = ""
+    for t in a.tabs {
+        if t.hidden { continue }
+        if t.site is .Some(_) { own.push((last.clone(), t.clone())) }
+        last = t.id.clone()
+    }
     a.tabs = move next
+    for (before, t) in own { a.insert_after(before, t.clone()) }
     let snapshot = std.json.Value.Null
     if a.project_at() is .Some(p) && a.projects[p].snapshot is .Some(s) { snapshot = s.clone() }
     a.groups = read_groups(snapshot, a.tabs)
@@ -174,8 +209,15 @@ pub fn App.snapshot(a: App) -> std.json.Value {
     aimux.json.set(mut v, "sidebar", move side)
     if any { aimux.json.set(mut v, "tabGroupMap", move map) }
     let tabs: Vec<std.json.Value> = []
-    for t in a.tabs { if !t.hidden { tabs.push(t.to_value()) } }
+    let pages: Vec<std.json.Value> = []
+    let before = ""
+    for t in a.tabs {
+        if t.hidden { continue }
+        if t.site is .Some(site) { pages.push(t.page_value(site, before)) } else { tabs.push(t.to_value()) }
+        before = t.id.clone()
+    }
     aimux.json.set(mut v, "tabs", aimux.json.list(move tabs))
+    if pages.len() > 0 { aimux.json.set(mut v, "browserTabs", aimux.json.list(move pages)) }
     aimux.json.set(mut v, "version", aimux.json.int(1))
     v
 }
@@ -196,6 +238,18 @@ priv fn Tab.to_value(t: Tab) -> std.json.Value {
     aimux.json.set_text(mut v, "title", t.title)
     if t.viewport is .Some(view) { aimux.json.set(mut v, "viewport", parsed(view)) }
     aimux.json.set_opt_text(mut v, "workerName", t.worker)
+    aimux.json.set_opt_text(mut v, "workspaceId", t.workspace)
+    v
+}
+
+priv fn Tab.page_value(t: Tab, site: Site, before: str) -> std.json.Value {
+    let v = aimux.json.obj()
+    aimux.json.set_text(mut v, "after", before)
+    aimux.json.set_opt_text(mut v, "autoRenameStatus", t.auto_rename)
+    aimux.json.set_text(mut v, "id", t.id)
+    if site.size != "" { aimux.json.set_text(mut v, "size", site.size) }
+    aimux.json.set_text(mut v, "title", t.title)
+    aimux.json.set_text(mut v, "url", site.url)
     aimux.json.set_opt_text(mut v, "workspaceId", t.workspace)
     v
 }

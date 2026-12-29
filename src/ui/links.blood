@@ -193,7 +193,7 @@ pub fn is_ours(listening: bool, assistant: bool, sure: bool, ctrl: bool, other: 
 fn Ui.listens(u: Ui, tab: str) -> bool { u.app.focus is .Insert && u.app.active == .Some(tab.clone()) && u.wants_mouse(tab) }
 
 priv fn Ui.takes(u: Ui, tab: str, sure: bool) -> bool {
-    let assistant = if u.app.tab_index(tab) is .Some(i) { u.app.tabs[i].assistant != "terminal" } else { false }
+    let assistant = if u.app.tab_index(tab) is .Some(i) { u.app.tabs[i].is_agent() } else { false }
     is_ours(u.listens(tab), assistant, sure, u.links.ctrl, u.links.other)
 }
 

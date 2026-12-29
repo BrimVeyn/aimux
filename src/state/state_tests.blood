@@ -198,6 +198,33 @@ test "a project comes back from its saved tabs" {
     assert a.tabs[1].asleep
 }
 
+test "browser tabs are saved apart, and come back between the tabs they stood between" {
+    let a = app_with(["a", "b"])
+    a.open_tab("a")
+    a.add_tab(browser_tab("page", Site { url: "http://localhost:3000/", size: "390x844" }, .None))
+    a.arrange_tabs(["a", "page", "b"])
+    a.open_tab("page")
+    a.split_pane(.Vertical, on("c"), "g")
+    a.open_tab("page")
+    a.keep_snapshot()
+    let .Some(saved) = a.projects[0].snapshot.clone() else { assert false; return }
+    // An aimux that knows nothing of them reads the rest, and finds no program to run in it.
+    assert aimux.json.items(aimux.json.get(saved, "tabs")).len() == 3 && aimux.catalog.is_snapshot(saved)
+    assert aimux.json.items(aimux.json.get(saved, "browserTabs")).len() == 1
+    a.load_project("p", false)
+    let .Some(i) = a.tab_index("page") else { assert false; return }
+    assert i == 1 && a.active == .Some("page") && a.groups.len() == 1 && a.groups[0].tree.has("page")
+    assert a.tabs[i].site == .Some(Site { url: "http://localhost:3000/", size: "390x844" }) && a.tabs[i].is_alive()
+    // The daemon says nothing of it.
+    let told = [aimux.ipc.Tab { id: id.clone(), assistant: "claude", title: id.clone(), command: "x", status: .Running } for id in ["a", "c", "b"]]
+    a.attached(told, .Some("b"))
+    assert a.tab_index("page") == .Some(1) && a.tabs.len() == 4 && a.groups.len() == 1
+    a.close_tab("page")
+    a.keep_snapshot()
+    let .Some(after) = a.projects[0].snapshot.clone() else { assert false; return }
+    assert !aimux.json.has(after, "browserTabs")
+}
+
 test "forms keep each field's text and lists follow the filter" {
     let a = app_with([])
     a.open_modal(Modal { kind: .CreateWorkspace, fields: [field(""), field("")] })
@@ -215,9 +242,9 @@ test "forms keep each field's text and lists follow the filter" {
     assert !a.modal.is_open()
 
     a.open_modal(list_modal(.NewTab))
-    assert a.option_count() == 7
+    assert a.option_count() == 8
     a.move_selection(-1)
-    assert a.modal.selected == 6
+    assert a.modal.selected == 7
     a.type_text("cod")
     assert a.modal.selected == 0 && a.new_tab_options()[0].id == "codex"
 }

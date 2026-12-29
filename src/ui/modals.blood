@@ -23,7 +23,7 @@ fn List.add(mut l: List, active: bool, lines: Vec<Line>) {
 pub fn Ui.list_key(u: Ui) -> str { "${u.app.modal.kind}/${u.app.modal.selected}/${u.app.modal.text()}" }
 
 /// `rows` lines of `list`, moved so the selection shows.
-priv fn Ui.window(mut u: Ui, list: List, rows: i64) -> Vec<Line> {
+fn Ui.window(mut u: Ui, list: List, rows: i64) -> Vec<Line> {
     let key = u.list_key()
     u.list_scroll.follow(key, list.at, list.size, rows, list.lines.len().to_i64())
     let bar = scroll_bar(rows, list.lines.len().to_i64(), u.list_scroll.top)
@@ -59,6 +59,7 @@ pub fn Ui.draw_modal(mut u: Ui) {
         .Quotas => (QUOTAS_WIDTH, u.quotas_modal()),
         .TurnReview => (wide, u.review_lines(wide)),
         .PageSizes => (LARGE, u.page_lines()),
+        .NewPage => (LARGE, u.new_page_lines()),
         .NewTab => (MEDIUM, u.new_tab_lines()),
         .SplitPicker => (MEDIUM, u.new_tab_lines()),
         .ProjectPicker => (LARGE, u.project_picker_lines()),
@@ -135,7 +136,7 @@ priv fn Ui.new_tab_lines(mut u: Ui) -> Vec<Line> {
         let custom = aimux.state.custom_command(u.app.custom_commands, options[i].id) ?? ""
         if custom != "" { under.push(bit(custom, p.primary)) }
         let lines = item(p, i, active, ItemText { title: [bit(options[i].label, p.muted)], under: move under })
-        commands(p, i, active, mut lines, true, false)
+        commands(p, i, active, mut lines, options[i].id != aimux.state.BROWSER, false)
         list.add(active, lines)
     }
     let footer = "Enter launches in the active workspace"
@@ -180,7 +181,8 @@ priv fn Ui.project_picker_lines(mut u: Ui) -> Vec<Line> {
         let tabs = if u.app.current == .Some(u.app.projects[at].id.clone()) {
             u.app.tabs.len()
         } else {
-            aimux.json.items(aimux.json.get(u.app.projects[at].snapshot ?? .Null, "tabs")).len()
+            let saved = u.app.projects[at].snapshot ?? .Null
+            aimux.json.items(aimux.json.get(saved, "tabs")).len() + aimux.json.items(aimux.json.get(saved, "browserTabs")).len()
         }
         let title = "[$n] ${u.app.projects[at].name} ($tabs tab${if tabs == 1 { "" } else { "s" }})"
         let under: Vec<Bit> = []

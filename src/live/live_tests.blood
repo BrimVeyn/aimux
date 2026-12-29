@@ -1,16 +1,6 @@
 /// The live page without a browser. `release/smoke.sh` runs the helper with a made-up one.
 namespace aimux.live
 
-test "the browser is the one asked for, else the one known to work, else Blood Browser" {
-    assert choose("auto", "", true, true) == .Some(.Blood)
-    assert choose("auto", "", false, true) == .Some(.Chrome) && choose("auto", "", true, false) == .Some(.Blood)
-    assert choose("auto", "chrome", true, true) == .Some(.Chrome)
-    // What is known does not help when it is gone.
-    assert choose("auto", "chrome", true, false) == .Some(.Blood) && choose("auto", "blood", false, true) == .Some(.Chrome)
-    assert choose("chrome", "", true, false) is .None && choose("blood", "", false, true) is .None
-    assert choose("auto", "", false, false) is .None
-}
-
 test "keys reach the page as a keyboard sends them" {
     let .Some((down, up)) = key_events("a", "a") else { assert false; return }
     assert down.contains("\"text\":\"a\"") && down.contains("\"KeyA\"") && !up.contains("\"text\"")

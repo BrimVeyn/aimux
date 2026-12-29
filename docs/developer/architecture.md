@@ -29,17 +29,23 @@ nothing and waits for nothing. It writes a line per press to its stdout, and end
 when the UI is gone for whatever reason. macOS lets any number of programs register one combination, so a locked
 file in `~/.local/state/aimux/` settles which aimux has it. What follows a press is what `aimux capture` starts.
 
-The [live page](../guide/live-page.md) has a helper of the same kind, `aimux live-helper`. It has the browsers and
-does all that takes time with what they send, so that neither drawing nor a key ever waits for one:
+The [live page](../guide/live-page.md) has a helper of the same kind, `aimux live-helper`. It has the browser and
+does all that takes time with what they send, so that neither drawing nor a key ever waits for it:
 
 - It is the UI's child and not the daemon's: a page is only drawn for whoever looks, its pictures would pass
   through one process more, and the daemon has one thread and outlives the UI, where a browser must not.
 - It speaks DevTools (`src/cdp`, shared with the pictures of pages) over a pipe, so there is no port and no token, and
-  a browser ends with its pipe even when everything else was killed. Blood Browser and Chrome take the same messages.
-- The browser sends a picture when something changed (`Page.startScreencast`) and none otherwise. The next one is asked for
-  once the UI has drawn the last, and 45 ms after it: a slow terminal gets fewer, never a queue.
-- A picture is written to a file, of which the terminal gets the path (`t=t`): 300 bytes a frame. A terminal that cannot
-  read it, as over ssh, gets the PNG itself.
+  a browser ends with its pipe even when everything else was killed.
+- The browser sends a picture when something changed (`Page.startScreencast`) and none otherwise. While a page moves that
+  is a JPEG, which it makes 60 times a second where a PNG takes it longer; 110 ms after the last change one PNG takes its
+  place, so that what holds still is exact.
+- The helper decodes it and puts the pixels in shared memory, of which the terminal gets the name (`t=s`): 230 bytes a
+  frame, and nothing left to decode. A terminal that cannot read that gets a file (`t=t`), and one that reads neither,
+  as over ssh, the PNG itself. The UI asks it when the helper starts.
+- The terminal says when it has read a picture. With two on their way the newest waits: a slow terminal gets fewer,
+  never a queue.
+- The wheel is turned one step a frame, as the browser answers each once it has drawn it, which has the page glide.
+- Each page has a window, minimized while nobody looks: of two pages in one window only the front one is drawn.
 - `extension/pick.js` and `extension/source.js` do the pointing, the first in a JavaScript world apart from the page's.
 - `tend_live` in `ui/live.blood` compares what is on screen with what the helper was told, and tells it the difference.
 
@@ -62,7 +68,7 @@ The code is under `src/`:
 | `picker/`                            | The browser extension's door, and what a page may say         |
 | `ready/`                            | What each turn of an assistant changed                        |
 | `cdp/`                              | The DevTools protocol, for whatever drives a browser          |
-| `live/`                             | The live page's helper: browsers, pictures, pointing          |
+| `live/`                             | The live page's helper: the browser, pictures, pointing       |
 | `servers/`                          | The ports the tabs' programs listen on, and what they speak   |
 | `shortcut/`                         | The capture shortcut of macOS: its notation, and the helper   |
 | `tm/`                               | The terminal manager                                          |

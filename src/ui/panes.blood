@@ -53,6 +53,7 @@ priv fn Ui.draw_pane(mut u: Ui, tab: str, r: aimux.state.Rect) {
     let p = u.palette()
     let inner = r.inset(1, 1)
     u.canvas.spot(r, .Pane { tab: tab.clone() })
+    if u.app.tab_index(tab) is .Some(i) && u.app.tabs[i].site is .Some(_) { u.draw_browser_tab(tab); return }
     u.panes.push(Drawn { tab: tab.clone(), area: inner })
     let .Some(i) = u.app.tab_index(tab) else { return }
     let here = u.app.active == .Some(tab.clone())
