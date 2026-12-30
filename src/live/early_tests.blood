@@ -14,6 +14,20 @@ test "no picture is shown of a page that has nothing in it yet" {
     assert !e.gives_up(3001) && e.gives_up(3000 + LOADED_NS) && e.shows(.Some((800, 1000)), 400, 500) && e.due() == 0
 }
 
+test "a page that opens is shown, whichever way the browser says so" {
+    // The answer first, then the event: it is the same document, and it has painted meanwhile.
+    let e = Early {}
+    e.opens("a", 1000)
+    assert e.hears("a", "firstContentfulPaint", 1001)
+    e.opens("a", 1002)
+    assert e.shows(.Some((800, 1000)), 400, 500)
+    // It painted before anybody said that it opened.
+    let e = Early {}
+    assert !e.hears("b", "firstContentfulPaint", 1000) && !e.shows(.Some((800, 1000)), 400, 500)
+    e.opens("b", 1001)
+    assert e.shows(.Some((800, 1000)), 400, 500)
+}
+
 test "no picture is shown of a window that is not as large as its page yet" {
     let e = Early {}
     e.is_there()

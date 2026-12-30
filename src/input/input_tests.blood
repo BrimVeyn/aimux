@@ -173,6 +173,26 @@ test "what the terminal says is never taken for keys, wherever it is cut" {
     }
 }
 
+test "an answer cut at the very start is no key, and Esc is one where the terminal says nothing" {
+    let r = Reader.new()
+    r.ask()
+    let all = r.feed("\u{1b}")
+    for i in r.settle() { all.push(i.clone()) }
+    for i in r.feed("[?2031;2$$y") { all.push(i.clone()) }
+    assert all == [.Report { raw: "\u{1b}[?2031;2$$y" }]
+    r.feed("\u{1b}")
+    assert r.settle().len() == 0 && r.is_waiting()
+    r.no_answer()
+    let all = r.settle()
+    assert all.len() == 1 && all[0] is .Key { key } && key.chord == "escape"
+    // It said that it does: that stays.
+    r.ask()
+    r.feed("\u{1b}[?5u")
+    r.no_answer()
+    r.feed("\u{1b}")
+    assert r.settle().len() == 0
+}
+
 test "whatever comes in pieces, nothing breaks" {
     let tail = "\u{1b}[\u{1b}O\u{1b}\u{1b}[M\u{1b}[<\u{1b}[<;;M\u{1b}[<9;M\u{1b}[?u\u{1b}]\u{1b}_\u{1b}[;u\u{1b}[~\u{1b}[200~é\u{1b}[201~\u{1b}[I"
     for said in [SAID, tail, "\u{1b}[", "\u{1b}O", "\u{1b}[<"] {

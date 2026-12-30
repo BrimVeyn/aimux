@@ -48,6 +48,8 @@ pub struct Reader {
     priv held: std.bytes.Bytes,
     /// The terminal writes Esc and Alt as sequences, so that an Esc alone is the start of one.
     priv exact: bool = false,
+    /// It was asked whether it does, and has not said.
+    priv asked: bool = false,
 }
 
 pub fn Reader.new() -> Reader { Reader { held: std.bytes.Bytes.new() } }
@@ -59,6 +61,13 @@ pub fn Reader.feed(mut r: Reader, bytes: [u8]) -> Vec<Input> {
     r.held.push_bytes(bytes)
     r.take(false)
 }
+
+/// The terminal is asked a lot at the start, how it writes keys first of all. Until it has said, an Esc that comes alone is
+/// taken for the start of an answer.
+pub fn Reader.ask(mut r: Reader) { r.exact = true; r.asked = true }
+
+/// It says nothing: it is one of the old kind.
+pub fn Reader.no_answer(mut r: Reader) { if r.asked { r.exact = false; r.asked = false } }
 
 /// Nothing more came for a moment: an Esc held back was the key. The start of anything longer stays, as its rest would
 /// be typed into a pane.
@@ -92,7 +101,7 @@ priv fn Reader.take(mut r: Reader, last: bool) -> Vec<Input> {
             n = left
         }
         let raw = text[at..at + n].clone()
-        if raw.starts_with("\x1b[?") && raw.ends_with("u") { r.exact = raw != "\x1b[?0u" }
+        if raw.starts_with("\x1b[?") && raw.ends_with("u") { r.exact = raw != "\x1b[?0u"; r.asked = false }
         push_token(mut out, move raw)
         at += n
     }

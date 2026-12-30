@@ -14,15 +14,19 @@ struct Early {
     /// The document that has nothing in it yet, as the browser calls it.
     loader: str = "",
     empty_until: i64 = 0,
+    /// The last document that had something in it.
+    painted: str = "",
     odd_until: i64 = 0,
     /// The last one was held back for its shape.
     odd: bool = false,
 }
 
+/// Said twice, by the page and by the answer to what sent it there: after a crash only one of them comes.
 fn Early.opens(mut e: Early, loader: str, now: i64) {
     e.blank = false
+    if loader == e.loader { return }
     e.loader = loader.clone()
-    e.empty_until = now + EMPTY_NS
+    e.empty_until = if loader == e.painted { 0 } else { now + EMPTY_NS }
 }
 
 /// The page comes back as it was, or did not come.
@@ -35,6 +39,7 @@ fn Early.resizes(mut e: Early, now: i64) { e.odd_until = now + ODD_NS }
 
 /// Something the browser says of a document. True when there is now something to show.
 fn Early.hears(mut e: Early, loader: str, what: str, now: i64) -> bool {
+    if what == "firstContentfulPaint" { e.painted = loader.clone() }
     if e.empty_until == 0 || loader != e.loader { return false }
     if what == "load" { e.empty_until = std.num.min(e.empty_until, now + LOADED_NS) }
     if what != "firstContentfulPaint" { return false }

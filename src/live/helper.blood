@@ -722,7 +722,14 @@ priv fn Helper.take_answer(mut h: Helper, id: i64, v: std.json.Value) needs { Se
             // Asked to leave while it was on its way.
             if why.contains("ERR_ABORTED") { return }
             h.views[i].down = false
-            if why != "" { h.is_down(i, why) }
+            if why != "" { h.is_down(i, why); return }
+            // None is told for another place on the same page.
+            if aimux.json.get_text(result, "loaderId") is .Some(loader) {
+                let was_blank = h.views[i].early.blank
+                h.views[i].early.opens(loader, now_ns())
+                // It painted before it was known to have opened: nothing more may come.
+                if was_blank && h.views[i].early.empty_until == 0 { h.start_over(i) }
+            }
         }
         .Tree => {
             let o = aimux.ipc.Obj.new()

@@ -8,6 +8,8 @@ pub bundle Wires = { std.sys.Net, std.sys.Unix, std.sys.Poll }
 const ESCAPE_MS: i64 = 25
 /// And then for the rest of a sequence, before it counts as lost.
 const BROKEN_MS: i64 = 2000
+/// The least the terminal has to say how it writes keys, before it counts as one that does not know the question.
+const KEYS_MS: i64 = 1500
 /// The least time between two frames nobody pressed a key for.
 const FRAME_MS: i64 = 8
 /// What comes from a program this soon after a key is drawn at once, so many times.
@@ -286,6 +288,8 @@ priv fn turn_until_done(
     let palette_heard = false
     let settle_at: Option<i64> = .None
     let give_up = false
+    reader.ask()
+    let keys_by: Option<i64> = .Some(u.now + KEYS_MS)
     let drawn_at: i64 = 0
     let dirty = true
     let hurry = true
@@ -300,6 +304,12 @@ priv fn turn_until_done(
         u.app.now = aimux.ids.iso(u.now)
         if palette_heard || u.now >= palette_by {
             if u.tick(mut wire) { dirty = true }
+        }
+        // The colours were asked for after the keys.
+        if keys_by is .Some(t) && (palette_heard || u.now >= t) {
+            keys_by = .None
+            reader.no_answer()
+            if reader.is_waiting() { settle_at = .Some(u.now + ESCAPE_MS); give_up = false }
         }
         let every = u.config.number("statusBar.aiUsage.pollSeconds").to_u64()
         if every != poll_seconds {
@@ -382,6 +392,7 @@ priv fn turn_until_done(
 
         let due = u.next_due(wire)
         if settle_at is .Some(t) { due = std.num.min(due, t) }
+        if keys_by is .Some(t) { due = std.num.min(due, t) }
         if !palette_heard && palette_by > u.now { due = std.num.min(due, palette_by) }
         if dirty { due = std.num.min(due, if hurry { u.now } else { drawn_at + FRAME_MS }) }
         if u.media.parcels.len() > 0 { due = u.now }
