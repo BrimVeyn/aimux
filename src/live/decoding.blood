@@ -1,50 +1,98 @@
 /// Pictures are decoded beside the loop: 3 to 7 ms each, in which what moves would stand still.
 namespace aimux.live
 
-/// A picture to decode, begun at `stamp`, and where to leave its pixels: in memory under that name, or in a file.
-struct Coded { view: u64, n: i64, stamp: i64, exact: bool, watched: bool, data: str, shared: bool, at: str, old: str }
+/// A picture to decode, which goes to the terminal as a `whole` or in parts, begun at `stamp` of a page scrolled to `scroll` and `wide` pixels of its own across, and where to leave its pixels: in memory under that name, or in a file.
+struct Coded { view: u64, whole: bool, n: i64, stamp: i64, exact: bool, scroll: f64, wide: i64, data: str, shared: bool, at: str, old: i64 }
 
-struct Decoded { view: u64, n: i64, stamp: i64, exact: bool, shared: bool, at: str, w: i64, h: i64, moved: Option<Moved>, still: bool, fine: bool }
+/// A picture in shared memory or a file, for the terminal to read.
+struct Left { n: i64, at: str, w: i64, h: i64 }
+
+/// `base` is the whole picture it goes with; when that is itself, there is nothing under it. `edge` is the picture of its
+/// first and last rows, or 0.
+struct Decoded { view: u64, base: i64, left: Vec<Left>, area: aimux.state.Rect, place: i64, parts: Vec<Part>, edge: i64, n: i64, stamp: i64, exact: bool, shared: bool, w: i64, h: i64, moved: Option<Moved>, went: f64, still: bool, fine: bool }
+
+/// From one picture's number to the next: its parts have those between.
+const STEP: i64 = 16
 
 /// Until `jobs` is closed. A byte on `bell` says that there is something in `done`.
 fn decode_all(jobs: std.sync.Channel<Coded>, done: std.sync.Channel<Decoded>, bell: i32) needs { std.os.Libc, std.sys.Fs, std.sys.Net, Memory } {
     // Kept from one to the next: this much memory is slow to come by.
     let pixels: Vec<u8> = []
+    let part: Vec<u8> = []
     let seen: Vec<Seen> = []
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
-        let _ = done.try_send(decode(job, mut pixels, mut seen))
+        let _ = done.try_send(decode(job, mut pixels, mut part, mut seen))
         let _ = try std.os.Libc.write(bell, b"!")
     }
 }
 
 /// The last picture of a view, in short, and how far it had moved.
-priv struct Seen { view: u64, print: Print, before: Print, by: i64 }
+priv struct Seen { view: u64, scroll: f64, print: Print, before: Print, by: i64, sheet: Sheet }
 
-priv fn decode(j: Coded, mut pixels: Vec<u8>, mut seen: Vec<Seen>) -> Decoded needs { std.sys.Fs, std.sys.Net, Memory } {
-    let out = Decoded { view: j.view, n: j.n, stamp: j.stamp, exact: j.exact, shared: j.shared, at: j.at.clone(), w: 0, h: 0, moved: .None, still: false, fine: false }
+priv fn decode(j: Coded, mut pixels: Vec<u8>, mut part: Vec<u8>, mut seen: Vec<Seen>) -> Decoded needs { std.sys.Fs, std.sys.Net, Memory } {
+    let out = Decoded { view: j.view, base: j.n, left: [], area: NOTHING, place: 0, parts: [], edge: 0, n: j.n, stamp: j.stamp, exact: j.exact, shared: j.shared, w: 0, h: 0, moved: .None, went: 0.0, still: false, fine: false }
     let bytes = std.enc.base64_decode_vec(std.bytes.of_str(j.data).view_of(), .Standard) ?? { return out }
     pixels.clear()
     let Ok(head) = try image.decode_into(bytes, image.Caps { max_pixels: 67108864 }, mut pixels) else { return out }
     out.w = head.w.to_i64()
     out.h = head.h.to_i64()
-    if j.shared {
-        out.fine = share(j.at, pixels)
-        forget(j.old)
-    } else {
-        out.fine = (try std.sys.Fs.write(j.at, pixels)).is_ok()
-        std.sys.Fs.remove(j.old) ?? ()
-    }
-    if !j.watched { return out }
     let k = seen.find_index({ s => s.view == j.view }) ?? {
         if seen.len() > 7 { seen.clear() }
-        seen.push(Seen { view: j.view, print: no_print(), before: no_print(), by: 0 })
+        seen.push(Seen { view: j.view, scroll: j.scroll, print: no_print(), before: no_print(), by: 0, sheet: no_sheet() })
         seen.len() - 1
     }
     std.mem.swap(mut seen[k].print, mut seen[k].before)
     seen[k].print.take(pixels, out.w, out.h)
     out.still = same(seen[k].before, seen[k].print)
-    if !out.still { out.moved = moved(seen[k].before, seen[k].print, seen[k].by) }
+    out.went = j.scroll - seen[k].scroll
+    seen[k].scroll = j.scroll
+    // The browser says so of a page that scrolls as a whole; of a list in it, the pictures do.
+    let told = std.f64.round(out.went * out.w.to_f64() / std.num.max(1, j.wide).to_f64()).to_i64()
+    if !out.still { out.moved = moved(seen[k].before, seen[k].print, if told != 0 { told } else { seen[k].by }, told != 0) }
     seen[k].by = if out.moved is .Some(m) { m.by } else { 0 }
+    // One that went too far to tell where is another picture altogether.
+    let lost = told != 0 && !out.still && !(out.moved is .Some(m) && m.by == told)
+    let sheet = no_sheet()
+    std.mem.swap(mut sheet, mut seen[k].sheet)
+    if lost {
+        out.moved = sheet.by_word(told)
+        lost = out.moved is .None
+        if !lost { seen[k].by = told }
+    }
+    if out.moved.take() is .Some(m) { out.moved = .Some(sheet.still_there(seen[k].before, seen[k].print, move m)) }
+    let cuts: Option<Vec<Cut>> = if j.whole || j.exact || lost { .None } else { sheet.next(j.n, seen[k].before, seen[k].print, out.moved.clone()) }
+    out.fine = true
+    if cuts is .Some(all) {
+        for c in all {
+            cut_pixels(mut part, pixels, out.w, c)
+            let left = Left { n: c.part.n, at: "${j.at}${c.part.n}", w: c.part.w, h: c.part.h }
+            if !leave(j.shared, left.at, part) { out.fine = false }
+            out.left.push(move left)
+        }
+    } else {
+        sheet.begin(j.n, seen[k].print, out.moved.clone())
+        out.left.push(Left { n: j.n, at: "${j.at}${j.n}", w: out.w, h: out.h })
+        out.fine = leave(j.shared, out.left[0].at, pixels)
+    }
+    if sheet.area.w > 0 && out.moved is .Some(_) {
+        sheet.edges(mut part, pixels)
+        out.edge = j.n + STEP - 1
+        let at = "${j.at}${out.edge}"
+        if leave(j.shared, at, part) { out.left.push(Left { n: out.edge, at, w: sheet.area.w, h: 4 }) } else { out.edge = 0 }
+    }
+    // What did not get there is not there to be built on.
+    if !out.fine { sheet = no_sheet() }
+    // The terminal takes away what it has read; this is for one that did not.
+    for n in j.old..j.old + STEP { if j.shared { forget("${j.at}$n") } else { std.sys.Fs.remove("${j.at}$n") ?? () } }
+    out.base = sheet.base
+    out.area = sheet.area
+    out.place = sheet.place
+    out.parts = sheet.parts()
+    std.mem.swap(mut sheet, mut seen[k].sheet)
     out
+}
+
+priv fn leave(shared: bool, at: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Net, Memory } {
+    if shared { share(at, bytes) } else { (try std.sys.Fs.write(at, bytes)).is_ok() }
 }

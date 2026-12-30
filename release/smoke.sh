@@ -164,7 +164,8 @@ says() {
   done
 }
 says frame 1
-picture=$(sed -n 's/.*"path":"\([^"]*\)".*/\1/p' "$root/said" | head -n 1)
+# Its number, width, height and place.
+picture=$(sed -n 's/.*"left":"[0-9]* [0-9]* [0-9]* \([^"\\]*\).*/\1/p' "$root/said" | head -n 1)
 # Its one pixel, as red, green, blue and how solid it is.
 [ "$(wc -c <"$picture")" -eq 4 ] || fail "the live page's picture is not at $picture"
 says dialog 1

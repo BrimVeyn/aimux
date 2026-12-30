@@ -56,7 +56,7 @@ test "the page takes half of the panes' room, and none when both would be too na
 test "a new picture replaces the one before, and goes to the terminal as a file" {
     provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
         let u = a_page()
-        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, w: 800, h: 1000, path: "/tmp/1.png" })
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "file", left: "16 800 1000 /tmp/1.png" })
         u.pictures.begin()
         u.draw_live(0, u.places().page)
         let (before, after) = u.settle_pictures()
@@ -85,7 +85,7 @@ test "a terminal that has read a picture is what the helper hears of, once" {
     provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
         let u = a_page()
         u.live.way = "shared"
-        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, w: 800, h: 1000, shared: "/aimux-1" })
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-1" })
         u.pictures.begin()
         u.draw_live(0, u.places().page)
         let (before, _) = u.settle_pictures()
@@ -272,31 +272,50 @@ test "what scrolls is slid between two pictures, and what floats over it stays" 
     provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
         let u = a_page()
         u.live.way = "shared"
-        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, w: 800, h: 1000, shared: "/aimux-1" })
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-1" })
         u.pictures.begin()
         u.draw_live(0, u.places().page)
         let _ = u.settle_pictures()
         u.live_drawn()
         let _ = sent(mut u)
         let at = u.live_picture(0, u.live_body(0))
-        let slide = aimux.live.Said { what: "slide", page: "w1", n: 1, by: 40, left: 0, top: 68, wide: 800, high: 900, still: "600 800 160 100" }
-        u.slide_live(0, slide)
+        // The page went up by 40: a strip came in below, and a card floats over it.
+        let said = aimux.live.Said {
+            what: "parts", page: "w1", n: 2, base: 16, by: 44, area: "0 68 800 900", way: "shared", left: "33 800 40 /aimux-33\n34 160 100 /aimux-34",
+            parts: "16 0 0 68 800 900,33 0 0 968 800 40,34 1 600 800 160 100",
+        }
+        u.lay_parts(0, said)
         let bytes = sent(mut u)
-        // 40 further down in the picture, at where it starts: two rows of cells below the picture's top.
-        assert bytes.contains("\u{1b}[${at.y + 3};${at.x + 1}H") && bytes.contains("x=0,y=108,w=800,h=860,X=0,Y=0,z=1")
-        assert bytes.contains("x=600,y=800,w=160,h=100,X=8,Y=18,z=2")
-        // The card is there already; one of another picture is late.
-        slide.by = 44
-        u.slide_live(0, slide)
-        assert !sent(mut u).contains("z=2")
-        slide.n = 2
-        u.slide_live(0, slide)
+        // The terminal shows all of it at once, and does not wait for the pictures to be read.
+        assert bytes.contains("\u{1b}\\\u{1b}[?2026h") && bytes.ends_with("\u{1b}[?2026l")
+        assert bytes.contains("a=t,t=s,f=32,s=800,v=40") && bytes.contains("a=t,t=s,f=32,s=160,v=100")
+        // The whole one from 44 further down, at where the page starts; the strip where that ends; the card over both.
+        assert bytes.contains("\u{1b}[${at.y + 3};${at.x + 1}H") && bytes.contains("x=0,y=112,w=800,h=856,X=0,Y=0,z=2,")
+        assert bytes.contains("x=0,y=0,w=800,h=40,X=0,Y=6,z=3,") && bytes.contains("x=0,y=0,w=160,h=100,X=8,Y=18,z=104,")
+        // The whole one is not read yet either.
+        assert u.live.unread.len() == 2 && u.live.unread[1].2 == 2
+        // On by a little: nothing is sent again, and the card is there already.
+        u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 16, by: 48 })
+        let bytes = sent(mut u)
+        assert bytes.contains("y=116,w=800,h=852") && !bytes.contains("a=t") && !bytes.contains("z=104")
+        // Further than the strip goes: the last row of the page is drawn out below it, in whole cells.
+        u.lay_parts(0, aimux.live.Said {
+            what: "parts", page: "w1", n: 3, base: 16, by: 100, area: "0 68 800 900", way: "shared", left: "63 800 4 /aimux-63", edge: 63,
+            parts: "16 0 0 68 800 900,33 0 0 968 800 40,34 1 600 800 160 100",
+        })
+        assert sent(mut u).contains("x=0,y=3,w=800,h=1,X=0,Y=16,z=1,c=50,r=2,C=1")
+        u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 16, by: 40 })
+        assert sent(mut u).contains(",p=7001,q=2")
+        // One of a whole picture that was replaced is late.
+        u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 1, by: 60 })
         assert sent(mut u) == ""
-        // Back in its place, nothing is left over it.
-        slide.n = 1
-        slide.by = 0
-        u.slide_live(0, slide)
-        assert sent(mut u).contains("a=d,d=i") && !u.live.pages[0].slid
+        // The strip is no part of the next one: the terminal need not keep it.
+        let gone = u.live.pages[0].sheet.ids[0].1
+        u.lay_parts(0, aimux.live.Said { what: "parts", page: "w1", n: 4, base: 16, by: 0, area: "0 68 800 900", parts: "16 0 0 68 800 900" })
+        assert sent(mut u).contains("a=d,d=I,i=$gone") && u.live.pages[0].sheet.ids.len() == 0
+        // Another whole one takes the place of all.
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 5, base: 64, w: 800, h: 1000, way: "shared", left: "64 800 1000 /aimux-64" })
+        assert u.live.pages[0].sheet.parts.len() == 0
     } }
 }
 

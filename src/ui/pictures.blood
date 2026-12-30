@@ -298,9 +298,15 @@ fn overlap(a: aimux.state.Rect, b: aimux.state.Rect) -> aimux.state.Rect {
 /// Gives it an id in the terminal, for the upload that comes with this frame.
 fn Pictures.name(mut p: Pictures, i: u64) {
     if p.held[i].id > 0 { return }
-    p.held[i].id = FIRST_PANE_PICTURE + 1 + p.sent % PANE_PICTURES
-    p.sent += 1
+    p.held[i].id = p.spare_id()
     p.fresh.push(p.held[i].id)
+}
+
+/// An id for a picture in the terminal.
+fn Pictures.spare_id(mut p: Pictures) -> u64 {
+    let id = FIRST_PANE_PICTURE + 1 + p.sent % PANE_PICTURES
+    p.sent += 1
+    id
 }
 
 /// Marks the blank cells and remembers the others.
@@ -379,7 +385,7 @@ fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
         }
     }
     u.pictures.placed = move pieces
-    after.push_str(u.slides())
+    after.push_str(u.all_parts())
     u.pictures.moved = false
     (before.finish(), after.finish())
 }

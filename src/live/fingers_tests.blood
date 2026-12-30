@@ -110,12 +110,12 @@ test "what moved is told from what stayed, and by how much" {
     let new = no_print()
     old.take(page(0, false), 400, 300)
     new.take(page(24, false), 400, 300)
-    let .Some(m) = moved(old, new, 0) else { assert false; return }
+    let .Some(m) = moved(old, new, 0, false) else { assert false; return }
     assert m.by == 24 && m.x == 80 && m.y == 40 && m.w == 320 && m.h == 260 && m.still.len() == 0
     // Back up again.
-    let .Some(back) = moved(new, old, 24) else { assert false; return }
+    let .Some(back) = moved(new, old, 24, false) else { assert false; return }
     assert back.by == -24 && back.x == 80 && back.y == 40 && back.h == 260
-    assert moved(old, old, 24) is .None && same(old, old) && !same(old, new)
+    assert moved(old, old, 24, false) is .None && same(old, old) && !same(old, new)
 }
 
 test "a card that floats over what moved is laid back over it" {
@@ -123,7 +123,7 @@ test "a card that floats over what moved is laid back over it" {
     let new = no_print()
     old.take(page(0, true), 400, 300)
     new.take(page(24, true), 400, 300)
-    let .Some(m) = moved(old, new, 0) else { assert false; return }
+    let .Some(m) = moved(old, new, 0, false) else { assert false; return }
     assert m.x == 80 && m.y == 40 && m.h == 260 && m.still.len() == 1
     let r = m.still[0]
     assert r.x == 240 && r.w == 80 && r.y <= 160 && r.y + r.h >= 208 && r.h <= 64
@@ -136,7 +136,7 @@ test "the page is turned in step with its pictures, and slid in step with the sc
     assert next_turn(at, at + 8 * MS_T + TURN - MS_T) == at + 8 * MS_T + TURN * 2
     assert next_turn(0, at) == at + TURN
     let beat = (at, 8 * MS_T)
-    assert next_slide(beat, at + 3 * MS_T) == at + 10 * MS_T && next_slide(beat, at + 10 * MS_T) == at + 18 * MS_T
+    assert next_slide(beat, at + 3 * MS_T) == at + 8 * MS_T - AHEAD && next_slide(beat, at + 8 * MS_T - AHEAD) == at + 16 * MS_T - AHEAD
     // Of a screen that is not known.
     assert next_slide((0, 0), at) == at + SLIDE_EVERY
 }
@@ -149,4 +149,30 @@ test "a picture shows a place the page was sent to, or one of its own choosing" 
     assert v.roll.ways.len() == 2 && v.roll.ways[0].0 == 20.0
     // At none of them: off by what is due by then.
     assert v.off_by(24.0, 143 * MS_T) == 6.0
+}
+
+test "the page is sent ahead of the fingers by how fast they go, and never on two reports at once" {
+    let f = Fingers { heard: true }
+    f.over("w")
+    let _ = f.hear(turn(1000, 1.0, 1), 1001 * MS_T)
+    let _ = f.rows(rows_at(1002))
+    let _ = f.hear(turn(1000, 40.0, 2), 1002 * MS_T)
+    let _ = f.hear(turn(1008, 12.0, 2), 1009 * MS_T)
+    assert f.whose is .Ours && f.speed(1009 * MS_T).0 == 0.0
+    for k in 2i64..8i64 { let _ = f.hear(turn(1000 + k * 8, 8.0, 2), (1001 + k * 8) * MS_T) }
+    // A point each millisecond.
+    let (speed, running) = f.speed(1058 * MS_T)
+    assert std.f64.abs(speed * 1000000.0 - 1.0) < 0.05 && !running
+    // They hold still.
+    assert f.speed(1100 * MS_T).0 == 0.0
+}
+
+test "nothing is sent ahead past the end of the page, nor far" {
+    let v = View { id: 1, page: "w", program: "", url: "", here: "", width: 800, height: 800, scale: 1 }
+    assert ahead_of(v, 0.001, 36000000.0, 0.0) == 0.0
+    v.roll.room = .Some((0.0, 100.0))
+    assert ahead_of(v, 0.001, 36000000.0, 0.0) == 100.0 && ahead_of(v, 0.001, 36000000.0, 90.0) == 10.0
+    assert ahead_of(v, -0.001, 36000000.0, 0.0) == 0.0
+    v.roll.room = .Some((5000.0, 5000.0))
+    assert ahead_of(v, 0.001, 36000000.0, 0.0) == 200.0 && ahead_of(v, -0.001, 36000000.0, 0.0) == -200.0
 }

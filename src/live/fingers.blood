@@ -47,6 +47,7 @@ pub struct Fingers {
     /// The shortest a report took to get here. What took longer was held up on the way.
     lag: Option<i64> = .None,
     last_at: i64 = 0,
+    running: bool = false,
     /// Notches were heard then: rows are what a wheel sends.
     notch_at: i64 = 0,
     waiting: Vec<Rows> = [],
@@ -79,6 +80,7 @@ pub fn Fingers.hear(mut f: Fingers, s: Scroll, now: i64) -> Vec<Rows> {
     }
     let anew = s.phase == 1 || s.runout == 0 && now - f.last_at > PAUSE
     f.last_at = now
+    f.running = s.runout != 0
     f.under = s.window
     f.here = (s.x, s.y)
     if anew {
@@ -146,6 +148,19 @@ pub fn Fingers.place(f: Fingers, now: i64, behind: i64) -> (f64, f64) {
     if t <= from { return (a.x, a.y) }
     let part = (t - from).to_f64() / (b.time - from).to_f64()
     (a.x + (b.x - a.x) * part, a.y + (b.y - a.y) * part)
+}
+
+/// How far down they go in a nanosecond, by the last few reports; 0 once these stop. And whether that is a flick running
+/// out, which nobody holds back.
+pub fn Fingers.speed(f: Fingers, now: i64) -> (f64, bool) {
+    let last = f.last()
+    let t = now - (f.lag ?? 0)
+    if !(f.whose is .Ours) || t - last.time > 25 * MS_I { return (0.0, false) }
+    let i = f.line.len()
+    while i > 0 && f.line[i - 1].time > last.time - 40 * MS_I { i -= 1 }
+    // Two reports right after each other say nothing of how fast it is.
+    if i >= f.line.len() || last.time - f.line[i].time < 15 * MS_I { return (0.0, false) }
+    ((last.y - f.line[i].y) / (last.time - f.line[i].time).to_f64(), f.running)
 }
 
 /// Where this movement started.

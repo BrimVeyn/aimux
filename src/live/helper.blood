@@ -84,6 +84,9 @@ struct View {
     casting: bool = false,
     /// The next picture is to be exact, as the page holds still; and when it will have.
     exact: bool = false,
+    /// The next one is to be whole, or all are: something lies over it at the interface.
+    anew: bool = false,
+    flat: bool = false,
     rest_at: u64 = 0,
     /// The last quick picture. The same one again says that nothing changed since.
     last: str = "",
@@ -188,7 +191,7 @@ pub fn run_helper(args: Vec<str>) -> u8 needs { Serving } {
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move done)
         for fd in [ear_fd, bell_fd] { std.sys.Net.close_quiet(move std.os.from_raw(fd)) }
-        for v in h.views { for n in v.told - ON_THE_WAY - 1..v.told + 1 { forget("$name-${v.id}-$n") } }
+        for v in h.views { for n in (v.told - ON_THE_WAY - 1) * STEP..(v.told + 1) * STEP { forget("$name-${v.id}-$n") } }
         h.drop_hand()
         let Helper { poll, browser, hand_child, .. } = move h
         Vec.drain_with(move hand_child) { move c => std.sys.IoChild.abort(move c) }
@@ -508,6 +511,7 @@ priv fn Helper.cast(mut h: Helper, i: u64, on: bool) {
         // Its window came back smaller than the page.
         h.measure(i)
         h.views[i].last = ""
+        h.views[i].anew = true
         h.recast(i, false)
         return
     }
@@ -584,24 +588,50 @@ priv fn Helper.tell_frame(mut h: Helper, i: u64, data: str) needs { Serving } {
         // The old one is for a terminal that did not remove it.
         let (id, shared) = (h.views[i].id, h.way is .Shared)
         let place = if shared { "${h.name}-$id-" } else { "${h.dir}/$id-" }
-        h.coded.push(Coded { view: id, n, stamp: h.views[i].roll.stamp, exact: h.views[i].exact, watched: true, data: data.clone(), shared, at: "$place$n", old: "$place${n - ON_THE_WAY - 2}" })
+        let whole = h.views[i].flat || h.views[i].anew
+        h.views[i].anew = false
+        h.coded.push(Coded { view: id, whole, n: n * STEP, stamp: h.views[i].roll.stamp, exact: h.views[i].exact, scroll: h.views[i].roll.scroll, wide: h.views[i].width, data: data.clone(), shared, at: place, old: (n - ON_THE_WAY - 2) * STEP })
     }
     h.views[i].told = n
     h.views[i].told_at = std.sys.Clock.now()
 }
 
 priv fn Helper.pass_decoded(mut h: Helper, move d: Decoded) needs { Serving } {
-    let .Some(i) = h.views.find_index({ v => v.id == d.view }) else { if d.shared { forget(d.at) }; return }
-    if !d.fine { h.views[i].drawn = std.num.max(h.views[i].drawn, d.n); return }
-    let o = said("frame", h.views[i].page)
-    o.text(if d.shared { "shared" } else { "path" }, d.at)
-    o.number("n", d.n)
-    o.number("w", d.w)
-    o.number("h", d.h)
+    let .Some(i) = h.views.find_index({ v => v.id == d.view }) else { for l in d.left { if d.shared { forget(l.at) } }; return }
+    let n = d.n / STEP
+    if !d.fine { h.views[i].drawn = std.num.max(h.views[i].drawn, n); return }
+    // Between two refreshes it would hold the terminal up for the next one.
+    h.show_held(i)
     let now = now_ns()
-    h.views[i].roll.n = d.n
+    if h.views[i].roll.slide_at > now { h.views[i].roll.held.push(move d); return }
+    h.show(i, d)
+}
+
+/// Shows the picture that waits for the next refresh of the screen, if one does.
+fn Helper.show_held(mut h: Helper, i: u64) needs { Serving } {
+    for d in std.mem.take(mut h.views[i].roll.held) { h.show(i, d) }
+}
+
+priv fn Helper.show(mut h: Helper, i: u64, d: Decoded) needs { Serving } {
+    let whole = d.base == d.n
+    let o = said(if whole { "frame" } else { "parts" }, h.views[i].page)
+    o.text("way", if d.shared { "shared" } else { "file" })
+    o.text("left", std.text.join(["${l.n} ${l.w} ${l.h} ${l.at}" for l in d.left], "\n"))
+    o.number("n", d.n / STEP)
+    o.number("base", d.base)
+    if whole { o.number("w", d.w); o.number("h", d.h) }
+    if d.edge > 0 { o.number("edge", d.edge) }
+    if d.area.w > 0 {
+        o.text("area", "${d.area.x} ${d.area.y} ${d.area.w} ${d.area.h}")
+        o.text("parts", write_parts(d.parts))
+    } else if d.parts.len() > 0 { o.text("parts", write_parts(d.parts)) }
+    let now = now_ns()
+    h.views[i].roll.base = d.base
+    h.views[i].roll.area = d.area
+    h.views[i].roll.place = d.place
     h.see(i, d, now)
-    h.put_slide(i, mut o, now)
+    h.views[i].roll.slid = h.slide(i, now)
+    o.number("by", d.place + h.views[i].roll.slid)
     tell(move o)
 }
 
@@ -752,6 +782,7 @@ priv fn Helper.take_event(mut h: Helper, v: std.json.Value) needs { Serving } {
             let .Some(n) = aimux.json.get_num(p, "sessionId") else { return }
             if !h.views[i].casting { return }
             // By the clock on the wall, in seconds; ours counts from elsewhere.
+            if aimux.json.get_num(aimux.json.get(p, "metadata"), "scrollOffsetY") is .Some(y) { h.views[i].roll.scroll = y }
             if aimux.json.get_num(aimux.json.get(p, "metadata"), "timestamp") is .Some(t) {
                 h.views[i].roll.stamp = std.f64.round(t * 1000000.0).to_i64() * 1000 - std.sys.Clock.wall().ns + now_ns()
             }
@@ -870,6 +901,11 @@ priv fn Helper.obey(mut h: Helper, v: std.json.Value) needs { Serving } {
             if h.views[i].here != "" { h.views[i].url = h.views[i].here.clone() }
             // Only the way there says that it failed; but to a place on the same page there is none.
             if h.views[i].down || !h.views[i].url.contains("#") { h.go(i) } else { h.ask_page(i, .Nothing, "Page.reload", "{}") }
+        }
+        "flat" => {
+            h.views[i].flat = aimux.json.get_bool(v, "on") ?? false
+            // The one there is has parts that cannot be shown now.
+            if h.views[i].flat { h.views[i].anew = true; h.views[i].last = ""; h.recast(i, false) }
         }
         "back" => h.ask_page(i, .Listed, "Page.getNavigationHistory", "{}"),
         "point" => h.point(i, aimux.json.get_bool(v, "on") ?? false),

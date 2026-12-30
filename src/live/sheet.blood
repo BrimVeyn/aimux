@@ -1,0 +1,385 @@
+/// What the terminal has of a page, in parts, and what it lacks of the next picture.
+///
+/// A picture of a whole tab is 20 MB, and a terminal that takes one in misses a refresh of the screen. Of a page that
+/// scrolls almost all of it is there already, further up or down. So only the rows that are new, or are not what the
+/// terminal has there, become a part of their own; the others are laid where they are now. What floats over them is
+/// a part that stays. When that is no longer worth it, and once the page rests, there is a whole picture again.
+namespace aimux.live
+
+/// `n` is the picture it is cut from, or lies in when that is the whole one. One that goes along has its place on the
+/// page, counted from the whole picture; one that stays has it on the picture.
+@derive(Copy, Eq, Show)
+pub struct Part { pub n: i64, pub stays: bool, pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
+
+/// A part to be sent, and the row of the new picture it starts at.
+@derive(Copy)
+struct Cut { part: Part, from: i64 }
+
+/// A part, and how light it is, as in a `Print`.
+priv struct Known { part: Part, light: Vec<u16> }
+
+struct Sheet {
+    /// The whole picture under it all; 0 for none.
+    base: i64 = 0,
+    w: i64 = 0,
+    h: i64 = 0,
+    /// What moves in it; no width as long as nothing did.
+    area: aimux.state.Rect = NOTHING,
+    /// How far up it has gone since.
+    place: i64 = 0,
+    known: Vec<Known> = [],
+    /// What lies over it and stays.
+    still: Vec<aimux.state.Rect> = [],
+    /// What was seen to float over the page, wherever the page moves by now.
+    floats: Vec<aimux.state.Rect> = [],
+    /// Pictures in a row in which much more moves than that.
+    odd: i64 = 0,
+}
+
+const NOTHING: aimux.state.Rect = aimux.state.Rect { x: 0, y: 0, w: 0, h: 0 }
+/// So many parts at most.
+const PARTS: u64 = 28
+/// And of one picture.
+const CUTS: u64 = 14
+/// A part grows with what comes in next to it until it has so many rows.
+const TALL: i64 = 128
+/// Of what moves: beyond that the nearest are sent as one.
+const RUNS: u64 = 4
+/// Rows between two that are the same are not worth a part of their own.
+const GAP: i64 = 24
+/// So many things that float.
+const FLOATS: u64 = 8
+/// Rows that are compared together, and the least that tells them apart: of the ten samples of a column.
+const BLOCK: u64 = 8
+const PLAIN: i64 = 260
+/// What is enough next to rows that are told apart.
+const FAINT: i64 = 60
+/// Pictures as large as this are sent whole: the terminal takes them in as fast.
+const SMALL: i64 = 400000
+
+fn no_sheet() -> Sheet { Sheet {} }
+
+/// The columns of a print that `r` covers.
+priv fn columns(r: aimux.state.Rect, cols: u64) -> (u64, u64) {
+    let c = COLUMN.to_i64()
+    (std.num.min(cols, (r.x / c).to_u64()), std.num.min(cols, ((r.x + r.w + c - 1) / c).to_u64()))
+}
+
+priv fn rect_of(p: Part) -> aimux.state.Rect { aimux.state.Rect { x: p.x, y: p.y, w: p.w, h: p.h } }
+
+/// Of the rows and columns of a rectangle.
+priv fn cut_light(p: Print, r: aimux.state.Rect) -> Vec<u16> {
+    let (left, right) = columns(r, p.cols)
+    let out: Vec<u16> = []
+    for y in r.y.to_u64()..(r.y + r.h).to_u64() { for c in left..right { out.push(p.light[y * p.cols + c]) } }
+    out
+}
+
+/// Starts again from a whole picture. What is known to move in it can be slid at once.
+fn Sheet.begin(mut s: Sheet, n: i64, new: Print, m: Option<Moved>) {
+    s.base = n
+    s.w = new.w
+    s.h = new.h
+    s.place = 0
+    s.odd = 0
+    s.known = []
+    s.still = []
+    s.area = NOTHING
+    if m is .Some(m) { s.take_area(new, m) }
+}
+
+priv fn Sheet.take_area(mut s: Sheet, print: Print, m: Moved) {
+    s.area = aimux.state.Rect { x: m.x, y: m.y, w: m.w, h: m.h }
+    s.known = [Known { part: Part { n: s.base, stays: false, x: m.x, y: m.y, w: m.w, h: m.h }, light: cut_light(print, s.area) }]
+    s.still = within_of(m.still, s.area)
+    for r in s.still.clone() { s.known.push(Known { part: Part { n: s.base, stays: true, x: r.x, y: r.y, w: r.w, h: r.h }, light: cut_light(print, r) }) }
+}
+
+/// What the terminal lacks of picture `n`, or nothing when it is better off with the whole of it.
+fn Sheet.next(mut s: Sheet, n: i64, old: Print, new: Print, m: Option<Moved>) -> Option<Vec<Cut>> {
+    if s.base == 0 || s.w != new.w || s.h != new.h || new.cols == 0 || new.w * new.h < SMALL { return .None }
+    let (by, wavers) = (0i64, false)
+    if m is .Some(m) {
+        if s.area.w == 0 {
+            // Something else lies on it by now.
+            if s.known.len() > 0 { return .None }
+            s.take_area(old, m)
+        }
+        if !s.fits(m) { return .None }
+        // A blank header may go along or stay, for all one can tell.
+        wavers = !s.is_close(m)
+        by = m.by
+        s.place += by
+        s.still = within_of(m.still, s.area)
+    }
+    let cuts: Vec<Cut> = []
+    if s.area.w > 0 && !s.moving_rows(n, old, new, by, mut cuts) { return .None }
+    s.staying(n, new, mut cuts)
+    let before = cuts.len()
+    if !s.around_it(n, old, new, mut cuts) { return .None }
+    let beside: i64 = 0
+    for k in before..cuts.len() { beside += cuts[k].part.w * cuts[k].part.h }
+    s.odd = if wavers && beside * 6 > s.w * s.h { s.odd + 1 } else { 0 }
+    if s.odd > 3 { return .None }
+    let sent: i64 = 0
+    for c in cuts { sent += c.part.w * c.part.h }
+    if cuts.len() > CUTS || s.known.len() > PARTS || sent * 4 > s.w * s.h * 3 { return .None }
+    .Some(cuts)
+}
+
+/// The same part of the picture went that far, by the browser's word: for one that changes too much to see it. Each row is
+/// compared all the same, so it costs no more than a whole picture if that is wrong.
+fn Sheet.by_word(s: Sheet, by: i64) -> Option<Moved> {
+    let a = s.area
+    if s.base == 0 || a.w == 0 || far(by) >= a.h { return .None }
+    .Some(Moved { x: a.x, y: a.y, w: a.w, h: a.h, by, still: s.still.clone() })
+}
+
+/// Whether what moved is mostly the same part of the picture as before.
+priv fn Sheet.fits(s: Sheet, m: Moved) -> bool {
+    let a = s.area
+    let (w, h) = (std.num.min(a.x + a.w, m.x + m.w) - std.num.max(a.x, m.x), std.num.min(a.y + a.h, m.y + m.h) - std.num.max(a.y, m.y))
+    w > 0 && h > 0 && w * h * 2 > a.w * a.h && w * h * 2 > m.w * m.h
+}
+
+priv fn Sheet.is_close(s: Sheet, m: Moved) -> bool {
+    let a = s.area
+    far(a.x - m.x) <= GAP && far(a.x + a.w - m.x - m.w) <= GAP && far(a.y - m.y) <= GAP && far(a.y + a.h - m.y - m.h) <= GAP
+}
+
+/// What floats over what moves, as far as it does: beyond, it is part of what is around.
+priv fn within_of(all: Vec<aimux.state.Rect>, a: aimux.state.Rect) -> Vec<aimux.state.Rect> {
+    let out: Vec<aimux.state.Rect> = []
+    for r in all {
+        let (x, y) = (std.num.max(r.x, a.x), std.num.max(r.y, a.y))
+        let one = aimux.state.Rect { x, y, w: std.num.min(r.x + r.w, a.x + a.w) - x, h: std.num.min(r.y + r.h, a.y + a.h) - y }
+        if one.w > 0 && one.h > 0 { out.push(one) }
+    }
+    out
+}
+
+priv fn far(d: i64) -> i64 { std.num.max(d, 0 - d) }
+
+/// Runs of rows that are marked, as (first, after the last).
+priv fn runs(marked: Vec<bool>, from: i64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for i in 0..marked.len() {
+        if !marked[i] { continue }
+        let y = from + i.to_i64()
+        let k = out.len()
+        if k > 0 && y - out[k - 1].1 < GAP { out[k - 1] = (out[k - 1].0, y + 1) } else { out.push((y, y + 1)) }
+    }
+    out
+}
+
+priv fn join_nearest(mut all: Vec<(i64, i64)>) {
+    let k = 1u64
+    for i in 2..all.len() { if all[i].0 - all[i - 1].1 < all[k].0 - all[k - 1].1 { k = i } }
+    all[k - 1] = (all[k - 1].0, all[k].1)
+    let _ = try all.remove(k)
+}
+
+/// The rows of what moves that are not what the terminal has there.
+priv fn Sheet.moving_rows(mut s: Sheet, n: i64, old: Print, new: Print, by: i64, mut cuts: Vec<Cut>) -> bool {
+    let a = s.area
+    let (left, right) = columns(a, new.cols)
+    let wide = right - left
+    // Who has each row: the last one that does lies on top.
+    let owner: Vec<u64> = Vec.filled(a.h.to_u64(), 0)
+    for k in 0..s.known.len() {
+        let p = s.known[k].part
+        if p.stays { continue }
+        let y = p.y - s.place - a.y
+        for r in std.num.max(0, y)..std.num.min(a.h, y + p.h) { owner[r.to_u64()] = k + 1 }
+    }
+    let marked: Vec<bool> = Vec.filled(a.h.to_u64(), false)
+    // By how much the light of a column is off, over the rows of a block. What a JPEG does to the edges of text evens
+    // out over those; what is really another does not.
+    let off: Vec<i64> = Vec.filled(wide, 0)
+    // Rows that differ less than that, which say nothing alone.
+    let faint: Vec<bool> = Vec.filled(a.h.to_u64(), false)
+    for r in 0u64..a.h.to_u64() {
+        if r % BLOCK == 0 { for c in 0..wide { off[c] = 0 } }
+        let y = r.to_i64() + a.y
+        if owner[r] == 0 { marked[r] = true; continue }
+        let here = y.to_u64() * new.cols + left
+        let k = owner[r] - 1
+        let there = (y + s.place - s.known[k].part.y).to_u64() * wide
+        for c in 0..wide {
+            let light = new.light[here + c].to_i64()
+            // Where nothing moved, the same page makes the same picture, to the last bit.
+            let d = light - if by == 0 { old.light[here + c].to_i64() } else { s.known[k].light[there + c].to_i64() }
+            if d == 0 { continue }
+            off[c] += d
+            let differs = by == 0 || far(d) > PLAIN || far(off[c]) > PLAIN
+            if !differs && !faint[r] && (far(d) > FAINT || far(off[c]) > FAINT) && !s.under_still((left + c).to_i64() * COLUMN.to_i64(), y) {
+                for q in r / BLOCK * BLOCK..std.num.min(marked.len(), (r / BLOCK + 1) * BLOCK) { faint[q] = true }
+            }
+            if !differs || s.under_still((left + c).to_i64() * COLUMN.to_i64(), y) { continue }
+            for q in r / BLOCK * BLOCK..std.num.min(marked.len(), (r / BLOCK + 1) * BLOCK) { marked[q] = true }
+            break
+        }
+    }
+    // Next to what clearly changed they did too: text that comes in is another at its top and its foot, and hardly in between.
+    for r in 1..marked.len() { if faint[r] && marked[r - 1] { marked[r] = true } }
+    for k in 1..marked.len() { let r = marked.len() - 1 - k; if faint[r] && marked[r + 1] { marked[r] = true } }
+    let found = runs(marked, a.y)
+    let rows: i64 = 0
+    for f in found { rows += f.1 - f.0 }
+    // Pictures that fade in are new in most rows, and that is still less than all of it.
+    if rows * 4 > a.h * 3 { return false }
+    while found.len() > RUNS { join_nearest(mut found) }
+    for f in found {
+        let (y0, y1) = f
+        // With the small ones it touches, lest each picture leaves a sliver.
+        for k in 0..s.known.len() {
+            let p = s.known[k].part
+            let top = p.y - s.place
+            if p.stays || p.n == s.base || p.h >= TALL || top > y1 || top + p.h < y0 || top < a.y || top + p.h > a.y + a.h { continue }
+            y0 = std.num.min(y0, top)
+            y1 = std.num.max(y1, top + p.h)
+        }
+        let part = Part { n: n + 1 + cuts.len().to_i64(), stays: false, x: a.x, y: y0 + s.place, w: a.w, h: y1 - y0 }
+        s.known.retain { k => k.part.stays || k.part.y < part.y || k.part.y + k.part.h > part.y + part.h }
+        s.known.push(Known { part, light: cut_light(new, aimux.state.Rect { x: a.x, y: y0, w: a.w, h: y1 - y0 }) })
+        cuts.push(Cut { part, from: y0 })
+    }
+    // A screen in each direction is kept, for when it goes back.
+    let (first, last) = (a.y + s.place - a.h, a.y + s.place + a.h * 2)
+    s.known.retain { k => k.part.stays || k.part.y + k.part.h > first && k.part.y < last }
+    true
+}
+
+priv fn Sheet.under_still(s: Sheet, x: i64, y: i64) -> bool { s.still.any { r => y >= r.y && y < r.y + r.h && x + COLUMN.to_i64() > r.x && x < r.x + r.w } }
+
+/// What lies over it: the page shows through at the corners, so it is another with most pictures.
+priv fn Sheet.staying(mut s: Sheet, n: i64, new: Print, mut cuts: Vec<Cut>) {
+    let (a, still) = (s.area, s.still.clone())
+    s.known.retain { k => !k.part.stays || still.contains(rect_of(k.part)) || !within(rect_of(k.part), a) }
+    for r in still {
+        let light = cut_light(new, r)
+        if s.known.any({ k => k.part.stays && rect_of(k.part) == r && k.light == light }) { continue }
+        s.put_still(n, r, light, mut cuts)
+    }
+}
+
+priv fn Sheet.put_still(mut s: Sheet, n: i64, r: aimux.state.Rect, light: Vec<u16>, mut cuts: Vec<Cut>) {
+    let part = Part { n: n + 1 + cuts.len().to_i64(), stays: true, x: r.x, y: r.y, w: r.w, h: r.h }
+    s.known.retain { k => !k.part.stays || !within(rect_of(k.part), r) }
+    s.known.push(Known { part, light: light.clone() })
+    cuts.push(Cut { part, from: r.y })
+}
+
+priv fn within(a: aimux.state.Rect, b: aimux.state.Rect) -> bool { a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h }
+
+/// What changed above, below and beside what moves; or anywhere, when nothing does.
+priv fn Sheet.around_it(mut s: Sheet, n: i64, old: Print, new: Print, mut cuts: Vec<Cut>) -> bool {
+    let a = s.area
+    let sides: Vec<aimux.state.Rect> = if a.w == 0 { [aimux.state.Rect { x: 0, y: 0, w: s.w, h: s.h }] } else {
+        [aimux.state.Rect { x: 0, y: 0, w: s.w, h: a.y }, aimux.state.Rect { x: 0, y: a.y + a.h, w: s.w, h: s.h - a.y - a.h },
+            aimux.state.Rect { x: 0, y: a.y, w: a.x, h: a.h }, aimux.state.Rect { x: a.x + a.w, y: a.y, w: s.w - a.x - a.w, h: a.h }]
+    }
+    for side in sides {
+        if side.w <= 0 || side.h <= 0 { continue }
+        let (left, right) = columns(side, new.cols)
+        let (first, last) = (-1i64, -1i64)
+        for y in side.y..side.y + side.h {
+            let row = y.to_u64() * new.cols
+            for c in left..right {
+                if new.light[row + c] == old.light[row + c] { continue }
+                if first < 0 { first = y }
+                last = y
+                break
+            }
+        }
+        if first < 0 { continue }
+        // Over what lies there already: one part for each side.
+        for k in s.known {
+            if !k.part.stays || !within(rect_of(k.part), side) { continue }
+            first = std.num.min(first, k.part.y)
+            last = std.num.max(last, k.part.y + k.part.h - 1)
+        }
+        let r = aimux.state.Rect { x: side.x, y: first, w: side.w, h: last - first + 1 }
+        if r.w * r.h * 2 > s.w * s.h { return false }
+        s.put_still(n, r, [], mut cuts)
+    }
+    true
+}
+
+/// What really floats over the page. One picture can say too little of a card that does, and stems of letters that fade in
+/// look as if they stayed: what floated before goes on doing so until it clearly does not, and anything else has to be
+/// clear about it.
+fn Sheet.still_there(mut s: Sheet, old: Print, new: Print, move m: Moved) -> Moved {
+    if old.w != new.w || old.h != new.h { s.floats = []; return m }
+    let all: Vec<aimux.state.Rect> = []
+    for r in s.floats {
+        let (stayed, not) = weigh(old, new, r, m.by)
+        if stayed >= not { all.push(r) }
+    }
+    for r in m.still {
+        let (stayed, not) = weigh(old, new, r, m.by)
+        let clear = stayed > not * 3
+        let .Some(k) = all.find_index({ q => touch(q, r) }) else { if clear { all.push(r) }; continue }
+        if !clear || within(r, all[k]) { continue }
+        let q = all[k]
+        let (x, y) = (std.num.min(q.x, r.x), std.num.min(q.y, r.y))
+        all[k] = aimux.state.Rect { x, y, w: std.num.max(q.x + q.w, r.x + r.w) - x, h: std.num.max(q.y + q.h, r.y + r.h) - y }
+    }
+    while all.len() > FLOATS {
+        let k = 0u64
+        for i in 1..all.len() { if all[i].w * all[i].h < all[k].w * all[k].h { k = i } }
+        let _ = try all.remove(k)
+    }
+    m.still = all.clone()
+    s.floats = move all
+    m
+}
+
+priv fn touch(a: aimux.state.Rect, b: aimux.state.Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// How much of it can only have stayed, and how much cannot. What looks the same both ways does not count.
+priv fn weigh(old: Print, new: Print, r: aimux.state.Rect, by: i64) -> (i64, i64) {
+    let (left, right) = columns(r, new.cols)
+    let (stayed, not) = (0i64, 0i64)
+    for y in std.num.max(r.y, 0 - by)..std.num.min(std.num.min(r.y + r.h, new.h), new.h - by) {
+        let (here, was) = (y.to_u64() * new.cols, (y + by).to_u64() * new.cols)
+        for c in left..right {
+            let stays = !apart(new.light[here + c], old.light[here + c])
+            if stays && apart(new.light[here + c], old.light[was + c]) { stayed += 1 } else if !stays { not += 1 }
+        }
+    }
+    (stayed, not)
+}
+
+/// The first and the last row of what moves, twice each: drawn out over what no picture has shown yet.
+fn Sheet.edges(s: Sheet, mut out: Vec<u8>, pixels: Vec<u8>) {
+    out.clear()
+    for y in [s.area.y, s.area.y, s.area.y + s.area.h - 1, s.area.y + s.area.h - 1] {
+        let at = ((y * s.w + s.area.x) * 4).to_u64()
+        out.push_bytes(pixels[at..at + (s.area.w * 4).to_u64()])
+    }
+}
+
+fn Sheet.parts(s: Sheet) -> Vec<Part> { [k.part for k in s.known] }
+
+/// The pixels of a part.
+fn cut_pixels(mut out: Vec<u8>, pixels: Vec<u8>, w: i64, c: Cut) {
+    out.clear()
+    for y in c.from..c.from + c.part.h {
+        let at = ((y * w + c.part.x) * 4).to_u64()
+        out.push_bytes(pixels[at..at + (c.part.w * 4).to_u64()])
+    }
+}
+
+/// As it is told to the interface.
+pub fn write_parts(all: Vec<Part>) -> str { std.text.join(["${p.n} ${if p.stays { "1" } else { "0" }} ${p.x} ${p.y} ${p.w} ${p.h}" for p in all], ",") }
+
+pub fn read_parts(text: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for one in text.split(",") {
+        let v: Vec<i64> = []
+        for w in one.split(" ") { v.push(std.num.parse_i64(w) ?? -1) }
+        if v.len() == 6 && v[2] >= 0 && v[4] > 0 && v[5] > 0 { out.push(Part { n: v[0], stays: v[1] == 1, x: v[2], y: v[3], w: v[4], h: v[5] }) }
+    }
+    out
+}

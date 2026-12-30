@@ -37,10 +37,11 @@ pub fn Print.take(mut p: Print, pixels: [u8], w: i64, h: i64) {
 /// that did not: a card or a button that floats over the page.
 pub struct Moved { pub by: i64, pub x: i64, pub y: i64, pub w: i64, pub h: i64, pub still: Vec<aimux.state.Rect> }
 
-/// `hint` is how far it went the last time, which is tried first.
-pub fn moved(old: Print, new: Print, hint: i64) -> Option<Moved> {
+/// `hint` is how far it went the last time, which is tried first; or how far the browser says it went, which settles it
+/// where the pictures do not say otherwise: lines of text look like the next ones.
+pub fn moved(old: Print, new: Print, hint: i64, told: bool) -> Option<Moved> {
     if old.w != new.w || old.h != new.h || new.cols == 0 || new.h < 64 { return .None }
-    let by = distance(old, new, hint)
+    let by = distance(old, new, hint, told)
     if by == 0 { return .None }
     tally(old, new, by).part(old, new, by)
 }
@@ -52,7 +53,7 @@ const SAMPLES: u64 = 48
 const CAPPED: i64 = 300
 
 /// How far up it went, by a number of its rows: where they were, all taken together, they are most alike.
-priv fn distance(old: Print, new: Print, hint: i64) -> i64 {
+priv fn distance(old: Print, new: Print, hint: i64, told: bool) -> i64 {
     let rows: Vec<u64> = []
     for y in 0..new.h.to_u64() {
         let here = y * new.cols
@@ -65,7 +66,11 @@ priv fn distance(old: Print, new: Print, hint: i64) -> i64 {
     let (best, least) = (0i64, unlike(old, new, picked, 0, std.i64.MAX))
     // Half as good again as if it had not moved, at least.
     least = least * 2 / 3
-    if hint != 0 && std.num.max(hint, 0 - hint) <= far { let n = unlike(old, new, picked, hint, least); if n < least { least = n; best = hint } }
+    if hint != 0 && std.num.max(hint, 0 - hint) < new.h / 2 {
+        let n = unlike(old, new, picked, hint, least)
+        if n < least { least = n; best = hint }
+        if told && best == hint { return hint }
+    }
     for k in 1i64..far + 1 {
         for by in [k, 0 - k] {
             let n = unlike(old, new, picked, by, least)

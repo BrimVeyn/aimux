@@ -39,8 +39,8 @@ does all that takes time with what they send, so that neither drawing nor a key 
 - The browser sends a picture when something changed (`Page.startScreencast`) and none otherwise. While a page moves that
   is a JPEG, which it makes 60 times a second where a PNG takes it longer; 110 ms after the last change one PNG takes its
   place, so that what holds still is exact.
-- The helper decodes it on a thread of its own and puts the pixels in shared memory, of which the terminal gets the name (`t=s`): 230 bytes a
-  frame, and nothing left to decode. A terminal that cannot read that gets a file (`t=t`), and one that reads neither,
+- The helper decodes it on a thread of its own and puts the pixels in shared memory, of which the terminal gets the name (`t=s`):
+  a few hundred bytes a frame, and nothing left to decode. A terminal that cannot read that gets a file (`t=t`), and one that reads neither,
   as over ssh, the PNG itself. The UI asks it when the helper starts.
 - The terminal says when it has read a picture. With two on their way the newest waits: a slow terminal gets fewer,
   never a queue.
@@ -49,10 +49,17 @@ does all that takes time with what they send, so that neither drawing nor a key 
 - `aimux scroll-helper` says what they do, on macOS, while a page is on screen (`src/shortcut/scroll.blood`). It hears of
   every scroll there is, so `src/live/fingers.blood` takes them only once the terminal has sent rows over the page as
   well, or the pointer has not left it since. One window over another, a split, another application: the terminal says.
-- A picture shows where the page was some 20 ms ago, and a screen may show 120 a second. `src/live/moved.blood` reads off
-  two pictures which part went how far, and what floats over it. `src/live/scrolling.blood` then has that part slid, by
-  a second placement of the same image, 6 ms before each refresh of the screen: to where the fingers are, or on at
-  its own pace for a page that eases the wheel itself. That is 200 bytes and nothing to redraw.
+- A picture shows where the page was some 20 ms ago, and a screen may show 120 a second. `src/live/moved.blood` finds
+  which part went how far between two pictures, and what floats over it; the browser says how far the page itself went.
+  `src/live/scrolling.blood` then has that part slid by placing it again, 1.5 ms before each refresh of the screen: to
+  where the fingers are, or on at its own pace for a page that eases the wheel itself. Nothing is redrawn for it.
+- A whole picture of a tab is 17 MB, and a terminal that reads one misses a refresh. `src/live/sheet.blood` keeps what
+  the terminal has of the page, compares, and sends only the rows that are new or different, the cards that float and
+  what changed around them. The UI places these parts by one offset, in one synchronized update (mode 2026), or the terminal may show some moved and others not. There are never more than 28; past that, or
+  when most of it changed, and always at rest, a whole picture takes their place.
+- The page is sent on to where the fingers will be once its picture is there, by their speed, so that the rows
+  that come in are there in time. It never goes past the end of the page, nor back. Where a slide is ahead of the pictures
+  all the same, the outermost row is drawn out.
 - `extension/live.js` runs in a world of its own too, and says the shape of the pointer (`OSC 22`) and how far there is
   to scroll, each only when it changed.
 - The pointer is in pixels (mode 1016) while a page is on screen, where the terminal says it can; the rest of
