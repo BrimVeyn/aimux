@@ -51,7 +51,8 @@ A tab stays on its address, whatever servers come and go. The page beside the pa
 ## Using the page
 
 Click it, press `Leader+l` in the last pane for the one beside it, or `i` for a browser tab. Clicks, the wheel, keys
-and pastes then go to the page, and the badge in the status bar says `PAGE`. The keys below are aimux's; all others are
+and pastes then go to the page, and the badge in the status bar says `PAGE`. The pointer has the shape the page gives
+it: a hand on a link, a caret over text, a crosshair while you point at an element. The keys below are aimux's; all others are
 the page's.
 
 | Key            | Does                                                      |
@@ -71,6 +72,16 @@ the page's.
 The controls above the page do the same with the mouse. The widths are those of
 [`page_captures.sizes`](../reference/config-reference.md#page_captures). A page wider than the pane is drawn smaller,
 never larger.
+
+### Scrolling with a trackpad
+
+A terminal passes a scroll on in whole rows. On macOS aimux also reads the movement itself, to the pixel and with the
+run-out of a flick, so that the page goes with your fingers. It listens to scrolls only, never to keys, while a page is
+on screen, and uses them when the terminal says that they are over the page.
+
+aimux never asks for a permission for this. macOS files it under **Privacy & Security → Input Monitoring**, so aimux
+does it only if your terminal is already on in that list. Turn it on there yourself if you want it, and open aimux
+again. Without it, with a mouse that has a wheel, over SSH and on Linux, the terminal's rows are smoothed instead.
 
 ## Pointing at an element
 
@@ -101,7 +112,8 @@ means it to outlive the browser. To forget everything, close aimux and delete th
 
 ## What it costs
 
-A page that moves is shown up to 60 times a second, and one that holds still sends nothing. It is drawn a little
+Chrome draws a page that moves up to 60 times a second, and one that holds still sends nothing. Between two pictures,
+aimux slides the part that scrolls, up to as often as your screen shows it. It is drawn a little
 quicker while it moves, and exactly once it stops. A page out of sight, behind another tab or in another workspace, is
 not drawn at all; it stays open, so that its state is there when you come back.
 
@@ -111,6 +123,8 @@ tab more adds what its page takes.
 ## Limits
 
 - There is no sound.
+- Chrome without a window draws no more than 60 pictures a second. Scrolling up or down goes beyond that, as above;
+  scrolling sideways, animations and videos do not.
 - Signing in with a passkey or in a window of its own may not work: use your browser for that.
 - An older aimux does not know browser tabs: it leaves them out, and they are gone once it has saved the project.
 - `aimux tab` lists the tabs that run a program, and so no browser tabs.

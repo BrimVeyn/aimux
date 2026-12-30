@@ -19,7 +19,8 @@ pub fn main() -> u8 {
                 aimux.shortcut.run_helper(args.get_cloned(1) ?? "")
             } }
         }
-        if command == "live-helper" { return provide { aimux.paths.Posix, std.os.Libc, aimux.live.Memory } { aimux.live.run_helper(args) } }
+        if command == "scroll-helper" { return provide { std.Unsafe } { provide { std.tasks.PoolTasks, std.os.Libc, aimux.shortcut.Mac } { aimux.shortcut.run_scroll_helper() } } }
+        if command == "live-helper" { return provide { std.tasks.PoolTasks, aimux.paths.Posix, std.os.Libc, aimux.live.Memory } { aimux.live.run_helper(args) } }
         if command == "usage-rollup" { return aimux.usage.run_rollup() }
         if command == "usage-task" { return aimux.usage.serve_task(args.get_cloned(1) ?? "") }
         if aimux.cli.takes(command) { return aimux.cli.main(args) }

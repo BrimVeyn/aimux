@@ -1,0 +1,50 @@
+/// Pictures are decoded beside the loop: 3 to 7 ms each, in which what moves would stand still.
+namespace aimux.live
+
+/// A picture to decode, begun at `stamp`, and where to leave its pixels: in memory under that name, or in a file.
+struct Coded { view: u64, n: i64, stamp: i64, exact: bool, watched: bool, data: str, shared: bool, at: str, old: str }
+
+struct Decoded { view: u64, n: i64, stamp: i64, exact: bool, shared: bool, at: str, w: i64, h: i64, moved: Option<Moved>, still: bool, fine: bool }
+
+/// Until `jobs` is closed. A byte on `bell` says that there is something in `done`.
+fn decode_all(jobs: std.sync.Channel<Coded>, done: std.sync.Channel<Decoded>, bell: i32) needs { std.os.Libc, std.sys.Fs, std.sys.Net, Memory } {
+    // Kept from one to the next: this much memory is slow to come by.
+    let pixels: Vec<u8> = []
+    let seen: Vec<Seen> = []
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed => break }
+        let _ = done.try_send(decode(job, mut pixels, mut seen))
+        let _ = try std.os.Libc.write(bell, b"!")
+    }
+}
+
+/// The last picture of a view, in short, and how far it had moved.
+priv struct Seen { view: u64, print: Print, before: Print, by: i64 }
+
+priv fn decode(j: Coded, mut pixels: Vec<u8>, mut seen: Vec<Seen>) -> Decoded needs { std.sys.Fs, std.sys.Net, Memory } {
+    let out = Decoded { view: j.view, n: j.n, stamp: j.stamp, exact: j.exact, shared: j.shared, at: j.at.clone(), w: 0, h: 0, moved: .None, still: false, fine: false }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(j.data).view_of(), .Standard) ?? { return out }
+    pixels.clear()
+    let Ok(head) = try image.decode_into(bytes, image.Caps { max_pixels: 67108864 }, mut pixels) else { return out }
+    out.w = head.w.to_i64()
+    out.h = head.h.to_i64()
+    if j.shared {
+        out.fine = share(j.at, pixels)
+        forget(j.old)
+    } else {
+        out.fine = (try std.sys.Fs.write(j.at, pixels)).is_ok()
+        std.sys.Fs.remove(j.old) ?? ()
+    }
+    if !j.watched { return out }
+    let k = seen.find_index({ s => s.view == j.view }) ?? {
+        if seen.len() > 7 { seen.clear() }
+        seen.push(Seen { view: j.view, print: no_print(), before: no_print(), by: 0 })
+        seen.len() - 1
+    }
+    std.mem.swap(mut seen[k].print, mut seen[k].before)
+    seen[k].print.take(pixels, out.w, out.h)
+    out.still = same(seen[k].before, seen[k].print)
+    if !out.still { out.moved = moved(seen[k].before, seen[k].print, seen[k].by) }
+    seen[k].by = if out.moved is .Some(m) { m.by } else { 0 }
+    out
+}

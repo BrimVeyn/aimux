@@ -6,7 +6,7 @@
 /// interface ended, it closes the browser. That in turn ends when its pipe does, should the helper be killed itself.
 namespace aimux.live
 
-pub bundle Serving = { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, aimux.paths.Posix, std.os.Libc, Memory }
+pub bundle Serving = { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, aimux.paths.Posix, std.os.Libc, std.tasks.Tasks, Memory }
 
 const MS: u64 = 1000000
 /// Pictures on their way to the terminal at once: one that it reads, and one that is ready when it has.
@@ -29,6 +29,9 @@ const MARGIN: f64 = 12.0
 const LONGEST: f64 = 1600.0
 const WORLD: str = "aimux"
 const TOLD: str = "aimuxPicked"
+/// Where the script runs that looks at the pointer, and what it is given to say so.
+const EYES: str = "aimux-eyes"
+const SAW: str = "aimuxSaw"
 
 /// What an answer of a browser is for.
 @derive(Copy, Eq, Show)
@@ -97,8 +100,7 @@ struct View {
     pointing: bool = false,
     world: i64 = 0,
     picked: Option<std.json.Value> = .None,
-    wheel: Option<(i64, i64, i64, i64)> = .None,
-    wheeling: bool = false,
+    roll: Rolling = Rolling {},
     /// The last place of the pointer, and the button held.
     pointer: Option<(i64, i64, bool)> = .None,
     moving: bool = false,
@@ -121,10 +123,20 @@ struct Helper {
     /// Where files are left for the terminal, which only takes those with such a name; and how the memory is called.
     dir: str,
     name: str,
-    /// What the last pictures were decoded into, to not be made anew.
-    pixels: Vec<u8> = [],
+    /// Pictures to be decoded, on their way there.
+    coded: Vec<Coded> = [],
+    /// When the screen was refreshed, and the time between two; 0 when that is not known.
+    beat: (i64, i64) = NOWHERE,
+    fingers: Fingers = Fingers.new(),
+    /// What listens to the trackpad, while it does; and that there is no hearing it here.
+    hand: i32 = -1,
+    hand_child: Vec<std.sys.IoChild> = [],
+    hand_lines: Lines = Lines.new(),
+    deaf: bool = false,
+    listener_program: str,
     pick: str,
     source: str,
+    eyes: str,
     /// How often in a row it ended soon after it started.
     falls: u64 = 0,
     done: bool = false,
@@ -136,6 +148,7 @@ pub fn run_helper(args: Vec<str>) -> u8 needs { Serving } {
     let extension = args.get_cloned(1) ?? ""
     let pick = aimux.files.read("$extension/pick.js") ?? ""
     let source = (aimux.files.read("$extension/source.js") ?? "").replace("export function", "function")
+    let eyes = aimux.files.read("$extension/live.js") ?? ""
     let runtime = aimux.paths.runtime_dir()
     aimux.paths.ensure_private_dir(runtime)
     let path = "$runtime/live-${std.sys.Process.pid()}.sock"
@@ -149,10 +162,12 @@ pub fn run_helper(args: Vec<str>) -> u8 needs { Serving } {
     let code: u8 = 1
     try {
         let poll = std.sys.Poll.open()?
+        let (ear, bell) = std.sys.Unix.pair_nonblocking()?
+        let (ear_fd, bell_fd) = (std.os.into_raw(move ear), std.os.into_raw(move bell))
         let listener = std.os.into_raw(std.sys.Unix.listen(path, 1)?)
         aimux.paths.chmod(path, 384)
         let h = Helper {
-            poll, listener, orders: Lines.new(), dir: dir.clone(), name: name.clone(), pick, source,
+            poll, listener, orders: Lines.new(), dir: dir.clone(), name: name.clone(), pick, source, eyes, listener_program: aimux.proc.own_path(),
         }
         h.watch(0, false, true)
         h.watch(h.listener, false, true)
@@ -161,9 +176,22 @@ pub fn run_helper(args: Vec<str>) -> u8 needs { Serving } {
         o.text("try", "$dir/try")
         o.text("tryShared", "$name-0")
         tell(move o)
-        if (try h.turn()).is_ok() { code = 0 }
+        let jobs: std.sync.Channel<Coded> = std.sync.Channel.new(0)
+        let done: std.sync.Channel<Decoded> = std.sync.Channel.new(0)
+        h.watch(ear_fd, false, true)
+        scope {
+            let decoder = fork { decode_all(jobs, done, bell_fd) }
+            if (try h.turn(jobs, done, ear_fd)).is_ok() { code = 0 }
+            std.sync.Channel.close(jobs)
+            std.tasks.Task.join_ok(move decoder)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move done)
+        for fd in [ear_fd, bell_fd] { std.sys.Net.close_quiet(move std.os.from_raw(fd)) }
         for v in h.views { for n in v.told - ON_THE_WAY - 1..v.told + 1 { forget("$name-${v.id}-$n") } }
-        let Helper { poll, browser, .. } = move h
+        h.drop_hand()
+        let Helper { poll, browser, hand_child, .. } = move h
+        Vec.drain_with(move hand_child) { move c => std.sys.IoChild.abort(move c) }
         for b in mut browser { b.say_bye() }
         Vec.drain_with(move browser) { move b => bury(move b) }
         std.sys.Poll.close(mut poll) ?? ()
@@ -176,7 +204,7 @@ pub fn run_helper(args: Vec<str>) -> u8 needs { Serving } {
 
 // What the interface hears --------------------------------------------------------------------------
 
-priv fn said(what: str, page: str) -> aimux.ipc.Obj {
+fn said(what: str, page: str) -> aimux.ipc.Obj {
     let o = aimux.ipc.Obj.new()
     o.text("what", what)
     if page != "" { o.text("page", page) }
@@ -184,9 +212,9 @@ priv fn said(what: str, page: str) -> aimux.ipc.Obj {
 }
 
 /// A failure to say it means that the interface is gone, which the socket tells as well.
-priv fn tell(move o: aimux.ipc.Obj) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${o.finish()}\n") ?? () }
+fn tell(move o: aimux.ipc.Obj) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${o.finish()}\n") ?? () }
 
-priv fn tell_text(what: str, page: str, text: str) needs { std.sys.Stdio } {
+fn tell_text(what: str, page: str, text: str) needs { std.sys.Stdio } {
     let o = said(what, page)
     o.text("text", text)
     tell(move o)
@@ -194,16 +222,17 @@ priv fn tell_text(what: str, page: str, text: str) needs { std.sys.Stdio } {
 
 // The loop ------------------------------------------------------------------------------------------
 
-priv fn Helper.watch(mut h: Helper, fd: i32, writing: bool, new: bool) needs { std.sys.Poll } {
+fn Helper.watch(mut h: Helper, fd: i32, writing: bool, new: bool) needs { std.sys.Poll } {
     let interest = std.sys.Interest.of(.Readable)
     if writing { interest = interest.with(.Writable) }
     let token = std.sys.Token { raw: fd.to_u64() }
     if new { std.sys.Poll.register(mut h.poll, fd, token, interest) ?? () } else { std.sys.Poll.modify(mut h.poll, fd, token, interest) ?? () }
 }
 
-priv fn Helper.turn(mut h: Helper) needs { Serving } fails { std.sys.IoError } {
+priv fn Helper.turn(mut h: Helper, jobs: std.sync.Channel<Coded>, done: std.sync.Channel<Decoded>, ear: i32) needs { Serving } fails { std.sys.IoError } {
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     while !h.done {
+        h.tend_hand()
         h.speak()
         if h.browser.len() > 0 { h.watch(h.browser[0].fd, h.browser[0].outbox.len() > 0, false) }
         let now = std.sys.Clock.now()
@@ -212,10 +241,17 @@ priv fn Helper.turn(mut h: Helper) needs { Serving } fails { std.sys.IoError } {
         let _ = std.sys.Poll.wait(mut h.poll, mut ready, wait)?
         for i in 0..ready.len() {
             let fd = ready[i].token.raw.to_i32()
-            if fd == 0 { h.hear_stdin() } else if fd == h.listener { h.welcome() } else if fd == h.ui { h.hear_orders() } else { h.hear_browser() }
+            if fd == 0 { h.hear_stdin() } else if fd == h.listener { h.welcome() } else if fd == h.ui { h.hear_orders() } else if fd == h.hand { h.hear_hand() } else if fd == ear { h.hear_decoder(done, ear) } else { h.hear_browser() }
         }
         h.keep_time()
+        Vec.drain_with(std.mem.take(mut h.coded)) { move c => let _ = jobs.try_send(move c) }
     }
+}
+
+priv fn Helper.hear_decoder(mut h: Helper, done: std.sync.Channel<Decoded>, ear: i32) needs { Serving } {
+    let bells = std.bytes.Bytes.new()
+    while aimux.ipc.read_some(ear, mut bells, 64) is .Some { bells.clear() }
+    while done.try_recv() is .Ok(d) { h.pass_decoded(d.clone()) }
 }
 
 priv fn Helper.welcome(mut h: Helper) needs { Serving } {
@@ -232,13 +268,20 @@ priv fn Helper.due(h: Helper) -> u64 {
         if v.retry_at > 0 && v.shown { due = std.num.min(due, v.retry_at) }
         if v.rest_at > 0 { due = std.num.min(due, v.rest_at) }
         if v.waiting != "" { due = std.num.min(due, v.told_at + SILENCE_NS) }
+        if v.roll.feed_at > 0 { due = std.num.min(due, v.roll.feed_at.to_u64()) }
+        if v.roll.slide_at > 0 { due = std.num.min(due, v.roll.slide_at.to_u64()) }
     }
+    if h.fingers.due() is .Some(t) { due = std.num.min(due, t.to_u64()) }
     due
 }
 
 priv fn Helper.keep_time(mut h: Helper) needs { Serving } {
     let now = std.sys.Clock.now()
+    let rows = h.fingers.give_up(now.to_i64())
+    h.turn_rows(rows)
     for i in 0..h.views.len() {
+        if h.views[i].roll.feed_at > 0 && now.to_i64() >= h.views[i].roll.feed_at { h.feed(i, now.to_i64()) }
+        if h.views[i].roll.slide_at > 0 && now.to_i64() >= h.views[i].roll.slide_at { h.slide_on(i, now.to_i64()) }
         if h.views[i].waiting != "" { h.pass_on(i) }
         if h.views[i].rest_at > 0 && now >= h.views[i].rest_at { h.recast(i, true) }
         if !h.views[i].shown { continue }
@@ -252,7 +295,7 @@ priv fn Helper.keep_time(mut h: Helper) needs { Serving } {
 
 // The browser ----------------------------------------------------------------------------------------
 
-priv fn Helper.view(h: Helper, page: str) -> Option<u64> { h.views.find_index { v => v.page == page } }
+fn Helper.view(h: Helper, page: str) -> Option<u64> { h.views.find_index { v => v.page == page } }
 
 /// Takes a profile no other aimux is using: the first, unless two run at once.
 priv fn take_profile() -> Option<(str, i32)> needs { Serving } {
@@ -351,7 +394,7 @@ priv fn Helper.ask(mut h: Helper, view: u64, why: Why, session: str, method: str
 }
 
 /// Asks something of the page itself.
-priv fn Helper.ask_page(mut h: Helper, i: u64, why: Why, method: str, params: str) {
+fn Helper.ask_page(mut h: Helper, i: u64, why: Why, method: str, params: str) {
     if h.views[i].session == "" { return }
     let session = h.views[i].session.clone()
     h.ask(h.views[i].id, why, session, method, params)
@@ -402,7 +445,7 @@ priv fn View.forget_browser(mut v: View) {
     v.waiting = ""
     v.rest_at = 0
     v.pointing = false
-    v.wheeling = false
+    v.roll = Rolling {}
     v.moving = false
     v.retry_at = 0
 }
@@ -528,35 +571,37 @@ priv fn Helper.pass_on(mut h: Helper, i: u64) needs { Serving } {
 }
 
 priv fn Helper.tell_frame(mut h: Helper, i: u64, data: str) needs { Serving } {
-    let o = said("frame", h.views[i].page)
     let n = h.views[i].told + 1
-    let name = "${h.views[i].id}-$n"
-    // For a terminal that did not remove it.
-    let old = "${h.views[i].id}-${n - ON_THE_WAY - 2}"
-    let size: (i64, i64) = (0, 0)
     if h.way is .Inline {
-        size = png_size(data) ?? { return }
+        let (w, high) = png_size(data) ?? { return }
+        let o = said("frame", h.views[i].page)
         o.text("data", data)
+        o.number("n", n)
+        o.number("w", w)
+        o.number("h", high)
+        tell(move o)
     } else {
-        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard) ?? { return }
-        h.pixels.clear()
-        let Ok(head) = try image.decode_into(bytes, image.Caps { max_pixels: 67108864 }, mut h.pixels) else { return }
-        size = (head.w.to_i64(), head.h.to_i64())
-        if h.way is .Shared {
-            if !share("${h.name}-$name", h.pixels) { return }
-            forget("${h.name}-$old")
-            o.text("shared", "${h.name}-$name")
-        } else {
-            if !(try std.sys.Fs.write("${h.dir}/$name", h.pixels)).is_ok() { return }
-            std.sys.Fs.remove("${h.dir}/$old") ?? ()
-            o.text("path", "${h.dir}/$name")
-        }
+        // The old one is for a terminal that did not remove it.
+        let (id, shared) = (h.views[i].id, h.way is .Shared)
+        let place = if shared { "${h.name}-$id-" } else { "${h.dir}/$id-" }
+        h.coded.push(Coded { view: id, n, stamp: h.views[i].roll.stamp, exact: h.views[i].exact, watched: true, data: data.clone(), shared, at: "$place$n", old: "$place${n - ON_THE_WAY - 2}" })
     }
     h.views[i].told = n
     h.views[i].told_at = std.sys.Clock.now()
-    o.number("n", n)
-    o.number("w", size.0)
-    o.number("h", size.1)
+}
+
+priv fn Helper.pass_decoded(mut h: Helper, move d: Decoded) needs { Serving } {
+    let .Some(i) = h.views.find_index({ v => v.id == d.view }) else { if d.shared { forget(d.at) }; return }
+    if !d.fine { h.views[i].drawn = std.num.max(h.views[i].drawn, d.n); return }
+    let o = said("frame", h.views[i].page)
+    o.text(if d.shared { "shared" } else { "path" }, d.at)
+    o.number("n", d.n)
+    o.number("w", d.w)
+    o.number("h", d.h)
+    let now = now_ns()
+    h.views[i].roll.n = d.n
+    h.see(i, d, now)
+    h.put_slide(i, mut o, now)
     tell(move o)
 }
 
@@ -608,6 +653,13 @@ priv fn Helper.take_answer(mut h: Helper, id: i64, v: std.json.Value) needs { Se
         .Joined => {
             h.views[i].session = aimux.json.get_text(result, "sessionId") ?? ""
             for m in ["Page.enable", "Runtime.enable", "Inspector.enable"] { h.ask_page(i, .Nothing, m, "{}") }
+            if h.eyes != "" {
+                h.ask_page(i, .Nothing, "Runtime.addBinding", "{\"name\":\"$SAW\",\"executionContextName\":\"$EYES\"}")
+                let o = aimux.ipc.Obj.new()
+                o.text("source", h.eyes)
+                o.text("worldName", EYES)
+                h.ask_page(i, .Nothing, "Page.addScriptToEvaluateOnNewDocument", o.finish())
+            }
             // The certificate a dev server makes for itself is nobody's to vouch for.
             if aimux.picker.local_port(h.views[i].url) is .Some(_) { h.ask_page(i, .Nothing, "Security.setIgnoreCertificateErrors", "{\"ignore\":true}") }
             h.measure(i)
@@ -641,7 +693,7 @@ priv fn Helper.take_answer(mut h: Helper, id: i64, v: std.json.Value) needs { Se
             h.ask_page(i, .Armed, "Runtime.evaluate", evaluate(h.pick, h.views[i].world))
         }
         .Armed => tell(move said("pointing", h.views[i].page)),
-        .Wheeled => { h.views[i].wheeling = false; h.roll(i) }
+        .Wheeled => h.views[i].roll.unanswered = std.num.max(0, h.views[i].roll.unanswered - 1),
         .Moved => { h.views[i].moving = false; h.move_on(i) }
         .Listed => {
             let n = (aimux.json.get_num(result, "currentIndex") ?? 0.0).to_i64() - 1
@@ -699,6 +751,10 @@ priv fn Helper.take_event(mut h: Helper, v: std.json.Value) needs { Serving } {
         "Page.screencastFrame" => {
             let .Some(n) = aimux.json.get_num(p, "sessionId") else { return }
             if !h.views[i].casting { return }
+            // By the clock on the wall, in seconds; ours counts from elsewhere.
+            if aimux.json.get_num(aimux.json.get(p, "metadata"), "timestamp") is .Some(t) {
+                h.views[i].roll.stamp = std.f64.round(t * 1000000.0).to_i64() * 1000 - std.sys.Clock.wall().ns + now_ns()
+            }
             h.take_picture(i, n.to_i64(), aimux.json.get_text(p, "data") ?? "")
         }
         "Page.frameNavigated" | "Page.navigatedWithinDocument" => {
@@ -738,6 +794,7 @@ priv fn Helper.take_event(mut h: Helper, v: std.json.Value) needs { Serving } {
             tell_text("crashed", h.views[i].page, if again { "" } else { "stopped" })
         }
         "Runtime.bindingCalled" => {
+            if aimux.json.get_text(p, "name") == .Some(SAW) { h.hear_page(i, aimux.json.get_text(p, "payload") ?? ""); return }
             if aimux.json.get_text(p, "name") != .Some(TOLD) || !h.views[i].pointing { return }
             if (aimux.json.get_num(p, "executionContextId") ?? 0.0).to_i64() != h.views[i].world { return }
             h.views[i].pointing = false
@@ -778,6 +835,7 @@ priv fn Helper.obey(mut h: Helper, v: std.json.Value) needs { Serving } {
     let page = aimux.json.get_text(v, "page") ?? ""
     if what == "way" { h.way = match aimux.json.get_text(v, "way") ?? "" { "shared" => .Shared, "file" => .File, _ => .Inline }; return }
     if what == "open" { h.obey_open(page, v); return }
+    if what == "off" { h.fingers.over("", now_ns()); return }
     let .Some(i) = h.view(page) else { return }
     match what {
         "close" => {
@@ -831,14 +889,8 @@ priv fn Helper.obey(mut h: Helper, v: std.json.Value) needs { Serving } {
             o.number("clickCount", std.num.max(1, int_of(v, "clicks")))
             h.ask_page(i, .Nothing, "Input.dispatchMouseEvent", o.finish())
         }
-        "move" => { h.views[i].pointer = .Some((int_of(v, "x"), int_of(v, "y"), aimux.json.get_bool(v, "held") ?? false)); h.move_on(i) }
-        "wheel" => {
-            let (x, y, dx, dy) = h.views[i].wheel ?? (0, 0, 0, 0)
-            x = int_of(v, "x")
-            y = int_of(v, "y")
-            h.views[i].wheel = .Some((x, y, dx + int_of(v, "dx"), dy + int_of(v, "dy")))
-            h.roll(i)
-        }
+        "move" => { h.fingers.over(page, now_ns()); h.views[i].roll.pointer = (int_of(v, "x"), int_of(v, "y")); h.views[i].pointer = .Some((int_of(v, "x"), int_of(v, "y"), aimux.json.get_bool(v, "held") ?? false)); h.move_on(i) }
+        "wheel" => { h.fingers.over(page, h.fingers.moved_at); h.hear_rows(i, Rows { at: now_ns(), x: int_of(v, "x"), y: int_of(v, "y"), dx: int_of(v, "dx"), dy: int_of(v, "dy") }) }
         _ => {}
     }
 }
@@ -865,34 +917,13 @@ priv fn Helper.obey_open(mut h: Helper, page: str, v: std.json.Value) needs { Se
     h.open(h.views.len() - 1)
 }
 
-priv fn mouse_event(kind: str, x: i64, y: i64, mods: i64) -> aimux.ipc.Obj {
+fn mouse_event(kind: str, x: i64, y: i64, mods: i64) -> aimux.ipc.Obj {
     let o = aimux.ipc.Obj.new()
     o.text("type", kind)
     o.number("x", x)
     o.number("y", y)
     o.number("modifiers", mods)
     o
-}
-
-/// Turns the wheel some of the way that is left. The browser answers once a frame, which has the page glide there
-/// rather than jump from line to line, and a page that is slow is not left behind.
-priv fn Helper.roll(mut h: Helper, i: u64) {
-    if h.views[i].wheeling || h.views[i].session == "" { return }
-    let .Some((x, y, dx, dy)) = h.views[i].wheel.take() else { return }
-    h.views[i].wheeling = true
-    let (now_x, now_y) = (glide(dx), glide(dy))
-    if dx != now_x || dy != now_y { h.views[i].wheel = .Some((x, y, dx - now_x, dy - now_y)) }
-    let o = mouse_event("mouseWheel", x, y, 0)
-    o.number("deltaX", now_x)
-    o.number("deltaY", now_y)
-    h.ask_page(i, .Wheeled, "Input.dispatchMouseEvent", o.finish())
-}
-
-/// How much of a way is gone in the next frame.
-fn glide(left: i64) -> i64 {
-    let far = std.num.max(left, 0 - left)
-    let step = std.num.min(far, std.num.max(6, (far * 45 + 99) / 100))
-    if left < 0 { 0 - step } else { step }
 }
 
 priv fn Helper.move_on(mut h: Helper, i: u64) {

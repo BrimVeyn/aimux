@@ -1,0 +1,363 @@
+/// Scrolling as the fingers do it.
+///
+/// The browser is turned once for each picture it makes, at the moment that has it on the next one, by as far as the
+/// fingers went since: each picture is then as far from the last as they were. It makes 60 a second. A screen shows up
+/// to 120, and by the time a picture is there the fingers are further on. So between pictures, the part that moves is
+/// slid by what is missing, which costs the terminal a line and no picture. Only what was seen to move is slid:
+/// with the fingers where the page follows them, and no further than it goes; at the page's own pace where it does
+/// not.
+namespace aimux.live
+
+/// The time between two pictures.
+const TURN: i64 = 16666667
+/// How long after a picture was begun the next turn is due, so that it is on the one after it.
+const EARLY: i64 = 8 * MS_I
+const SLIDE_EVERY: i64 = 4 * MS_I
+/// So long before the screen is refreshed the terminal is told what it is to show then.
+const AHEAD: i64 = 6 * MS_I
+/// What may be put right without asking further, in pixels of the page.
+const DRIFT: f64 = 6.0
+/// Without a picture for so long, there is nothing to slide.
+const STALE: i64 = 80 * MS_I
+/// Turns the page has not answered yet. A slow one is not to be left behind.
+const UNANSWERED: i64 = 3
+
+const NOWHERE: (i64, i64) = (0, 0)
+
+/// What one view knows of being scrolled. Places are in the page's pixels, along the line of the fingers.
+struct Rolling {
+    /// When it is turned next; 0 when there is nothing to turn.
+    feed_at: i64 = 0,
+    slide_at: i64 = 0,
+    /// The last picture the interface was told of.
+    n: i64 = 0,
+    /// When the last picture was begun.
+    stamp: i64 = 0,
+    sent_x: f64 = 0.0,
+    sent: f64 = 0.0,
+    /// The places it was sent to, and when, that no picture has shown yet.
+    ways: Vec<(f64, i64)> = [],
+    /// The place the last picture shows.
+    shown: f64 = 0.0,
+    unanswered: i64 = 0,
+    /// Rows of a plain wheel that are left.
+    rows: (i64, i64) = NOWHERE,
+    pointer: (i64, i64) = NOWHERE,
+    /// Pixels of the picture to one of the page.
+    k: f64 = 1.0,
+    /// How many times in a row the page was where it had been sent; from 2 on it follows the fingers.
+    follows: i64 = 2,
+    /// How far the last picture was from there.
+    off: f64 = 0.0,
+    alike: i64 = 0,
+    /// How far it goes by itself in a nanosecond, and went from the picture before.
+    pace: f64 = 0.0,
+    last_by: f64 = 0.0,
+    seen_stamp: i64 = 0,
+    flow: Option<Moved> = .None,
+    seen_at: i64 = 0,
+    slid: i64 = 0,
+    /// How far it can go up and down from `room_from`.
+    room: Option<(f64, f64)> = .None,
+    room_from: f64 = 0.0,
+}
+
+fn now_ns() -> i64 needs { std.sys.Clock } { std.sys.Clock.now().to_i64() }
+
+/// Points of the screen to pixels of the page.
+fn View.per_point(v: View) -> f64 { if v.most_w <= 0 { 1.0 } else { v.width.to_f64() * v.scale.to_f64() / v.most_w.to_f64() } }
+
+// The trackpad ----------------------------------------------------------------------------------------
+
+/// Listens to macOS while a page is on screen, and only then.
+fn Helper.tend_hand(mut h: Helper) needs { Serving } {
+    // The tests have one of their own.
+    let program = std.sys.Env.var("AIMUX_SCROLL_HELPER") ?? ""
+    let wanted = !h.deaf && h.way != .Inline && h.views.any { v => v.shown }
+    if wanted == (h.hand >= 0) { return }
+    if !wanted { h.drop_hand(); return }
+    if program == "" && !std.os.macos() { h.deaf = true; return }
+    let made = try std.sys.Unix.pair_nonblocking()
+    let .Ok((ours, theirs)) = move made else { return }
+    std.sys.Net.set_nonblocking(theirs, false) ?? ()
+    let raw = std.os.into_raw(move theirs)
+    let _ = try aimux.paths.Posix.dup2(raw, HAND)
+    std.sys.Net.close_quiet(move std.os.from_raw(raw))
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "exec \"$$0\" scroll-helper <&$HAND >&$HAND $HAND>&-", if program == "" { h.listener_program.clone() } else { program }] { cmd.args.push(a.clone()) }
+    let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })
+    let _ = try aimux.paths.Posix.dup2(2, HAND)
+    let fd = std.os.into_raw(move ours)
+    match move started {
+        .Err(_) => { std.sys.Net.close_quiet(move std.os.from_raw(fd)); h.deaf = true }
+        .Ok(child) => { h.hand_child.push(move child); h.hand = fd; h.hand_lines = Lines.new(); h.watch(fd, false, true) }
+    }
+}
+
+fn Helper.drop_hand(mut h: Helper) needs { Serving } {
+    if h.hand < 0 { return }
+    std.sys.Poll.deregister(mut h.poll, h.hand) ?? ()
+    std.sys.Net.close_quiet(move std.os.from_raw(h.hand))
+    h.hand = -1
+    let all: Vec<std.sys.IoChild> = []
+    std.mem.swap(mut all, mut h.hand_child)
+    Vec.drain_with(move all) { move c => std.sys.IoChild.abort(move c) }
+    h.fingers = Fingers { page: h.fingers.page.clone(), moved_at: h.fingers.moved_at }
+}
+
+fn Helper.hear_hand(mut h: Helper) needs { Serving } {
+    loop {
+        match aimux.ipc.read_some(h.hand, mut h.hand_lines.bytes, 65536) {
+            .Some => {}
+            .Nothing => break
+            // It does not get to hear anything: rows it is.
+            .Ended => { h.drop_hand(); h.deaf = true; return }
+        }
+    }
+    while h.hand_lines.next() is .Some(l) { h.hear_scroll(l) }
+}
+
+/// A line of the listener.
+fn Helper.hear_scroll(mut h: Helper, line: str) needs { Serving } {
+    if line == "yes" { h.fingers.heard = true; return }
+    if line.starts_with("v ") {
+        let w = line.split(" ")
+        if w.len() == 3 { h.beat = (now_ns() - (std.num.parse_i64(w[1]) ?? 0), std.num.parse_i64(w[2]) ?? 0) }
+        return
+    }
+    let .Some(s) = read_scroll(line) else { return }
+    let was = h.fingers.whose
+    let now = now_ns()
+    let rows = h.fingers.hear(s, now)
+    h.turn_rows(rows)
+    h.go_along(was, now)
+}
+
+/// Rows the terminal sent, over a page.
+fn Helper.hear_rows(mut h: Helper, i: u64, r: Rows) needs { Serving } {
+    h.views[i].roll.pointer = (r.x, r.y)
+    let was = h.fingers.whose
+    let rows = h.fingers.rows(r)
+    h.turn_rows(rows)
+    h.go_along(was, r.at)
+}
+
+/// Sets the page moving with the fingers, when they are on it.
+fn Helper.go_along(mut h: Helper, was: Whose, now: i64) needs { Serving } {
+    if !(h.fingers.whose is .Ours) { return }
+    let .Some(i) = h.view(h.fingers.page) else { return }
+    let v = h.views[i]
+    if !v.shown || v.session == "" { return }
+    if was != .Ours {
+        let (x, y) = h.fingers.start()
+        let per = v.per_point()
+        // What went by meanwhile was not for this page.
+        let by = y * per - h.views[i].roll.sent
+        h.views[i].roll.sent_x = x * per
+        h.views[i].roll.sent += by
+        h.views[i].roll.shown += by
+        h.views[i].roll.ways = [(w.0 + by, w.1) for w in h.views[i].roll.ways]
+        h.views[i].roll.room = .None
+    }
+    if h.views[i].roll.feed_at == 0 { h.views[i].roll.feed_at = now }
+}
+
+/// Rows of a plain wheel, for the page they were over.
+fn Helper.turn_rows(mut h: Helper, rows: Vec<Rows>) needs { Serving } {
+    let .Some(i) = h.view(h.fingers.page) else { return }
+    for r in rows {
+        h.views[i].roll.rows = (h.views[i].roll.rows.0 + r.dx, h.views[i].roll.rows.1 + r.dy)
+        if h.views[i].roll.feed_at == 0 { h.views[i].roll.feed_at = now_ns() }
+    }
+}
+
+// The browser -----------------------------------------------------------------------------------------
+
+/// The next moment to turn the page that is not too close to `now`.
+fn next_turn(stamp: i64, now: i64) -> i64 {
+    if stamp == 0 || now - stamp > 500 * MS_I { return now + TURN }
+    let base = stamp + EARLY
+    let next = base + ((now - base) / TURN + if now < base { 0 } else { 1 }) * TURN
+    if next - now < TURN * 2 / 5 { next + TURN } else { next }
+}
+
+/// To half a pixel, which is one of a fine screen.
+priv fn whole(x: f64, scale: i64) -> f64 { std.f64.round(x * scale.to_f64()) / scale.to_f64() }
+
+fn Helper.feed(mut h: Helper, i: u64, now: i64) needs { Serving } {
+    if h.views[i].session == "" { h.views[i].roll.feed_at = 0; h.views[i].roll.rows = (0, 0); return }
+    if h.views[i].roll.unanswered >= UNANSWERED { h.views[i].roll.feed_at = now + 4 * MS_I; return }
+    let ours = h.fingers.whose is .Ours && h.fingers.page == h.views[i].page
+    let dx: f64 = 0.0
+    let dy: f64 = 0.0
+    if ours {
+        let (x, y) = h.fingers.place(now, BEHIND)
+        let per = h.views[i].per_point()
+        dx = whole(x * per - h.views[i].roll.sent_x, h.views[i].scale)
+        dy = whole(y * per - h.views[i].roll.sent, h.views[i].scale)
+        h.views[i].roll.sent_x += dx
+        h.views[i].roll.sent += dy
+        if dy != 0.0 { h.views[i].roll.ways.push((h.views[i].roll.sent, now)) }
+    }
+    let (rx, ry) = h.views[i].roll.rows
+    let (gx, gy) = (glide(rx), glide(ry))
+    h.views[i].roll.rows = (rx - gx, ry - gy)
+    dx += gx.to_f64()
+    dy += gy.to_f64()
+    if dx == 0.0 && dy == 0.0 {
+        // The first report is a moment behind; and they may go on.
+        h.views[i].roll.feed_at = if ours && h.fingers.moving(now) { now + 3 * MS_I } else { 0 }
+        return
+    }
+    h.views[i].roll.feed_at = next_turn(h.views[i].roll.stamp, now)
+    h.views[i].roll.unanswered += 1
+    let o = mouse_event("mouseWheel", h.views[i].roll.pointer.0, h.views[i].roll.pointer.1, 0)
+    o.raw("deltaX", "$dx")
+    o.raw("deltaY", "$dy")
+    h.ask_page(i, .Wheeled, "Input.dispatchMouseEvent", o.finish())
+}
+
+/// How much of a way is gone in the next frame.
+fn glide(left: i64) -> i64 {
+    let far = std.num.max(left, 0 - left)
+    let step = std.num.min(far, std.num.max(6, (far * 45 + 99) / 100))
+    if left < 0 { 0 - step } else { step }
+}
+
+// The picture -----------------------------------------------------------------------------------------
+
+/// How far `at` is from a place the page was sent to about then. What was sent before that one is done with. When it is
+/// at none of them, it is the one it should be at by the clock that counts.
+fn View.off_by(mut v: View, at: f64, stamp: i64) -> f64 {
+    let (off, which, found) = (DRIFT, 0u64, false)
+    let (due, any) = (0u64, false)
+    for k in 0..v.roll.ways.len() {
+        let (to, when) = v.roll.ways[k]
+        // The first after a rest is in a picture that was begun before it.
+        if when < stamp - 60 * MS_I || when > stamp + TURN { continue }
+        let d = to - at
+        if std.f64.abs(d) < 0.6 && (!found || std.f64.abs(d) <= std.f64.abs(off)) { off = d; which = k; found = true }
+        if when <= stamp - 2 * MS_I { due = k; any = true }
+    }
+    if !found && any { off = v.roll.ways[due].0 - at; which = due }
+    if which > 0 { v.roll.ways = [v.roll.ways[k] for k in which..v.roll.ways.len()] }
+    off
+}
+
+/// Takes in where a picture has the page.
+fn Helper.see(mut h: Helper, i: u64, d: Decoded, now: i64) needs { Serving } {
+    let since = d.stamp - h.views[i].roll.seen_stamp
+    h.views[i].roll.seen_stamp = d.stamp
+    h.views[i].roll.k = d.w.to_f64() / std.num.max(1, h.views[i].width).to_f64()
+    if d.still {
+        h.views[i].roll.pace = 0.0
+        if d.exact { h.views[i].roll.ways = []; h.views[i].roll.shown = h.views[i].roll.sent; h.views[i].roll.off = 0.0; h.views[i].roll.flow = .None }
+        return
+    }
+    let .Some(m) = d.moved else {
+        // Too little to be told from noise: it is where it was sent.
+        let shown = h.views[i].roll.shown
+        let off = h.views[i].off_by(shown, d.stamp)
+        if h.views[i].roll.follows > 1 && std.f64.abs(off) < DRIFT { h.views[i].roll.shown += off }
+        h.views[i].roll.flow = .None
+        h.views[i].roll.pace = 0.0
+        h.views[i].roll.last_by = 0.0
+        return
+    }
+    let by = m.by.to_f64() / h.views[i].roll.k
+    let at = h.views[i].roll.shown + by
+    let off = h.views[i].off_by(at, d.stamp)
+    // Where it was sent to, or off by the little that went unseen before; or somewhere of its own choosing.
+    let steady = std.f64.abs(off - h.views[i].roll.off) < 0.6
+    // One that eases is further behind the faster it goes; one that is as far off at another speed was miscounted.
+    if !steady { h.views[i].roll.alike = 0 } else if std.f64.abs(by - h.views[i].roll.last_by) >= 1.0 { h.views[i].roll.alike += 1 }
+    let found = std.f64.abs(off) < 0.6 || steady && std.f64.abs(off) < DRIFT || h.views[i].roll.alike > 2
+    if found { at += off }
+    h.views[i].roll.off = if found { 0.0 } else { off }
+    if found { h.views[i].roll.alike = 0 }
+    h.views[i].roll.follows = if found { std.num.min(2, h.views[i].roll.follows + 1) } else { 0 }
+    h.views[i].roll.shown = at
+    // One that slows down goes on doing so.
+    let was = h.views[i].roll.last_by
+    let slower = if was * by > 0.0 { std.f64.min(1.0, by / was) } else { 0.5 }
+    h.views[i].roll.pace = if since > 0 && since < STALE { by * slower / since.to_f64() } else { 0.0 }
+    h.views[i].roll.last_by = by
+    h.views[i].roll.flow = .Some(m.clone())
+    h.views[i].roll.seen_at = now
+    if h.views[i].roll.slide_at == 0 { h.views[i].roll.slide_at = next_slide(h.beat, now) }
+}
+
+/// When the terminal is next to be told, for a refresh of the screen.
+fn next_slide(beat: (i64, i64), now: i64) -> i64 {
+    let (at, period) = beat
+    if period < 2 * MS_I { return now + SLIDE_EVERY }
+    let first = at - AHEAD
+    let next = first + (now - first) / period * period
+    // Not twice for the same one.
+    if next <= now + MS_I { next + period } else { next }
+}
+
+/// How far the part that moves is to be slid now, in pixels of the picture; up counts up.
+fn Helper.slide(h: Helper, i: u64, now: i64) -> i64 {
+    let .Some(m) = h.views[i].roll.flow else { return 0 }
+    let since = now - h.views[i].roll.seen_at
+    if since > STALE { return 0 }
+    let shown = h.views[i].roll.shown
+    let left: f64 = 0.0
+    if h.fingers.whose is .Ours && h.fingers.page == h.views[i].page && h.views[i].roll.follows > 1 {
+        // To where the fingers are.
+        left = h.fingers.place(now, BEHIND).1 * h.views[i].per_point() - shown
+        if h.views[i].roll.room is .Some((up, down)) {
+            let from = h.views[i].roll.room_from - shown
+            left = std.f64.clamp(left, std.f64.min(0.0, from - up), std.f64.max(0.0, from + down))
+        }
+    } else {
+        // A page that goes its own way, or by a wheel: on at its pace, until the next picture.
+        left = h.views[i].roll.pace * std.num.min(since, TURN).to_f64()
+    }
+    std.num.clamp(std.f64.round(left * h.views[i].roll.k).to_i64(), 0 - m.h / 3, m.h / 3)
+}
+
+/// Puts the slide in what is said of a picture.
+fn Helper.put_slide(mut h: Helper, i: u64, mut o: aimux.ipc.Obj, now: i64) {
+    let by = h.slide(i, now)
+    h.views[i].roll.slid = by
+    let .Some(m) = h.views[i].roll.flow else { return }
+    if by == 0 { return }
+    o.number("by", by)
+    o.number("left", m.x)
+    o.number("top", m.y)
+    o.number("wide", m.w)
+    o.number("high", m.h)
+    if m.still.len() > 0 { o.text("still", std.text.join(["${r.x} ${r.y} ${r.w} ${r.h}" for r in m.still], ",")) }
+}
+
+/// Slides the picture on, between two of the browser's.
+fn Helper.slide_on(mut h: Helper, i: u64, now: i64) needs { Serving } {
+    let on = now - h.views[i].roll.seen_at < STALE
+    h.views[i].roll.slide_at = if on { next_slide(h.beat, now) } else { 0 }
+    if h.way is .Inline || h.slide(i, now) == h.views[i].roll.slid { return }
+    let o = said("slide", h.views[i].page)
+    o.number("n", h.views[i].roll.n)
+    h.put_slide(i, mut o, now)
+    tell(move o)
+}
+
+/// What the script on the page says: the shape of the pointer, and how far it can scroll.
+fn Helper.hear_page(mut h: Helper, i: u64, text: str) needs { Serving } {
+    if text.len() > 200 { return }
+    let Ok(v) = try std.json.Value.parse(text) else { return }
+    if aimux.json.get_text(v, "cursor") is .Some(c) { tell_text("cursor", h.views[i].page, if CURSORS.any({ x => x == c }) { c } else { "default" }); return }
+    let (Some(up), Some(down)) = (aimux.json.get_num(v, "up"), aimux.json.get_num(v, "down")) else { return }
+    h.views[i].roll.room = .Some((std.f64.max(0.0, up), std.f64.max(0.0, down)))
+    // The page is ahead of its pictures: this is less than is left, never more.
+    h.views[i].roll.room_from = h.views[i].roll.shown
+}
+
+/// Those of CSS that a terminal knows. A page can say what it likes, and only gets one of these;
+/// `none` is not among them, as a pointer that is gone is not found again.
+pub const CURSORS: [str; 34] = [
+    "default", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move",
+    "no-drop", "not-allowed", "grab", "grabbing", "all-scroll", "col-resize", "row-resize", "n-resize", "e-resize", "s-resize", "w-resize", "ne-resize",
+    "nw-resize", "se-resize", "sw-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "zoom-in", "zoom-out",
+]

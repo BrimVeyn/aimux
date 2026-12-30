@@ -8,6 +8,14 @@ pub struct Said {
     pub n: i64 = 0,
     pub w: i64 = 0,
     pub h: i64 = 0,
+    /// The part of a picture that is slid, and by how far up.
+    pub by: i64 = 0,
+    pub left: i64 = 0,
+    pub top: i64 = 0,
+    pub wide: i64 = 0,
+    pub high: i64 = 0,
+    /// What stays over it: `x y w h`, with commas between them.
+    pub still: str = "",
     /// A picture for the terminal: its pixels in shared memory or a file, or a PNG in base64.
     pub shared: str = "",
     pub path: str = "",
@@ -25,6 +33,7 @@ pub fn read_said(line: str) -> Option<Said> {
     let word = aimux.json.get_text(v, "what")?
     .Some(Said {
         what: word, page: aimux.json.get_text(v, "page") ?? "", text: aimux.json.get_text(v, "text") ?? "", n: int_of(v, "n"), w: int_of(v, "w"), h: int_of(v, "h"),
+        by: int_of(v, "by"), left: int_of(v, "left"), top: int_of(v, "top"), wide: int_of(v, "wide"), high: int_of(v, "high"), still: aimux.json.get_text(v, "still") ?? "",
         shared: aimux.json.get_text(v, "shared") ?? "", path: aimux.json.get_text(v, "path") ?? "", data: aimux.json.get_text(v, "data") ?? "",
         element: if aimux.json.has(v, "element") { aimux.json.get(v, "element").encode() } else { "" },
         socket: aimux.json.get_text(v, "socket") ?? "", attempt: aimux.json.get_text(v, "try") ?? "",

@@ -25,6 +25,9 @@ pub struct Mouse {
     pub shift: bool = false,
     pub alt: bool = false,
     pub ctrl: bool = false,
+    /// Where it is to the pixel, when the terminal says so; -1 when it does not.
+    pub fine_x: i64 = -1,
+    pub fine_y: i64 = -1,
 }
 
 @derive(Eq, Show)
@@ -151,7 +154,8 @@ priv fn numbers(s: str) -> Vec<u64> {
 
 priv fn read_mouse(body: str, up: bool) -> Option<Mouse> {
     let n = numbers(body)
-    if n.len() != 3 || n[1] == 0 || n[2] == 0 { return .None }
+    // Counted in pixels there is a 0, and -1 stands for it.
+    if n.len() != 3 { return .None }
     let code = n[0]
     let button = code & 3
     let kind: MouseKind = if code & 64 != 0 {
@@ -286,6 +290,17 @@ priv fn ctrl_byte(code: u64) -> Option<u8> {
 
 /// Text pasted into a pane, marked as a paste when the program asked for that.
 pub fn paste_for_program(text: str, marked: bool) -> str { if marked { "$PASTE_START$text$PASTE_END" } else { text.clone() } }
+
+/// The same event of a terminal that counts in pixels, with cells of that size.
+pub fn Mouse.in_cells(m: Mouse, cell: (f64, f64)) -> Mouse {
+    let (x, y) = (std.num.max(0, m.x + 1), std.num.max(0, m.y + 1))
+    let out = m
+    out.fine_x = x
+    out.fine_y = y
+    out.x = std.f64.floor(x.to_f64() / cell.0).to_i64()
+    out.y = std.f64.floor(y.to_f64() / cell.1).to_i64()
+    out
+}
 
 /// A mouse event for a program that reads them, relative to its screen. `None` when it is outside.
 pub fn mouse_for_program(m: Mouse, screen: aimux.state.Rect) -> Option<str> {

@@ -1,0 +1,125 @@
+/// `aimux scroll-helper`: says on stdout what the trackpad and the wheel do, for a live page. A terminal only passes on
+/// whole rows of cells; what the fingers do is known to the pixel, with the run-out macOS adds to a flick.
+///
+///     yes | no                                          whether there is anything to come
+///     s TIME DX DY PHASE RUNOUT EXACT STILL WINDOW      a scroll, wherever on the screen
+///     v AGO PERIOD                                      the screen's last refresh, and the time between two
+///
+/// TIME is in nanoseconds of a clock of its own. DX and DY are in points, down and right counting up. PHASE and RUNOUT are
+/// macOS's: 1 begins, 2 goes on, 4 (RUNOUT 3) ends. EXACT is 0 for a wheel with notches. STILL is for how many
+/// milliseconds the pointer has not moved, and WINDOW the one under it.
+///
+/// It hears of nothing but scrolls: keys are not asked for. macOS wants no permission for that, but looks up the one
+/// for keys as it sets up. Lest it ever asks the user, this only goes ahead where that one was given.
+///
+/// Like the shortcut's helper it ends when its stdin does.
+namespace aimux.shortcut
+
+/// `mous` and `kEventMouseScroll`.
+priv const SCROLL: EventType = EventType { class: 1836021107, kind: 11 }
+/// Of a `CGEvent`: `kCGEventScrollWheel`, and the names of what it carries.
+priv const SCROLL_TYPE: i64 = 22
+priv const DOWN: u32 = 96
+priv const RIGHT: u32 = 97
+priv const EXACT: u32 = 88
+priv const PHASE: u32 = 99
+priv const RUNOUT: u32 = 123
+priv const UNDER: u32 = 91
+/// `kCGEventMouseMoved`.
+priv const MOVED: u32 = 5
+
+/// There has to be a handler for the events to come at all; they are read off the queue instead.
+@target(os: "macos")
+@c_fn("aimux_scrolled")
+priv fn on_scroll(_next: u64, _event: u64, _data: u64) -> i32 { 0 }
+
+pub fn run_scroll_helper() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, std.os.Libc, Mac } {
+    if !(std.os.target() is .MacOs) { tell("no"); return 1 }
+    scope {
+        let owner = fork {
+            let _ = try std.sys.Stdio.read_all_bytes(std.u64.MAX)
+            std.os.exit(0)
+        }
+        hear_scrolls()
+        std.os.exit(1)
+        std.tasks.Task.join_ok(move owner)
+    }
+    1
+}
+
+priv fn hear_scrolls() needs { std.sys.Stdio, std.sys.Clock, Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let carbon = provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(CARBON)) is .Ok(path) { Mac.dlopen(path, 6) } else { 0 } }
+    let names = [
+        "CGPreflightListenEventAccess", "GetEventMonitorTarget", "InstallEventHandler", "ReceiveNextEvent", "ReleaseEvent", "CopyEventCGEvent",
+        "CGEventGetIntegerValueField", "CGEventGetDoubleValueField", "CGEventGetTimestamp", "CGEventGetType", "CFRelease", "CGEventSourceSecondsSinceLastEventType",
+    ]
+    let at: Vec<u64> = [sym(carbon, n) for n in names]
+    if at.contains(0) || Mac.get_byte(at[0]) == 0 || Mac.install(at[2], Mac.get(at[1]), Mac.on_scroll(), 1, SCROLL, 0, 0) != 0 { tell("no"); return }
+    tell("yes")
+    let screen = Screen.of(carbon)
+    let told_at: u64 = 0
+    loop {
+        let event = Word { v: 0 }
+        let status = Mac.receive(at[3], 0, 0, if screen.on { 2.0 } else { 60.0 }, 1, mut event)
+        if status == TIMED_OUT { screen.follow(false); continue }
+        if status != 0 || event.v == 0 { return }
+        let e = Mac.of(at[5], event.v)
+        if e != 0 {
+            if (Mac.of(at[9], e) & 0xffffffff).to_i64() == SCROLL_TYPE {
+                let (dx, dy) = (0.0 - Mac.amount(at[7], e, RIGHT), 0.0 - Mac.amount(at[7], e, DOWN))
+                let still = std.num.clamp(std.f64.round(Mac.since(at[11], 0, MOVED) * 1000.0).to_i64(), 0, 1000000000)
+                screen.follow(true)
+                if std.sys.Clock.now() > told_at + BEAT_NS && screen.last() is .Some((ago, period)) { told_at = std.sys.Clock.now(); tell("v $ago $period") }
+                tell("s ${Mac.of(at[8], e)} $dx $dy ${Mac.field(at[6], e, PHASE)} ${Mac.field(at[6], e, RUNOUT)} ${Mac.field(at[6], e, EXACT)} $still ${Mac.field(at[6], e, UNDER)}")
+            }
+            Mac.give(at[10], e)
+        }
+        Mac.give(at[4], event.v)
+    }
+}
+
+/// How often it is said when the screen refreshes, while there are scrolls.
+priv const BEAT_NS: u64 = 250000000
+
+/// The refreshes of the main screen. macOS only counts them while somebody follows them.
+priv struct Screen { link: u64, on: bool, start: u64, stop: u64, time: u64, clock: u64, a_second: f64 }
+
+priv fn Screen.of(carbon: u64) -> Screen needs { Mac } {
+    let out = Screen { link: 0, on: false, start: 0, stop: 0, time: 0, clock: 0, a_second: 0.0 }
+    let video = provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(VIDEO)) is .Ok(path) { Mac.dlopen(path, 6) } else { 0 } }
+    if video == 0 { return out }
+    let names = ["CVDisplayLinkCreateWithCGDisplay", "CVDisplayLinkSetOutputCallback", "CVDisplayLinkStart", "CVDisplayLinkStop", "CVDisplayLinkGetCurrentTime", "CVGetCurrentHostTime", "CVGetHostClockFrequency"]
+    let at: Vec<u64> = [sym(video, n) for n in names]
+    let main = sym(carbon, "CGMainDisplayID")
+    // It has to call something: this does nothing, whatever it is given, and answers 0.
+    let nothing = sym(carbon, "sched_yield")
+    if at.contains(0) || main == 0 || nothing == 0 { return out }
+    let made = Word { v: 0 }
+    if Mac.link(at[0], (Mac.get(main) & 0xffffffff).to_u32(), mut made) != 0 || made.v == 0 { return out }
+    if Mac.on_beat(at[1], made.v, nothing, 0) != 0 { return out }
+    out.link = made.v
+    out.start = at[2]
+    out.stop = at[3]
+    out.time = at[4]
+    out.clock = at[5]
+    out.a_second = Mac.rate(at[6])
+    out
+}
+
+priv fn Screen.follow(mut s: Screen, on: bool) needs { Mac } {
+    if s.link == 0 || s.on == on { return }
+    s.on = on
+    let _ = Mac.of(if on { s.start } else { s.stop }, s.link)
+}
+
+/// How long ago the last refresh was, and the time between two, in nanoseconds.
+priv fn Screen.last(s: Screen) -> Option<(i64, i64)> needs { Mac } {
+    if s.link == 0 || s.a_second <= 0.0 { return .None }
+    let b = Beat { version: 0, scale: 0, video: 0, host: 0, rate: 0.0, period: 0, a: 0, b: 0, c: 0, flags: 0, d: 0 }
+    if Mac.beat(s.time, s.link, mut b) != 0 || b.scale <= 0 || b.period <= 0 || b.host == 0 { return .None }
+    let ago = (Mac.get(s.clock).to_i64() - b.host.to_i64()).to_f64() / s.a_second * 1000000000.0
+    .Some((std.f64.round(ago).to_i64(), std.f64.round(b.period.to_f64() / b.scale.to_f64() * 1000000000.0).to_i64()))
+}
+
+priv const VIDEO: str = "/System/Library/Frameworks/CoreVideo.framework/CoreVideo"

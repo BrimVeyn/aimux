@@ -259,3 +259,96 @@ test "what is pressed and typed goes to the page, in its own pixels" {
         assert told(mut u) == ""
     } }
 }
+
+/// What the terminal is to be sent, all together.
+priv fn sent(mut u: Ui) -> str {
+    let out = ""
+    for t in u.todo { if t is .Host { bytes } { out = "$out$bytes" } }
+    u.todo.clear()
+    out
+}
+
+test "what scrolls is slid between two pictures, and what floats over it stays" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.way = "shared"
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, w: 800, h: 1000, shared: "/aimux-1" })
+        u.pictures.begin()
+        u.draw_live(0, u.places().page)
+        let _ = u.settle_pictures()
+        u.live_drawn()
+        let _ = sent(mut u)
+        let at = u.live_picture(0, u.live_body(0))
+        let slide = aimux.live.Said { what: "slide", page: "w1", n: 1, by: 40, left: 0, top: 68, wide: 800, high: 900, still: "600 800 160 100" }
+        u.slide_live(0, slide)
+        let bytes = sent(mut u)
+        // 40 further down in the picture, at where it starts: two rows of cells below the picture's top.
+        assert bytes.contains("\u{1b}[${at.y + 3};${at.x + 1}H") && bytes.contains("x=0,y=108,w=800,h=860,X=0,Y=0,z=1")
+        assert bytes.contains("x=600,y=800,w=160,h=100,X=8,Y=18,z=2")
+        // The card is there already; one of another picture is late.
+        slide.by = 44
+        u.slide_live(0, slide)
+        assert !sent(mut u).contains("z=2")
+        slide.n = 2
+        u.slide_live(0, slide)
+        assert sent(mut u) == ""
+        // Back in its place, nothing is left over it.
+        slide.n = 1
+        slide.by = 0
+        u.slide_live(0, slide)
+        assert sent(mut u).contains("a=d,d=i") && !u.live.pages[0].slid
+    } }
+}
+
+test "a cell is as large as the terminal says, if that fits the window" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.window = terminal.Winsize { ws_row: 52, ws_col: 188, ws_xpixel: 3016, ws_ypixel: 1788 }
+        u.measure_cell()
+        assert u.media.cell.1 > 34.3
+        u.hear_cell("\u{1b}[6;34;16t")
+        assert u.media.cell == (16.0, 34.0)
+        // Of another font than the window has now.
+        u.hear_cell("\u{1b}[6;40;20t")
+        assert u.media.cell.1 > 34.3
+    } }
+}
+
+test "the pointer is counted in pixels only where the terminal can, and every cell stays the same" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.tend_pointer()
+        assert sent(mut u) == "\u{1b}[?1016$$p"
+        u.hear_fine("\u{1b}[?1016;0$$y")
+        assert !u.live.fine && sent(mut u) == ""
+        u.hear_fine("\u{1b}[?1016;2$$y")
+        assert !u.live.fine && sent(mut u).contains("[?1016h")
+        u.hear_fine("\u{1b}[?1016;1$$y")
+        assert u.live.fine
+        let m = aimux.input.Mouse { kind: .Move, x: 31, y: 67 }.in_cells(u.media.cell)
+        assert m.x == 2 && m.y == 2 && m.fine_x == 32 && m.fine_y == 68
+        // With no page to see it is put back.
+        u.live.pages[0].shown = false
+        u.tend_pointer()
+        assert sent(mut u).contains("[?1016l")
+    } }
+}
+
+test "the pointer has the page's shape over the page, and its own elsewhere" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.over = "w1"
+        u.live.pages[0].cursor = "pointer"
+        u.shape_pointer()
+        assert sent(mut u) == "\u{1b}]22;pointer\u{1b}\\"
+        u.shape_pointer()
+        assert sent(mut u) == ""
+        u.live.pages[0].pointing = true
+        u.shape_pointer()
+        assert sent(mut u).contains("crosshair")
+        u.live.over = ""
+        u.shape_pointer()
+        assert sent(mut u).contains("22;default")
+        assert u.live_leftovers().contains("22;default")
+    } }
+}

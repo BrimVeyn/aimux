@@ -39,12 +39,24 @@ does all that takes time with what they send, so that neither drawing nor a key 
 - The browser sends a picture when something changed (`Page.startScreencast`) and none otherwise. While a page moves that
   is a JPEG, which it makes 60 times a second where a PNG takes it longer; 110 ms after the last change one PNG takes its
   place, so that what holds still is exact.
-- The helper decodes it and puts the pixels in shared memory, of which the terminal gets the name (`t=s`): 230 bytes a
+- The helper decodes it on a thread of its own and puts the pixels in shared memory, of which the terminal gets the name (`t=s`): 230 bytes a
   frame, and nothing left to decode. A terminal that cannot read that gets a file (`t=t`), and one that reads neither,
   as over ssh, the PNG itself. The UI asks it when the helper starts.
 - The terminal says when it has read a picture. With two on their way the newest waits: a slow terminal gets fewer,
   never a queue.
-- The wheel is turned one step a frame, as the browser answers each once it has drawn it, which has the page glide.
+- The wheel is turned once for each picture, 8 ms after the browser began the last one, which is what has every
+  picture move by an even share. Rows from the terminal are spread over a few turns; what the fingers do is not eased.
+- `aimux scroll-helper` says what they do, on macOS, while a page is on screen (`src/shortcut/scroll.blood`). It hears of
+  every scroll there is, so `src/live/fingers.blood` takes them only once the terminal has sent rows over the page as
+  well, or the pointer has not left it since. One window over another, a split, another application: the terminal says.
+- A picture shows where the page was some 20 ms ago, and a screen may show 120 a second. `src/live/moved.blood` reads off
+  two pictures which part went how far, and what floats over it. `src/live/scrolling.blood` then has that part slid, by
+  a second placement of the same image, 6 ms before each refresh of the screen: to where the fingers are, or on at
+  its own pace for a page that eases the wheel itself. That is 200 bytes and nothing to redraw.
+- `extension/live.js` runs in a world of its own too, and says the shape of the pointer (`OSC 22`) and how far there is
+  to scroll, each only when it changed.
+- The pointer is in pixels (mode 1016) while a page is on screen, where the terminal says it can; the rest of
+  aimux gets cells.
 - Each page has a window, minimized while nobody looks: of two pages in one window only the front one is drawn.
 - `extension/pick.js` and `extension/source.js` do the pointing, the first in a JavaScript world apart from the page's.
 - `tend_live` in `ui/live.blood` compares what is on screen with what the helper was told, and tells it the difference.
@@ -68,7 +80,7 @@ The code is under `src/`:
 | `picker/`                            | The browser extension's door, and what a page may say         |
 | `ready/`                            | What each turn of an assistant changed                        |
 | `cdp/`                              | The DevTools protocol, for whatever drives a browser          |
-| `live/`                             | The live page's helper: the browser, pictures, pointing       |
+| `live/`                             | The live page's helper: browser, pictures, pointing, scrolling |
 | `servers/`                          | The ports the tabs' programs listen on, and what they speak   |
 | `shortcut/`                         | The capture shortcut of macOS: its notation, and the helper   |
 | `tm/`                               | The terminal manager                                          |

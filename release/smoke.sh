@@ -122,17 +122,31 @@ $asked
 LINES
 done
 BROWSER
-chmod +x "$root/bin/made-up-browser"
+# Fingers that go 37 points down, in the place of `aimux scroll-helper`.
+cat >"$root/bin/made-up-fingers" <<'FINGERS'
+#!/bin/sh
+echo yes
+root=${0%/bin/*}
+while [ ! -e "$root/fingers" ]; do sleep 0.1; done
+echo 's 1000000000 0 0 1 0 1 900000 5'
+echo 's 1008000000 0 12 2 0 1 900000 5'
+echo 's 1016000000 0 25 2 0 1 900000 5'
+while [ ! -e "$root/enough" ]; do sleep 0.1; done
+FINGERS
+chmod +x "$root/bin/made-up-browser" "$root/bin/made-up-fingers"
 order="{\"do\":\"open\",\"page\":\"w\",\"program\":\"$root/bin/made-up-browser\",\"url\":\"http://localhost:5173/\",\"width\":400,\"height\":300,\"scale\":1,\"mostWidth\":400,\"mostHeight\":300}"
 # It ends with its stdin, as when the interface does.
 {
   printf '%s\n' '{"do":"way","way":"file"}' "$order"
+  while [ ! -e "$root/fingers" ]; do sleep 0.1; done
+  # The terminal has them over the page as well, in rows.
+  printf '%s\n' '{"do":"move","page":"w","x":5,"y":5}' '{"do":"wheel","page":"w","x":5,"y":5,"dx":0,"dy":20}'
   while [ ! -e "$root/unseen" ]; do sleep 0.1; done
   printf '%s\n' '{"do":"hide","page":"w"}'
   while [ ! -e "$root/enough" ]; do sleep 0.1; done
 } |
   env -i PATH="$PATH" HOME="$root/home" XDG_RUNTIME_DIR="$root/run" TMPDIR="$root/run" AIMUX_PROFILE=smoke \
-    "$binary" live-helper "$root" >"$root/said" 2>"$root/errors" &
+    AIMUX_SCROLL_HELPER="$root/bin/made-up-fingers" "$binary" live-helper "$root" >"$root/said" 2>"$root/errors" &
 helper=$!
 says() {
   tries=0
@@ -151,6 +165,15 @@ says crashed 1
 says frame 2
 grep -q '"Page.handleJavaScriptDialog"' "$root/home/asked" || fail "the page's question was never answered"
 ok "the live page shows, and opens again after a crash"
+: >"$root/fingers"
+turned() { sed -n 's/.*"deltaY":\(-*[0-9.]*\).*/\1/p' "$root/home/asked" | awk '{ n += $1 } END { print n + 0 }'; }
+tries=0
+until [ "$(turned)" = 37 ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 50 ] || fail "the page went $(turned) and the fingers 37"
+  sleep 0.1
+done
+ok "it goes as far as the fingers"
 : >"$root/unseen"
 tries=0
 until grep -q '"windowState":"minimized"' "$root/home/asked"; do

@@ -37,6 +37,12 @@ struct LiveSize {
 
 const NO_LIVE_SIZE: LiveSize = LiveSize { width: 0, height: 0, scale: 1, most_w: 0, most_h: 0 }
 
+/// In pixels of the picture; `by` is how far up.
+@derive(Eq, Show)
+struct Slide { by: i64, left: i64, top: i64, wide: i64, high: i64, still: Vec<aimux.state.Rect> }
+
+const NO_SLIDE: Slide = Slide { by: 0, left: 0, top: 0, wide: 0, high: 0, still: [] }
+
 pub struct LivePage {
     /// The workspace whose panes it is beside, or the tab it is.
     pub id: str,
@@ -64,6 +70,11 @@ pub struct LivePage {
     frame_w: i64 = 0,
     frame_h: i64 = 0,
     drew: i64 = 0,
+    /// The part of it that is slid, how far, and whether the terminal has it so.
+    slide: Slide = NO_SLIDE,
+    slid: bool = false,
+    /// The shape the page gives the pointer.
+    cursor: str = "",
     pointing: bool = false,
     /// The server menu was offered.
     asked: bool = false,
@@ -97,6 +108,12 @@ pub struct Live {
     /// The last cell of the page the pointer was on.
     pointer: (i64, i64) = OFF_SCREEN,
     dialog_at: i64 = 0,
+    /// The page the pointer is over, as the helper knows it, and the shape the terminal was told to give it.
+    over: str = "",
+    shape: str = "",
+    /// The terminal was asked to say to the pixel where the pointer is, and does.
+    fine_asked: bool = false,
+    fine: bool = false,
 }
 
 /// Rows and columns below which there is nothing to see.
@@ -529,6 +546,8 @@ fn Ui.hear_live(mut u: Ui, move s: aimux.live.Said) needs { Local, std.sys.Unix,
             u.keep_live(i)
         }
         "title" => u.title_live(i, s.text),
+        "slide" => u.slide_live(i, s),
+        "cursor" => { u.live.pages[i].cursor = s.text.clone(); u.shape_pointer() }
         "down" => { u.live.pages[i].state = .Down; u.live.pages[i].pointing = false }
         "crashed" => u.live.pages[i].state = if s.text == "" { .Loading } else { .Crashed },
         "gone" => {
@@ -612,11 +631,16 @@ fn Ui.take_frame(mut u: Ui, i: u64, move s: aimux.live.Said) {
     u.live.pages[i].frame = s.n
     u.live.pages[i].frame_w = s.w
     u.live.pages[i].frame_h = s.h
+    u.live.pages[i].slide = slide_of(s)
+    u.live.pages[i].slid = false
     if u.live.pages[i].state is .Loading { u.live.pages[i].state = .Shown }
 }
 
 /// The terminal no longer has the picture, and the file is gone: another is asked for.
 fn Ui.live_lost(mut u: Ui) {
+    u.live.fine = false
+    u.live.fine_asked = false
+    u.live.shape = ""
     u.pictures.drop_where { h => h.key.starts_with("live|") }
     for i in 0..u.live.pages.len() {
         if !u.live.pages[i].shown { continue }
@@ -651,6 +675,137 @@ priv fn Ui.draw_live_picture(mut u: Ui, i: u64, body: aimux.state.Rect) -> bool 
     u.pictures.laid.push(Spread { at: k, area: at, whole: at, shown, text })
     u.canvas.spot(at, .Live { page: u.live.pages[i].id.clone(), action: .Picture })
     true
+}
+
+// Between two pictures ------------------------------------------------------------------------------
+
+priv fn slide_of(s: aimux.live.Said) -> Slide { Slide { by: s.by, left: s.left, top: s.top, wide: s.wide, high: s.high, still: still_of(s.still) } }
+
+priv fn still_of(text: str) -> Vec<aimux.state.Rect> {
+    let out: Vec<aimux.state.Rect> = []
+    for r in text.split(",") {
+        let n: Vec<i64> = []
+        for w in r.split(" ") { n.push(std.num.parse_i64(w) ?? -1) }
+        if n.len() == 4 && n[0] >= 0 && n[1] >= 0 && n[2] > 0 && n[3] > 0 { out.push(area(n[0], n[1], n[2], n[3])) }
+    }
+    out
+}
+
+/// The slid part lies over the picture under a number of its own; other pieces count from 1.
+const SLIDE_PIECE: u64 = 7000
+
+/// Puts the part that moves where it is now, without drawing anything else.
+fn Ui.slide_live(mut u: Ui, i: u64, s: aimux.live.Said) {
+    if s.n != u.live.pages[i].frame { return }
+    u.live.pages[i].slide = slide_of(s)
+    // Before it is drawn there is nothing to slide: it comes with it.
+    if u.live.pages[i].drew != s.n { return }
+    let bytes = u.slid(i, false)
+    if bytes != "" { u.todo.push(.Host { bytes }) }
+}
+
+/// A part of a picture at (`x`, `y`) of the room it is shown in, to the pixel.
+priv fn laid(id: u64, piece: u64, at: aimux.state.Rect, cw: i64, ch: i64, x: i64, y: i64, part: aimux.state.Rect, z: u64) -> str {
+    "\u{1b}[${at.y + y / ch + 1};${at.x + x / cw + 1}H\u{1b}_Ga=p,i=$id,p=$piece,x=${part.x},y=${part.y},w=${part.w},h=${part.h},X=${x % cw},Y=${y % ch},z=$z,C=1,q=2;\u{1b}\\"
+}
+
+/// What is slid in the pictures just drawn.
+fn Ui.slides(mut u: Ui) -> str {
+    let out = ""
+    for i in 0..u.live.pages.len() { if u.live.pages[i].shown { out = "$out${u.slid(i, true)}" } }
+    out
+}
+
+/// The escape that has the terminal show it. What it uncovers at the edge is the picture as it was, for that moment.
+priv fn Ui.slid(mut u: Ui, i: u64, anew: bool) -> str {
+    let s = u.live.pages[i].slide.clone()
+    let .Some(k) = u.pictures.find("${live_key(u.live.pages[i].id)}${u.live.pages[i].frame}") else { return "" }
+    let id = u.pictures.held[k].id
+    let at = u.live_picture(i, u.live_body(i))
+    // Something lies over it, or the terminal does not have it.
+    let clear = id != 0 && u.media.cell != CELL && u.pictures.placed.any({ p => p.id == id && p.area == at })
+    if s.by == 0 || !clear {
+        if !u.live.pages[i].slid || id == 0 { return "" }
+        u.live.pages[i].slid = false
+        let out = ""
+        for k in 0..aimux.live.ISLANDS + 1 { out = "$out\u{1b}_Ga=d,d=i,i=$id,p=${SLIDE_PIECE + k},q=2;\u{1b}\\" }
+        return out
+    }
+    let (cw, ch) = (std.f64.round(u.media.cell.0).to_i64(), std.f64.round(u.media.cell.1).to_i64())
+    let far = std.num.max(s.by, 0 - s.by)
+    let y = s.top + if s.by < 0 { far } else { 0 }
+    let from = s.top + if s.by > 0 { far } else { 0 }
+    let w = std.num.min(s.wide, std.num.min(u.live.pages[i].frame_w, at.w * cw) - s.left)
+    let h = std.num.min(s.high - far, std.num.min(u.live.pages[i].frame_h, at.h * ch) - std.num.max(y, from))
+    if w <= 0 || h <= 0 { return "" }
+    let out = laid(id, SLIDE_PIECE, at, cw, ch, s.left, y, area(s.left, from, w, h), 1)
+    // What stays is laid over it, once for a picture.
+    if anew || !u.live.pages[i].slid {
+        for k in 0..s.still.len() {
+            let r = s.still[k]
+            let (rw, rh) = (std.num.min(r.w, std.num.min(u.live.pages[i].frame_w, at.w * cw) - r.x), std.num.min(r.h, std.num.min(u.live.pages[i].frame_h, at.h * ch) - r.y))
+            if rw > 0 && rh > 0 { out = "$out${laid(id, SLIDE_PIECE + 1 + k, at, cw, ch, r.x, r.y, area(r.x, r.y, rw, rh), 2)}" }
+        }
+    }
+    u.live.pages[i].slid = true
+    "\u{1b}7$out\u{1b}8"
+}
+
+// The pointer ---------------------------------------------------------------------------------------
+
+/// The page whose picture is under the pointer, with nothing over it.
+priv fn Ui.page_under(u: Ui) -> str {
+    if u.app.modal.is_open() || u.menu is .Some(_) { return "" }
+    // Held down, it stays with the page until it comes up.
+    if u.drag is .Live { return u.live.held.clone() }
+    if u.canvas.under(u.pointer.0, u.pointer.1) is .Some(h) && h.spot is .Live { page, action: .Picture } { page.clone() } else { "" }
+}
+
+/// Whether an event is the page's business alone, so that nothing of ours is drawn for it.
+fn Ui.is_for_page(u: Ui, i: aimux.input.Input) -> bool {
+    let .Mouse { mouse } = i else { return false }
+    if u.live.over == "" || !(mouse.kind is .Move | .WheelUp | .WheelDown | .WheelLeft | .WheelRight) || u.links.ctrl || mouse.ctrl { return false }
+    let m = if u.live.fine { mouse.in_cells(u.media.cell) } else { mouse }
+    !u.app.modal.is_open() && u.menu is .None && u.canvas.under(m.x, m.y) is .Some(h) && h.spot is .Live { page, action: .Picture } && page == u.live.over
+}
+
+/// Tells the helper which page the pointer is over, and the terminal what the pointer looks like there.
+fn Ui.tend_pointer(mut u: Ui) {
+    let over = u.page_under()
+    if over != u.live.over {
+        u.live.over = over.clone()
+        if over == "" { u.tell_live(aimux.live.order("off", "")) } else { u.live_mouse(over, "move", aimux.input.Mouse { kind: .Move, x: u.pointer.0, y: u.pointer.1 }) }
+    }
+    u.shape_pointer()
+    let wanted = u.live.fd >= 0 && u.media.cell != CELL && u.live.pages.any { p => p.shown }
+    if wanted == u.live.fine_asked { return }
+    u.live.fine_asked = wanted
+    // Asked first whether it can: one that could and did not say so would have every click elsewhere.
+    u.todo.push(.Host { bytes: "${if wanted { "" } else { "\u{1b}[?1016l" }}\u{1b}[?1016$$p" })
+}
+
+/// Takes `ESC [ ? 1016 ; 1 or 2 $ y`: it counts in pixels, or could. It answers in between its reports, which tells
+/// those before from those after.
+fn Ui.hear_fine(mut u: Ui, raw: str) {
+    if !raw.starts_with("\u{1b}[?1016;") { return }
+    u.live.fine = raw.starts_with("\u{1b}[?1016;1$$")
+    if !u.live.fine && u.live.fine_asked && raw.starts_with("\u{1b}[?1016;2$$") { u.todo.push(.Host { bytes: "\u{1b}[?1016h\u{1b}[?1016$$p" }) }
+}
+
+fn Ui.shape_pointer(mut u: Ui) {
+    let shape = "default"
+    if u.live.over != "" && u.live_named(u.live.over) is .Some(i) {
+        shape = if u.live.pages[i].pointing { "crosshair" } else if u.live.pages[i].cursor == "" { "default" } else { u.live.pages[i].cursor.clone() }
+    }
+    if shape == u.live.shape || shape == "default" && u.live.shape == "" { return }
+    u.live.shape = shape.clone()
+    u.todo.push(.Host { bytes: "\u{1b}]22;$shape\u{1b}\\" })
+}
+
+/// Gives the terminal its own pointer back.
+fn Ui.live_leftovers(u: Ui) -> str {
+    let out = if u.live.fine_asked { "\u{1b}[?1016l" } else { "" }
+    if u.live.shape != "" { "$out\u{1b}]22;default\u{1b}\\" } else { out }
 }
 
 // Drawing -------------------------------------------------------------------------------------------
@@ -809,9 +964,15 @@ priv fn Ui.draw_remark(mut u: Ui, i: u64, body: aimux.state.Rect) {
 // Using it ------------------------------------------------------------------------------------------
 
 /// The place on the page under a cell of the screen, in the page's own pixels.
-priv fn Ui.on_live_page(u: Ui, i: u64, x: i64, y: i64) -> (i64, i64) {
+priv fn Ui.on_live_page(u: Ui, i: u64, m: aimux.input.Mouse) -> (i64, i64) {
     let at = u.live_picture(i, u.live_body(i))
     let p = u.live.pages[i]
+    if m.fine_x >= 0 {
+        let k = p.told.width.to_f64() / p.frame_w.to_f64()
+        let (left, top) = (std.f64.round(at.x.to_f64() * u.media.cell.0), std.f64.round(at.y.to_f64() * u.media.cell.1))
+        return (std.f64.floor(std.f64.clamp(m.fine_x.to_f64() - left, 0.0, p.frame_w.to_f64() - 1.0) * k).to_i64(), std.f64.floor(std.f64.clamp(m.fine_y.to_f64() - top, 0.0, p.frame_h.to_f64() - 1.0) * k).to_i64())
+    }
+    let (x, y) = (m.x, m.y)
     let fx = std.f64.clamp((x - at.x).to_f64() + 0.5, 0.0, at.w.to_f64()) / at.w.to_f64()
     let fy = std.f64.clamp((y - at.y).to_f64() + 0.5, 0.0, at.h.to_f64()) / at.h.to_f64()
     // The picture may stop short of the page's height by a rounding, never of its width.
@@ -824,7 +985,7 @@ priv fn mods_of(m: aimux.input.Mouse) -> i64 { (if m.alt { 1 } else { 0 }) + (if
 fn Ui.live_mouse(mut u: Ui, page: str, what: str, m: aimux.input.Mouse) {
     let .Some(i) = u.live_named(if page == "" { u.live.held } else { page }) else { return }
     if u.live.pages[i].frame_w <= 0 { return }
-    let (x, y) = u.on_live_page(i, m.x, m.y)
+    let (x, y) = u.on_live_page(i, m)
     let o = aimux.live.order(what, u.live.pages[i].id)
     o.number("x", x)
     o.number("y", y)
@@ -851,7 +1012,7 @@ fn Ui.press_live(mut u: Ui, m: aimux.input.Mouse, page: str, action: LiveAction)
         .Picture => {
             let _ = u.clicks.press(m.x, m.y, u.now)
             // Where it is pressed first, as a click without a way there means nothing to some pages.
-            if u.live.pointer != (m.x, m.y) { u.live_mouse(page, "move", m) }
+            if u.live.fine || u.live.pointer != (m.x, m.y) { u.live_mouse(page, "move", m) }
             u.live_mouse(page, "press", m)
             u.live.held = page.clone()
             u.drag = .Live
@@ -882,7 +1043,7 @@ fn Ui.drop_live_edge(mut u: Ui) {
 }
 
 fn Ui.hover_live(mut u: Ui, page: str, m: aimux.input.Mouse) {
-    if u.live_mode() is .Some(_) && u.live_at() == u.live_named(page) && u.live.pointer != (m.x, m.y) { u.live_mouse(page, "move", m) }
+    if u.live.fine || u.live.pointer != (m.x, m.y) { u.live_mouse(page, "move", m) }
 }
 
 /// A key for the page.
