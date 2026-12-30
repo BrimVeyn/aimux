@@ -2,19 +2,19 @@ namespace aimux.live
 
 priv const MS_T: i64 = 1000000
 
-priv fn turn(ms: i64, dy: f64, phase: i64) -> Scroll { Scroll { time: ms * MS_T, dx: 0.0, dy, phase, runout: 0, exact: true, still_ms: 5000, window: 7 } }
+priv fn turn(ms: i64, dy: f64, phase: i64) -> Scroll { Scroll { time: ms * MS_T, dx: 0.0, dy, phase, runout: 0, exact: true, x: 100, y: 200, window: 7 } }
 
 priv fn rows_at(ms: i64) -> Rows { Rows { at: ms * MS_T, x: 5, y: 5, dx: 0, dy: 17 } }
 
 test "a line of the listener is read, and nothing else" {
-    let .Some(s) = read_scroll("s 123456 0 -3.5 2 0 1 40 81") else { assert false; return }
-    assert s.time == 123456 && s.dy == -3.5 && s.phase == 2 && s.exact && s.still_ms == 40 && s.window == 81
-    assert read_scroll("yes") is .None && read_scroll("s 1 2") is .None && read_scroll("s x 0 0 0 0 0 0 0") is .None
+    let .Some(s) = read_scroll("s 123456 0 -3.5 2 0 1 40.2 30.9 81") else { assert false; return }
+    assert s.time == 123456 && s.dy == -3.5 && s.phase == 2 && s.exact && s.x == 40 && s.y == 31 && s.window == 81
+    assert read_scroll("yes") is .None && read_scroll("s 1 2") is .None && read_scroll("s x 0 0 0 0 0 0 0 0") is .None
 }
 
 test "a gesture is ours once the terminal says so, from where it began" {
     let f = Fingers { heard: true }
-    f.over("w", 0)
+    f.over("w")
     let _ = f.hear(turn(1000, 0.0, 1), 1001 * MS_T)
     let _ = f.hear(turn(1008, 10.0, 2), 1009 * MS_T)
     assert f.whose is .Unsure
@@ -30,25 +30,25 @@ test "a gesture is ours once the terminal says so, from where it began" {
     let _ = f.hear(other, 3001 * MS_T)
     assert f.whose is .Unsure
     let strayed = turn(4000, 4.0, 1)
-    strayed.still_ms = 10
+    strayed.x = 300
     let _ = f.hear(strayed, 4001 * MS_T)
     assert f.whose is .Unsure
 }
 
 test "a gesture the terminal says nothing of is not ours, nor one off the page" {
     let f = Fingers { heard: true }
-    f.over("w", 0)
+    f.over("w")
     let _ = f.hear(turn(1000, 1.0, 1), 1001 * MS_T)
-    for k in 1i64..12i64 { let _ = f.hear(turn(1000 + k * 8, 10.0, 2), (1001 + k * 8) * MS_T) }
-    assert f.whose is .Theirs && !f.moving(1100 * MS_T)
-    f.over("", 1200 * MS_T)
+    for k in 1i64..16i64 { let _ = f.hear(turn(1000 + k * 8, 10.0, 2), (1001 + k * 8) * MS_T) }
+    assert f.whose is .Theirs && !f.moving(1130 * MS_T)
+    f.over("")
     let _ = f.hear(turn(2000, 1.0, 1), 2001 * MS_T)
     assert f.whose is .Theirs
 }
 
 test "rows and points never both count, whichever comes first" {
     let f = Fingers { heard: true }
-    f.over("w", 0)
+    f.over("w")
     // The terminal was faster: its rows wait, and are the gesture's.
     assert f.rows(rows_at(1000)).len() == 0
     assert f.give_up(1010 * MS_T).len() == 0
@@ -66,13 +66,13 @@ test "rows and points never both count, whichever comes first" {
     assert f.rows(rows_at(4010)).len() == 1
     // Where macOS is not heard, rows are all there is.
     let plain = Fingers {}
-    plain.over("w", 0)
+    plain.over("w")
     assert plain.rows(rows_at(1)).len() == 1
 }
 
 test "the place asked for lies on the line, however unevenly the reports came" {
     let f = Fingers { heard: true }
-    f.over("w", 0)
+    f.over("w")
     f.window = 7
     // A steady 1200 points a second; the reports take 1 to 7 ms to get here.
     let late: Vec<i64> = [1, 7, 2, 1, 6, 3]

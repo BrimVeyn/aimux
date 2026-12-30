@@ -102,7 +102,7 @@ fn Helper.drop_hand(mut h: Helper) needs { Serving } {
     let all: Vec<std.sys.IoChild> = []
     std.mem.swap(mut all, mut h.hand_child)
     Vec.drain_with(move all) { move c => std.sys.IoChild.abort(move c) }
-    h.fingers = Fingers { page: h.fingers.page.clone(), moved_at: h.fingers.moved_at }
+    h.fingers = Fingers { page: h.fingers.page.clone() }
 }
 
 fn Helper.hear_hand(mut h: Helper) needs { Serving } {

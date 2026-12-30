@@ -835,7 +835,7 @@ priv fn Helper.obey(mut h: Helper, v: std.json.Value) needs { Serving } {
     let page = aimux.json.get_text(v, "page") ?? ""
     if what == "way" { h.way = match aimux.json.get_text(v, "way") ?? "" { "shared" => .Shared, "file" => .File, _ => .Inline }; return }
     if what == "open" { h.obey_open(page, v); return }
-    if what == "off" { h.fingers.over("", now_ns()); return }
+    if what == "off" { h.fingers.over(""); return }
     let .Some(i) = h.view(page) else { return }
     match what {
         "close" => {
@@ -889,8 +889,8 @@ priv fn Helper.obey(mut h: Helper, v: std.json.Value) needs { Serving } {
             o.number("clickCount", std.num.max(1, int_of(v, "clicks")))
             h.ask_page(i, .Nothing, "Input.dispatchMouseEvent", o.finish())
         }
-        "move" => { h.fingers.over(page, now_ns()); h.views[i].roll.pointer = (int_of(v, "x"), int_of(v, "y")); h.views[i].pointer = .Some((int_of(v, "x"), int_of(v, "y"), aimux.json.get_bool(v, "held") ?? false)); h.move_on(i) }
-        "wheel" => { h.fingers.over(page, h.fingers.moved_at); h.hear_rows(i, Rows { at: now_ns(), x: int_of(v, "x"), y: int_of(v, "y"), dx: int_of(v, "dx"), dy: int_of(v, "dy") }) }
+        "move" => { h.fingers.over(page); h.views[i].roll.pointer = (int_of(v, "x"), int_of(v, "y")); h.views[i].pointer = .Some((int_of(v, "x"), int_of(v, "y"), aimux.json.get_bool(v, "held") ?? false)); h.move_on(i) }
+        "wheel" => { h.fingers.over(page); h.hear_rows(i, Rows { at: now_ns(), x: int_of(v, "x"), y: int_of(v, "y"), dx: int_of(v, "dx"), dy: int_of(v, "dy") }) }
         _ => {}
     }
 }

@@ -7,15 +7,16 @@
 namespace aimux.live
 
 /// A line of `aimux scroll-helper`.
-pub struct Scroll { pub time: i64, pub dx: f64, pub dy: f64, pub phase: i64, pub runout: i64, pub exact: bool, pub still_ms: i64, pub window: i64 }
+pub struct Scroll { pub time: i64, pub dx: f64, pub dy: f64, pub phase: i64, pub runout: i64, pub exact: bool, pub x: i64, pub y: i64, pub window: i64 }
 
 pub fn read_scroll(line: str) -> Option<Scroll> {
     let w = line.split(" ")
-    if w.len() != 9 || w[0] != "s" { return .None }
+    if w.len() != 10 || w[0] != "s" { return .None }
     .Some(Scroll {
         time: (try std.num.parse_i64(w[1])).ok()?, dx: (try std.num.parse_f64(w[2])).ok()?, dy: (try std.num.parse_f64(w[3])).ok()?,
         phase: (try std.num.parse_i64(w[4])).ok()?, runout: (try std.num.parse_i64(w[5])).ok()?, exact: w[6] != "0",
-        still_ms: (try std.num.parse_i64(w[7])).ok()?, window: (try std.num.parse_i64(w[8])).ok()?,
+        x: std.f64.round((try std.num.parse_f64(w[7])).ok()?).to_i64(), y: std.f64.round((try std.num.parse_f64(w[8])).ok()?).to_i64(),
+        window: (try std.num.parse_i64(w[9])).ok()?,
     })
 }
 
@@ -33,13 +34,14 @@ pub struct Rows { pub at: i64, pub x: i64, pub y: i64, pub dx: i64, pub dy: i64 
 pub struct Fingers {
     /// macOS is heard.
     pub heard: bool = false,
-    /// The page under the pointer, as the interface sees it, and when the pointer last moved there.
+    /// The page under the pointer, as the interface sees it.
     pub page: str = "",
-    pub moved_at: i64 = 0,
     pub whose: Whose = .Nobody,
-    /// The window we are in, once the terminal and macOS have agreed on it.
+    /// The window and the place where the terminal and macOS last agreed, and those of now.
     window: i64 = 0,
+    spot: (i64, i64) = NOWHERE,
     under: i64 = 0,
+    here: (i64, i64) = NOWHERE,
     line: Vec<Spot> = [],
     began: Spot = Spot { time: 0, x: 0.0, y: 0.0 },
     /// The shortest a report took to get here. What took longer was held up on the way.
@@ -55,8 +57,9 @@ const MS_I: i64 = 1000000
 const PAUSE: i64 = 120 * MS_I
 /// How long rows wait for macOS.
 const PATIENCE: i64 = 30 * MS_I
-/// So many points without the terminal saying anything: it was not over us.
+/// So many points, for so long, without the terminal saying anything: it is not over us.
 const UNHEARD: f64 = 90.0
+const LONG: i64 = 100 * MS_I
 /// Time for a report to come in, so that the point asked for lies between two.
 pub const BEHIND: i64 = 5 * MS_I
 
@@ -74,15 +77,16 @@ pub fn Fingers.hear(mut f: Fingers, s: Scroll, now: i64) -> Vec<Rows> {
         f.whose = .Nobody
         return std.mem.take(mut f.waiting)
     }
-    let anew = s.phase == 1 || s.phase == 128 || s.runout == 0 && now - f.last_at > PAUSE
+    let anew = s.phase == 1 || s.runout == 0 && now - f.last_at > PAUSE
     f.last_at = now
     f.under = s.window
+    f.here = (s.x, s.y)
     if anew {
         f.lag = .None
         f.began = f.last()
         f.began.time = s.time
-        // It has not moved since it was seen on the page, and that window is still on top.
-        let same = f.window != 0 && s.window == f.window && now - s.still_ms * MS_I <= f.moved_at + PATIENCE
+        // The pointer has not moved since they agreed, and that window is still on top.
+        let same = f.window != 0 && f.window == f.under && f.spot == f.here
         f.whose = if f.page == "" { .Theirs } else if same { .Ours } else { .Unsure }
         f.line = [f.began]
     }
@@ -91,7 +95,7 @@ pub fn Fingers.hear(mut f: Fingers, s: Scroll, now: i64) -> Vec<Rows> {
     if s.dx != 0.0 || s.dy != 0.0 { f.line.push(Spot { time: std.num.max(s.time, from.time + 1), x: from.x + s.dx, y: from.y + s.dy }) }
     if f.line.len() > 64 { f.line = [f.line[i] for i in 32..f.line.len()] }
     let here = f.last()
-    if f.whose is .Unsure && std.f64.abs(here.y - f.began.y) + std.f64.abs(here.x - f.began.x) > UNHEARD { f.whose = .Theirs }
+    if f.whose is .Unsure && s.time - f.began.time > LONG && std.f64.abs(here.y - f.began.y) + std.f64.abs(here.x - f.began.x) > UNHEARD { f.whose = .Theirs }
     if f.waiting.len() > 0 { f.waiting = []; f.agree() }
     []
 }
@@ -102,6 +106,7 @@ priv fn Fingers.agree(mut f: Fingers) {
     if f.whose is .Theirs { f.began = f.last(); f.line = [f.began] }
     f.whose = .Ours
     f.window = f.under
+    f.spot = f.here
 }
 
 /// Rows from the terminal, over the page. Those that are the plain wheel's come back.
@@ -120,8 +125,7 @@ pub fn Fingers.give_up(mut f: Fingers, now: i64) -> Vec<Rows> {
 }
 
 /// The pointer is over that page, or over none.
-pub fn Fingers.over(mut f: Fingers, page: str, now: i64) {
-    f.moved_at = now
+pub fn Fingers.over(mut f: Fingers, page: str) {
     if page == f.page { return }
     f.page = page.clone()
     // The terminal gives the rest of a flick to what is under the pointer now.

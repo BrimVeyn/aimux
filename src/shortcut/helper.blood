@@ -67,12 +67,17 @@ pub shareable extern service Mac {
     @target(os: "macos")
     @indirect fn send(fp: u64, event: u64, target: u64) -> i32;
     @target(os: "macos")
+    fn poke(to: u64, from: Word, n: u64) -> u64 = "memcpy";
+    @target(os: "macos")
     @c_symbol("aimux_scrolled")
-    fn on_scroll() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    fn on_scroll() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    /// Of a function that gives back what it was given: the address of ours.
     @target(os: "macos")
-    @indirect fn field(fp: u64, event: u64, name: u32) -> i64;
+    @indirect fn address(fp: u64, ours: std.ffi.CFn<fn(u64, u64) -> i32>) -> u64;
     @target(os: "macos")
-    @indirect fn amount(fp: u64, event: u64, name: u32) -> f64;
+    @indirect fn find(fp: u64, name: std.ffi.CStr) -> u64;
+    @target(os: "macos")
+    @indirect fn ask(fp: u64, object: u64, what: u64, with: u64, and: u64) -> u64;
     @target(os: "macos")
     @indirect fn rate(fp: u64) -> f64;
     @target(os: "macos")
@@ -80,9 +85,9 @@ pub shareable extern service Mac {
     @target(os: "macos")
     @indirect fn on_beat(fp: u64, link: u64, call: u64, data: u64) -> i32;
     @target(os: "macos")
-    @indirect fn beat(fp: u64, link: u64, mut out: Beat) -> i32;
+    @indirect fn at_beat(fp: u64, link: u64, from: Beat, mut out: Beat) -> i32;
     @target(os: "macos")
-    @indirect fn since(fp: u64, state: i32, kind: u32) -> f64;
+    @indirect fn beat(fp: u64, link: u64, mut out: Beat) -> i32;
     @target(os: "macos")
     @indirect fn translate(
         fp: u64, layout: u64, code: u16, action: u16, modifiers: u32, keyboard: u32, options: u32, mut dead: Half, most: u64, mut n: Word, mut out: Word,
