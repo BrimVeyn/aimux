@@ -111,6 +111,20 @@ test "another page is a whole picture again, and so is one of another size" {
     assert s.next(48, small, small, .None) is .None
 }
 
+test "a page that scrolls while its window gets smaller is no crash" {
+    let (before, now, small) = (no_print(), no_print(), no_print())
+    before.take(drawn(0, false, 0), WIDE, HIGH)
+    now.take(drawn(40, false, 0), WIDE, HIGH)
+    let s = no_sheet()
+    s.begin(16, now, moved(before, now, 40, true))
+    assert s.area.w > 0
+    small.take(drawn(80, false, 0), WIDE, HIGH - 100)
+    // The browser says how far it went, and that is not of this picture.
+    let went = s.by_word(small, 40)
+    s.begin(32, small, went.clone())
+    assert went is .None && s.area.w == 0
+}
+
 test "parts are read as they were written" {
     let all: Vec<Part> = [Part { n: 16, stays: false, x: 0, y: -20, w: 800, h: 40 }, Part { n: 17, stays: true, x: 40, y: 0, w: 80, h: 16 }]
     assert read_parts(write_parts(all)) == all && read_parts("").len() == 0 && read_parts("1 2 3").len() == 0

@@ -98,6 +98,7 @@ struct View {
     waiting: str = "",
     /// Pictures the browser wants to hear about before it sends more.
     owed: Vec<i64> = [],
+    early: Early = Early {},
     down: bool = false,
     retry_at: u64 = 0,
     pointing: bool = false,
@@ -269,6 +270,7 @@ priv fn Helper.due(h: Helper) -> u64 {
     let due = std.u64.MAX
     for v in h.views {
         if v.retry_at > 0 && v.shown { due = std.num.min(due, v.retry_at) }
+        if v.early.due() > 0 && v.casting { due = std.num.min(due, v.early.due().to_u64()) }
         if v.rest_at > 0 { due = std.num.min(due, v.rest_at) }
         if v.waiting != "" { due = std.num.min(due, v.told_at + SILENCE_NS) }
         if v.roll.feed_at > 0 { due = std.num.min(due, v.roll.feed_at.to_u64()) }
@@ -286,6 +288,7 @@ priv fn Helper.keep_time(mut h: Helper) needs { Serving } {
         if h.views[i].roll.feed_at > 0 && now.to_i64() >= h.views[i].roll.feed_at { h.feed(i, now.to_i64()) }
         if h.views[i].roll.slide_at > 0 && now.to_i64() >= h.views[i].roll.slide_at { h.slide_on(i, now.to_i64()) }
         if h.views[i].waiting != "" { h.pass_on(i) }
+        if h.views[i].casting && h.views[i].early.gives_up(now.to_i64()) { h.start_over(i) }
         if h.views[i].rest_at > 0 && now >= h.views[i].rest_at { h.recast(i, true) }
         if !h.views[i].shown { continue }
         if h.views[i].retry_at > 0 && now >= h.views[i].retry_at {
@@ -440,6 +443,7 @@ priv fn Helper.lost(mut h: Helper) needs { Serving } {
 
 priv fn View.forget_browser(mut v: View) {
     v.making = false
+    v.early = Early {}
     v.target = ""
     v.session = ""
     v.window = 0
@@ -474,6 +478,7 @@ priv fn Helper.close_page(mut h: Helper, i: u64) {
 /// It is tried again while anybody looks.
 priv fn Helper.is_down(mut h: Helper, i: u64, why: str) needs { std.sys.Clock, std.sys.Stdio } {
     h.views[i].down = true
+    h.views[i].early.is_there()
     h.views[i].retry_at = std.sys.Clock.now() + RETRY_NS
     if h.views[i].here != "" { h.views[i].url = h.views[i].here.clone() }
     tell_text("down", h.views[i].page, why)
@@ -499,7 +504,7 @@ priv fn Helper.measure(mut h: Helper, i: u64) {
 }
 
 /// Has the browser send a picture each time something changed on the page, and none otherwise.
-priv fn Helper.cast(mut h: Helper, i: u64, on: bool) {
+priv fn Helper.cast(mut h: Helper, i: u64, on: bool) needs { std.sys.Clock } {
     if h.views[i].session == "" || h.browser.len() == 0 || h.views[i].casting == on { return }
     h.views[i].casting = on
     h.views[i].owed = []
@@ -510,9 +515,8 @@ priv fn Helper.cast(mut h: Helper, i: u64, on: bool) {
         h.put_away(i, false)
         // Its window came back smaller than the page.
         h.measure(i)
-        h.views[i].last = ""
-        h.views[i].anew = true
-        h.recast(i, false)
+        h.views[i].early.resizes(now_ns())
+        h.start_over(i)
         return
     }
     h.ask_page(i, .Nothing, "Page.stopScreencast", "{}")
@@ -522,6 +526,13 @@ priv fn Helper.cast(mut h: Helper, i: u64, on: bool) {
 priv fn Helper.put_away(mut h: Helper, i: u64, away: bool) {
     if h.views[i].window == 0 { return }
     h.ask(0, .Nothing, "", "Browser.setWindowBounds", "{\"windowId\":${h.views[i].window},\"bounds\":{\"windowState\":\"${if away { "minimized" } else { "normal" }}\"}}")
+}
+
+/// What comes from now on can be shown, all of it: the pictures there were are of something else.
+priv fn Helper.start_over(mut h: Helper, i: u64) {
+    h.views[i].last = ""
+    h.views[i].anew = true
+    h.recast(i, false)
 }
 
 /// Whether a page that holds still is worth a better picture than one that moves.
@@ -552,6 +563,10 @@ priv fn Helper.take_picture(mut h: Helper, i: u64, n: i64, data: str) needs { Se
     let exact = h.views[i].exact && h.is_exact(i, data)
     // What a browser shows of a page that did not open is its own.
     let news = !h.views[i].down && (exact || data != h.views[i].last)
+    if news && !h.views[i].early.shows(if data.starts_with("/9j/") { jpeg_size(data) } else { png_size(data) }, h.views[i].width, h.views[i].height) {
+        h.pass_on(i)
+        return
+    }
     if news { h.views[i].waiting = data.clone() }
     if !exact { h.views[i].last = data.clone() }
     h.pass_on(i)
@@ -683,6 +698,7 @@ priv fn Helper.take_answer(mut h: Helper, id: i64, v: std.json.Value) needs { Se
         .Joined => {
             h.views[i].session = aimux.json.get_text(result, "sessionId") ?? ""
             for m in ["Page.enable", "Runtime.enable", "Inspector.enable"] { h.ask_page(i, .Nothing, m, "{}") }
+            h.ask_page(i, .Nothing, "Page.setLifecycleEventsEnabled", "{\"enabled\":true}")
             if h.eyes != "" {
                 h.ask_page(i, .Nothing, "Runtime.addBinding", "{\"name\":\"$SAW\",\"executionContextName\":\"$EYES\"}")
                 let o = aimux.ipc.Obj.new()
@@ -802,7 +818,14 @@ priv fn Helper.take_event(mut h: Helper, v: std.json.Value) needs { Serving } {
             h.views[i].here = url.clone()
             tell_text("at", h.views[i].page, url)
             if whole && h.views[i].pointing { h.views[i].pointing = false; h.views[i].world = 0; h.tell_unpointed(i) }
-            if whole { h.views[i].down = false }
+            if whole {
+                h.views[i].down = false
+                if aimux.json.get_text(p, "type") == .Some("BackForwardCacheRestore") { h.views[i].early.is_there() } else { h.views[i].early.opens(aimux.json.get_text(frame, "loaderId") ?? "", now_ns()) }
+            }
+        }
+        "Page.lifecycleEvent" => {
+            if aimux.json.get_text(p, "frameId") != .Some(h.views[i].target.clone()) { return }
+            if h.views[i].early.hears(aimux.json.get_text(p, "loaderId") ?? "", aimux.json.get_text(p, "name") ?? "", now_ns()) { h.start_over(i) }
         }
         "Page.javascriptDialogOpening" => {
             h.ask_page(i, .Nothing, "Page.handleJavaScriptDialog", aimux.cdp.dismissal(v))
@@ -877,6 +900,7 @@ priv fn Helper.obey(mut h: Helper, v: std.json.Value) needs { Serving } {
         "size" => {
             h.views[i].take_size(v)
             h.measure(i)
+            h.views[i].early.resizes(now_ns())
             // Told once more, for the largest picture it may send.
             h.views[i].last = ""
             h.recast(i, false)

@@ -337,7 +337,7 @@ fn Pictures.begin(mut p: Pictures) {
 
 /// The frame is drawn: the escapes to send before its cells, and those to send after.
 fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
-    if u.pictures.held.len() == 0 && u.pictures.placed.len() == 0 && u.pictures.gone.len() == 0 { return ("", "") }
+    if u.pictures.held.len() == 0 && u.pictures.placed.len() == 0 && u.pictures.gone.len() == 0 && !u.live.pages.any({ p => p.sheet.lies.len() > 0 }) { return ("", "") }
     let pieces: Vec<Piece> = []
     for l in u.pictures.laid {
         let id = u.pictures.held[l.at].id

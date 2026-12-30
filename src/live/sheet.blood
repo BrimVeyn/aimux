@@ -129,9 +129,9 @@ fn Sheet.next(mut s: Sheet, n: i64, old: Print, new: Print, m: Option<Moved>) ->
 
 /// The same part of the picture went that far, by the browser's word: for one that changes too much to see it. Each row is
 /// compared all the same, so it costs no more than a whole picture if that is wrong.
-fn Sheet.by_word(s: Sheet, by: i64) -> Option<Moved> {
+fn Sheet.by_word(s: Sheet, new: Print, by: i64) -> Option<Moved> {
     let a = s.area
-    if s.base == 0 || a.w == 0 || far(by) >= a.h { return .None }
+    if s.w != new.w || s.h != new.h || s.base == 0 || a.w == 0 || far(by) >= a.h { return .None }
     .Some(Moved { x: a.x, y: a.y, w: a.w, h: a.h, by, still: s.still.clone() })
 }
 

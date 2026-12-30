@@ -1,0 +1,77 @@
+/// Which pictures of a page come too early to be shown: those of a new document before there is anything in it, which are
+/// white, and those of a window that just came back, which are cut short. The last good one stays meanwhile.
+namespace aimux.live
+
+/// A document without text or a picture is shown as it is after that long, or soon after it has loaded.
+const EMPTY_NS: i64 = 3000000000
+const LOADED_NS: i64 = 500000000
+/// And a picture of another shape than the page.
+const ODD_NS: i64 = 500000000
+
+struct Early {
+    /// Nothing was ever opened in it.
+    blank: bool = true,
+    /// The document that has nothing in it yet, as the browser calls it.
+    loader: str = "",
+    empty_until: i64 = 0,
+    odd_until: i64 = 0,
+    /// The last one was held back for its shape.
+    odd: bool = false,
+}
+
+fn Early.opens(mut e: Early, loader: str, now: i64) {
+    e.blank = false
+    e.loader = loader.clone()
+    e.empty_until = now + EMPTY_NS
+}
+
+/// The page comes back as it was, or did not come.
+fn Early.is_there(mut e: Early) {
+    e.blank = false
+    e.empty_until = 0
+}
+
+fn Early.resizes(mut e: Early, now: i64) { e.odd_until = now + ODD_NS }
+
+/// Something the browser says of a document. True when there is now something to show.
+fn Early.hears(mut e: Early, loader: str, what: str, now: i64) -> bool {
+    if e.empty_until == 0 || loader != e.loader { return false }
+    if what == "load" { e.empty_until = std.num.min(e.empty_until, now + LOADED_NS) }
+    if what != "firstContentfulPaint" { return false }
+    e.empty_until = 0
+    true
+}
+
+/// Whether to show a picture of `size`, of a page of `width` by `height`.
+fn Early.shows(mut e: Early, size: Option<(i64, i64)>, width: i64, height: i64) -> bool {
+    if e.blank || e.empty_until > 0 { return false }
+    if e.odd_until == 0 { return true }
+    e.odd = size is .Some((w, h)) && std.num.max(w * height - h * width, h * width - w * height) * 50 > w * height
+    !e.odd
+}
+
+fn Early.due(e: Early) -> i64 {
+    if e.empty_until == 0 { return e.odd_until }
+    if e.odd_until == 0 { e.empty_until } else { std.num.min(e.empty_until, e.odd_until) }
+}
+
+/// Whether something was waited for in vain, and is no more.
+fn Early.gives_up(mut e: Early, now: i64) -> bool {
+    let over = false
+    if e.empty_until > 0 && now >= e.empty_until { e.empty_until = 0; over = true }
+    if e.odd_until > 0 && now >= e.odd_until { e.odd_until = 0; over = over || e.odd; e.odd = false }
+    over
+}
+
+/// The size a JPEG says it has, in base64.
+fn jpeg_size(data: str) -> Option<(i64, i64)> {
+    if !data.starts_with("/9j/") { return .None }
+    let b = std.enc.base64_decode_vec(std.bytes.of_str(data[0..std.num.min(data.len(), 4096) / 4 * 4]).view_of(), .Standard) ?? { return .None }
+    let at: u64 = 2
+    while at + 9 < b.len() && b[at] == 0xff {
+        let kind = b[at + 1]
+        if kind >= 0xc0 && kind <= 0xc2 { return .Some((b[at + 7].to_i64() << 8 | b[at + 8].to_i64(), b[at + 5].to_i64() << 8 | b[at + 6].to_i64())) }
+        at += 2 + (b[at + 2].to_u64() << 8 | b[at + 3].to_u64())
+    }
+    .None
+}

@@ -6,6 +6,8 @@ pub bundle Wires = { std.sys.Net, std.sys.Unix, std.sys.Poll }
 
 /// How long a lone Escape may still turn out to begin a sequence.
 const ESCAPE_MS: i64 = 25
+/// And then for the rest of a sequence, before it counts as lost.
+const BROKEN_MS: i64 = 2000
 /// The least time between two frames nobody pressed a key for.
 const FRAME_MS: i64 = 8
 /// What comes from a program this soon after a key is drawn at once, so many times.
@@ -139,6 +141,7 @@ pub fn run(version: str) -> u8 needs {
         std.sys.Stdio.eprintln("aimux needs a terminal")
         return 1
     }
+    clean_up_after()
     let wake = terminal.WakeChannel.open()
     let waker = wake.waker()
     let serial: std.sync.Channel<Job> = std.sync.Channel.new(0)
@@ -282,6 +285,7 @@ priv fn turn_until_done(
     let palette_by = u.now + PALETTE_MS
     let palette_heard = false
     let settle_at: Option<i64> = .None
+    let give_up = false
     let drawn_at: i64 = 0
     let dirty = true
     let hurry = true
@@ -294,11 +298,6 @@ priv fn turn_until_done(
     loop {
         u.now = aimux.ids.now_ms()
         u.app.now = aimux.ids.iso(u.now)
-        if settle_at is .Some(t) && u.now >= t {
-            settle_at = .None
-            for i in reader.settle() { u.on_input(i) }
-            dirty = true
-        }
         if palette_heard || u.now >= palette_by {
             if u.tick(mut wire) { dirty = true }
         }
@@ -330,6 +329,7 @@ priv fn turn_until_done(
                         let _ = terminal.Host.close(move h)
                         let code = run_here(argv, cwd)
                         h = terminal.Host.open_options(terminal.HostOptions {})
+                        clean_up_after()
                         modes = terminal.Modes { kitty: 5, want: 1 }
                         let _ = h.apply(mut modes)
                         shape = .Default
@@ -359,7 +359,8 @@ priv fn turn_until_done(
                 u.look_at_log()
                 u.report_sizes()
                 out.clear()
-                // Cells and pictures change together.
+                // Cells and pictures change together: brackets of its own around the cells would end these.
+                encoder.sync = before == "" && after == ""
                 if before != "" || after != "" { out.push_str("\u{1b}[?2026h$before") }
                 let _ = terminal.diff(mut u.canvas.grid, mut encoder, mut out)
                 if before != "" || after != "" { out.push_str("$after\u{1b}[?2026l") }
@@ -415,6 +416,14 @@ priv fn turn_until_done(
                 }
             }
             settle_at = if reader.is_waiting() { .Some(u.now + ESCAPE_MS) } else { .None }
+            give_up = false
+        }
+        // Only once there is nothing left to read: a busy moment is no reason to take half an answer for a key.
+        if ready & terminal.WAIT_INPUT == 0 && settle_at is .Some(t) && u.now >= t {
+            if give_up { reader.give_up() } else { for i in reader.settle() { u.on_input(i) } }
+            settle_at = if !give_up && reader.is_waiting() { .Some(u.now + BROKEN_MS) } else { .None }
+            give_up = settle_at is .Some(_)
+            dirty = true
         }
         if ready & terminal.WAIT_EXTRA != 0 && u.hear_daemon(mut wire) {
             dirty = true
@@ -439,8 +448,28 @@ priv fn turn_until_done(
     aimux.usage.Watch.stop(move watch)
     if wire.client.take() is .Some(c) { aimux.ipc.Client.close(move c) }
     let _ = h.write(std.bytes.of_str(u.picture_leftovers()))
+    if palette_heard { let _ = hear_out(mut h, mut reader) }
     let _ = terminal.Host.close(move h)
     ending ?? .Quit
+}
+
+/// What the terminal is told however this process ends, a crash included, before the modes the package knows of: the
+/// mouse counts in cells, the pointer is its own, and no picture is left.
+const LAST_WORDS: str = "\u{1b}[?1016l\u{1b}]22;default\u{1b}\\\u{1b}_Ga=d,d=A,q=2;\u{1b}\\"
+
+priv fn clean_up_after() needs { std.os.Libc } { let _ = std.os.term_exit_step_for(1, 1, std.bytes.of_str("\u{1b}[?1016l"), std.bytes.of_str(LAST_WORDS)) }
+
+/// Reads what the terminal still says, such as that it has read a picture, or the shell would get it. It answers in order,
+/// so the answer to one more question is the last.
+priv fn hear_out(mut h: terminal.Host, mut reader: aimux.input.Reader) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let _ = h.write(std.bytes.of_str("\u{1b}[?1003l\u{1b}[?1004l\u{1b}[?1016l\u{1b}[c"))
+    let buffer: [u8; 4096] = [0; 4096]
+    let by = std.perf.now_ns() + 300000000
+    loop {
+        let n = h.read(by, mut buffer)
+        if n <= 0 { return }
+        for i in reader.feed(buffer[0..n.to_u64()]) { if i is .Report { raw } && raw.starts_with("\u{1b}[?") && raw.ends_with("c") { return } }
+    }
 }
 
 const FAR: i64 = 9000000000000000000

@@ -150,3 +150,50 @@ test "snippets fill in their variables" {
     assert expand("foo", [], now).1 == 3
     assert asks_for("hi {{ clipboard }}", "clipboard") && !asks_for("hi", "clipboard") && asks_for("{{date:YYYY}}", "date")
 }
+
+/// What a terminal says while a page is on screen: pictures read, modes, sizes, the mouse to the pixel, keys.
+const SAID: str = "\x1b[?5u\x1b_Gi=3145731;OK\x1b\\\x1b_Gi=2;ENOENT:no such file\x1b\\\x1b[?1016;1$$y\x1b[<35;1012;655M\x1b[<65;1012;655M\x1b[<0;7;8m\x1b[6;34;16t\x1b[=48;50;170;1700;2720t\x1b]22;1\x1b\\\x1b]11;rgb:28/2c/34\x07\x1b[I\x1b[97;1u\x1b[?1016;2$$y\x1b[1;5D"
+
+test "what the terminal says is never taken for keys, wherever it is cut" {
+    let whole = read(SAID)
+    let keys: Vec<str> = []
+    for i in whole { if i is .Key { key } { keys.push(key.chord.clone()) } }
+    assert keys == ["a", "C-left"]
+    for at in 1..SAID.len() {
+        let r = Reader.new()
+        // It says first how it writes keys.
+        let all = r.feed("\x1b[?5u"[0..5])
+        all.clear()
+        for i in r.feed(SAID[0..at]) { all.push(i.clone()) }
+        // The rest takes its time.
+        for i in r.settle() { all.push(i.clone()) }
+        for i in r.feed(SAID[at..SAID.len()]) { all.push(i.clone()) }
+        for i in r.settle() { all.push(i.clone()) }
+        assert all == whole
+    }
+}
+
+test "whatever comes in pieces, nothing breaks" {
+    let tail = "\u{1b}[\u{1b}O\u{1b}\u{1b}[M\u{1b}[<\u{1b}[<;;M\u{1b}[<9;M\u{1b}[?u\u{1b}]\u{1b}_\u{1b}[;u\u{1b}[~\u{1b}[200~é\u{1b}[201~\u{1b}[I"
+    for said in [SAID, tail, "\u{1b}[", "\u{1b}O", "\u{1b}[<"] {
+        for at in 0..said.len() + 1 {
+            for more in at..said.len() + 1 {
+                if !said.is_char_boundary(at) || !said.is_char_boundary(more) { continue }
+                let r = Reader.new()
+                r.feed(said[0..at])
+                r.settle()
+                r.feed(said[at..more])
+                r.settle()
+                r.give_up()
+                r.feed(said[more..said.len()])
+                r.settle()
+                assert !r.is_waiting() || r.settle().len() == 0
+            }
+        }
+    }
+    // A terminal of the old kind: Alt with a bracket is a key.
+    let r = Reader.new()
+    r.feed("\u{1b}[")
+    let all = r.settle()
+    assert all.len() == 1 && all[0] is .Key { key } && key.raw == "\u{1b}["
+}

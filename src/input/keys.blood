@@ -46,6 +46,8 @@ const PASTE_END: str = "\x1b[201~"
 
 pub struct Reader {
     priv held: std.bytes.Bytes,
+    /// The terminal writes Esc and Alt as sequences, so that an Esc alone is the start of one.
+    priv exact: bool = false,
 }
 
 pub fn Reader.new() -> Reader { Reader { held: std.bytes.Bytes.new() } }
@@ -58,12 +60,20 @@ pub fn Reader.feed(mut r: Reader, bytes: [u8]) -> Vec<Input> {
     r.take(false)
 }
 
-/// Nothing more came: what is held is all there is.
+/// Nothing more came for a moment: an Esc held back was the key. The start of anything longer stays, as its rest would
+/// be typed into a pane.
 pub fn Reader.settle(mut r: Reader) -> Vec<Input> { r.take(true) }
+
+/// Nothing came for long: the rest never will.
+pub fn Reader.give_up(mut r: Reader) {
+    let text = std.text.from_utf8_lossy(r.held.view_of())
+    // A long paste takes the time it takes.
+    if !text.starts_with(PASTE_START) { r.held = std.bytes.Bytes.new() }
+}
 
 priv fn Reader.take(mut r: Reader, last: bool) -> Vec<Input> {
     let out: Vec<Input> = []
-    let whole = if last { r.held.len() } else { whole_chars(r.held.view_of()) }
+    let whole = whole_chars(r.held.view_of())
     let text = std.text.from_utf8_lossy(r.held.view_range(0, whole))
     let at: u64 = 0
     while at < text.len() {
@@ -76,10 +86,14 @@ priv fn Reader.take(mut r: Reader, last: bool) -> Vec<Input> {
         }
         let n = token_len(text, at)
         if n == 0 {
-            if !last { break }
-            n = if text.len() - at > 1 && text.byte(at) == 0x1b { text.len() - at } else { 1 }
+            // `ESC`, `ESC [` and `ESC O` are keys too, for a terminal of the old kind.
+            let left = text.len() - at
+            if !last || r.exact || left > 2 || left == 2 && text.byte(at + 1) != '[' && text.byte(at + 1) != 'O' { break }
+            n = left
         }
-        push_token(mut out, text[at..at + n].clone())
+        let raw = text[at..at + n].clone()
+        if raw.starts_with("\x1b[?") && raw.ends_with("u") { r.exact = raw != "\x1b[?0u" }
+        push_token(mut out, move raw)
         at += n
     }
     let rest = std.bytes.Bytes.new()
@@ -108,14 +122,18 @@ priv fn token_len(s: str, at: u64) -> u64 {
     let b = s.byte(at + 1)
     if b == '[' {
         // The old mouse encoding and a stray `ESC [ M` do not occur: SGR is asked for.
-        for i in at + 2..s.len() { if s.byte(i) >= 0x40 && s.byte(i) <= 0x7e { return i + 1 - at } }
+        for i in at + 2..s.len() {
+            if s.byte(i) >= 0x40 && s.byte(i) <= 0x7e { return i + 1 - at }
+            // Broken off: the next one starts here.
+            if s.byte(i) < 0x20 || s.byte(i) > 0x7e { return i - at }
+        }
         return 0
     }
     if b == 'O' { return if left < 3 { 0 } else { 3 } }
     if b == ']' || b == 'P' || b == '_' || b == '^' {
         for i in at + 2..s.len() {
             if s.byte(i) == 7 { return i + 1 - at }
-            if s.byte(i) == 0x1b && i + 1 < s.len() && s.byte(i + 1) == '\\' { return i + 2 - at }
+            if s.byte(i) == 0x1b && i + 1 < s.len() { return if s.byte(i + 1) == '\\' { i + 2 - at } else { i - at } }
         }
         return 0
     }
@@ -124,7 +142,7 @@ priv fn token_len(s: str, at: u64) -> u64 {
 }
 
 priv fn push_token(mut out: Vec<Input>, move raw: str) {
-    if raw.starts_with("\x1b[") {
+    if raw.starts_with("\x1b[") && raw.len() > 2 {
         let body = raw[2..raw.len() - 1].clone()
         let end = raw.byte(raw.len() - 1)
         if body.starts_with("<") && (end == 'M' || end == 'm') {
@@ -138,6 +156,8 @@ priv fn push_token(mut out: Vec<Input>, move raw: str) {
         }
         if body.starts_with("?") || body.starts_with(">") || end == 'R' || end == 't' || end == 'y' { out.push(.Report { raw }); return }
         if body.len() == 0 && (end == 'I' || end == 'O') { out.push(.Focus { on: end == 'I' }); return }
+        // Neither a key nor an answer anybody waits for, or the start of one that was broken off: no program is to get it.
+        if !"ABCDEFHPQSZ~u".contains(std.text.from_scalar(end.to_u32())) { return }
     }
     if raw.starts_with("\x1b]") || raw.starts_with("\x1bP") || raw.starts_with("\x1b_") || raw.starts_with("\x1b^") {
         out.push(.Report { raw })
@@ -208,7 +228,8 @@ fn read_key(raw: str) -> Key {
     let b = raw.byte(0)
     if b != 0x1b { return plain(raw) }
     if raw.len() == 1 { return Key { chord: "escape", raw: raw.clone() } }
-    if raw.byte(1) != '[' && raw.byte(1) != 'O' {
+    // Alone, a bracket or an O was held with Alt.
+    if raw.len() == 2 || raw.byte(1) != '[' && raw.byte(1) != 'O' {
         let k = plain(raw[1..raw.len()].clone())
         return Key { chord: if k.chord.starts_with("C-") { "C-M-${k.chord[2..k.chord.len()]}" } else { "M-${k.chord}" }, raw: raw.clone() }
     }
@@ -235,7 +256,7 @@ fn read_key(raw: str) -> Key {
         },
         'u' => {
             let n = named(code)
-            if n.len() > 0 { n } else if code > 32 && code < 57344 { std.text.from_scalar(code.to_u32()) } else { "" }
+            if n.len() > 0 { n } else if code > 32 && code < 55296 { std.text.from_scalar(code.to_u32()) } else { "" }
         }
         _ => "",
     }

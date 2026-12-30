@@ -56,7 +56,7 @@ priv fn decode(j: Coded, mut pixels: Vec<u8>, mut part: Vec<u8>, mut seen: Vec<S
     let sheet = no_sheet()
     std.mem.swap(mut sheet, mut seen[k].sheet)
     if lost {
-        out.moved = sheet.by_word(told)
+        out.moved = sheet.by_word(seen[k].print, told)
         lost = out.moved is .None
         if !lost { seen[k].by = told }
     }

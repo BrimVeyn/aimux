@@ -55,13 +55,22 @@ does all that takes time with what they send, so that neither drawing nor a key 
   where the fingers are, or on at its own pace for a page that eases the wheel itself. Nothing is redrawn for it.
 - A whole picture of a tab is 17 MB, and a terminal that reads one misses a refresh. `src/live/sheet.blood` keeps what
   the terminal has of the page, compares, and sends only the rows that are new or different, the cards that float and
-  what changed around them. The UI places these parts by one offset, in one synchronized update (mode 2026), or the terminal may show some moved and others not. There are never more than 28; past that, or
-  when most of it changed, and always at rest, a whole picture takes their place.
+  what changed around them. The UI places these parts by one offset, in one synchronized update (mode 2026), or the
+  terminal may show some moved and others not. There are never more than 28; past that, or when most of it changed, and
+  always at rest, a whole picture takes their place.
+- Parts can arrive when their page has just left the screen. They go by where the page was drawn last, and each frame
+  removes those of every page that is not drawn, whatever took it away.
+- `src/live/early.blood` holds back the pictures of a document that has painted nothing yet, and those of a window that
+  just came back and is still too small. The UI keeps the last picture until another comes, from a new helper as well.
 - The page is sent on to where the fingers will be once its picture is there, by their speed, so that the rows
   that come in are there in time. It never goes past the end of the page, nor back. Where a slide is ahead of the pictures
   all the same, the outermost row is drawn out.
 - `extension/live.js` runs in a world of its own too, and says the shape of the pointer (`OSC 22`) and how far there is
   to scroll, each only when it changed.
+- What a terminal answers may come in pieces. `Reader` in `src/input/keys.blood` never takes the start of a sequence for
+  a key, and drops it when the rest does not come in two seconds.
+- However the UI ends, a crash included, the terminal is told to count the mouse in cells again, to show its own pointer
+  and to drop the pictures (`clean_up_after` in `ui/loop.blood`). The terminal package undoes the other modes.
 - The pointer is in pixels (mode 1016) while a page is on screen, where the terminal says it can; the rest of
   aimux gets cells.
 - Each page has a window, minimized while nobody looks: of two pages in one window only the front one is drawn.

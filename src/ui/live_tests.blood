@@ -67,8 +67,8 @@ test "a new picture replaces the one before, and goes to the terminal as a file"
         let (before, after) = u.settle_pictures()
         assert before.contains("QUJD") && (before.contains("a=d") || after.contains("a=d"))
         assert u.pictures.held.len() == 1
-        // One of another browser's, still under way, is no picture of this page.
-        u.live.pages[0].frame = 0
+        // Closed, it has none.
+        u.close_live(0)
         u.pictures.begin()
         u.draw_live(0, u.places().page)
         assert u.pictures.laid.len() == 0
@@ -241,6 +241,7 @@ test "what is pressed and typed goes to the page, in its own pixels" {
         u.live.pages[0].frame_w = 800
         u.live.pages[0].frame_h = 1000
         let at = u.live_picture(0, u.live_body(0))
+        u.live.pages[0].at = at
         u.live_mouse("w1", "press", aimux.input.Mouse { kind: .Down, x: at.x, y: at.y })
         let said = told(mut u)
         assert said.contains("\"do\":\"press\"") && said.contains("\"x\":4") && said.contains("\"page\":\"w1\"")
@@ -369,5 +370,100 @@ test "the pointer has the page's shape over the page, and its own elsewhere" {
         u.shape_pointer()
         assert sent(mut u).contains("22;default")
         assert u.live_leftovers().contains("22;default")
+    } }
+}
+
+/// A page on screen with one part over its last whole picture, as a fixed header that changed leaves it.
+priv fn with_a_part(mut u: Ui) needs { std.sys.Net } {
+    u.live.way = "shared"
+    u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-1" })
+    let _ = redrawn(mut u)
+    u.live_drawn()
+    u.lay_parts(0, a_part(2))
+    let bytes = sent(mut u)
+    assert bytes.contains("a=p,i=${u.live.pages[0].sheet.ids[0].1},p=7000")
+}
+
+priv fn a_part(n: i64) -> aimux.live.Said {
+    aimux.live.Said { what: "parts", page: "w1", n, base: 16, way: "shared", left: "${n * 16 + 1} 800 74 /aimux-${n * 16 + 1}", parts: "${n * 16 + 1} 1 0 0 800 74" }
+}
+
+/// What a frame of the screen sends for pictures, with something over the corner of the page or not.
+priv fn redrawn(mut u: Ui) -> str { redrawn_under(mut u, false) }
+
+priv fn redrawn_under(mut u: Ui, covered: bool) -> str {
+    let (w, h) = (u.canvas.cols(), u.canvas.rows())
+    u.canvas = canvas(w.to_u64(), h.to_u64())
+    u.pictures.begin()
+    for (i, r) in u.live_rooms() {
+        u.draw_live(i, r)
+        if covered { u.canvas.line(u.live.pages[i].at.x, u.live.pages[i].at.y, 4, line("menu", u.palette().text)) }
+    }
+    let (before, after) = u.settle_pictures()
+    "$before$after"
+}
+
+test "a part that comes when its page has just left the screen is no crash" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        with_a_part(mut u)
+        // Another workspace, which nothing was drawn for yet, and then was.
+        u.app.projects[0].active_workspace_id = .Some("w2")
+        u.lay_parts(0, a_part(3))
+        u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 16, by: 8 })
+        u.live_mouse("w1", "release", aimux.input.Mouse { kind: .Up, x: 400, y: 400 })
+        let _ = redrawn(mut u)
+        let _ = sent(mut u)
+        u.lay_parts(0, a_part(4))
+        u.live_mouse("w1", "move", aimux.input.Mouse { kind: .Drag, x: -1, y: 0 })
+        assert !sent(mut u).contains("a=p")
+        // No room for even a cell of it.
+        u.app.projects[0].active_workspace_id = .Some("w1")
+        for (w, h) in [(1u64, 1u64), (30, 2), (50, 3), (160, 50)] {
+            terminal.resize(mut u.canvas.grid, w, h)
+            let _ = redrawn(mut u)
+            u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 16, by: 8 })
+        }
+    } }
+}
+
+test "no part of a page is left where the page is not" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        for how in 0..5 {
+            let u = a_page()
+            with_a_part(mut u)
+            let id = u.live.pages[0].sheet.ids[0].1
+            match how {
+                // Another workspace, told to the helper before anything is drawn.
+                0 => { u.app.projects[0].active_workspace_id = .Some("w2"); u.live.pages[0].shown = false }
+                1 => u.close_live(0),
+                // The helper is gone, and then the project.
+                2 => { u.live.pages[0].opened = false; u.live.pages[0].shown = false; u.live.pages[0].open = false }
+                // A menu lies over it.
+                3 => {},
+                _ => { u.live.pages[0].state = .Down; u.live.pages[0].shown = false }
+            }
+            let bytes = redrawn_under(mut u, how == 3)
+            if !bytes.contains("a=d,d=i,i=$id,p=7000") && !bytes.contains("a=d,d=I,i=$id") { u.live.shape = "left in case $how" }
+            assert u.live.shape == ""
+        }
+    } }
+}
+
+test "the last picture stays until the next one, whatever ends in between" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        with_a_part(mut u)
+        let key = u.pictures.held[0].key.clone()
+        // The helper starts again and counts from 1: its parts are not of this picture, and it shows on.
+        u.live.pages[0].opened = false
+        u.live.pages[0].state = .Loading
+        u.start_again(0)
+        assert u.pictures.find(key) is .Some(_) && !redrawn(mut u).contains("a=d")
+        u.lay_parts(0, a_part(5))
+        assert sent(mut u) == "" && u.live.pages[0].sheet.n == 2
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-2" })
+        let bytes = redrawn(mut u)
+        assert bytes.contains("a=t,t=s") && bytes.contains("a=p") && u.pictures.held.len() == 1
     } }
 }

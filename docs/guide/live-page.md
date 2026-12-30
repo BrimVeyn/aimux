@@ -30,6 +30,8 @@ It shows the server of the workspace's run, or else any that aimux found in the 
 asks which. When none runs it says so, and opens the page as soon as one does. A server that stops answering is tried
 again until it is back. Click the address to type another.
 
+While a page loads, the last one stays on screen until the new one has something to show, or for three seconds at most.
+
 Each workspace has a page of its own, and aimux remembers its address and its width. Drag the edge between the page
 and the panes to share the room differently.
 

@@ -84,11 +84,16 @@ pub struct LivePage {
     /// The window or an edge moves: the page is laid out again once it holds still.
     wanted: LiveSize = NO_LIVE_SIZE,
     size_at: i64 = 0,
-    /// The last picture: its number and pixels; 0 for none. And the last one said to be drawn.
+    /// The last picture: what it is held under, the helper's number for it and its pixels. And the last one said to be drawn.
+    picture: str = "",
     frame: i64 = 0,
     frame_w: i64 = 0,
     frame_h: i64 = 0,
-    drew: i64 = 0,
+    drew: str = "",
+    /// Where it was drawn the last time.
+    at: aimux.state.Rect = OFF_SHEET,
+    /// It is of a helper that is gone: what comes in parts is not of it.
+    stale: bool = false,
     /// The last picture, whole or in parts, that the helper was told of.
     said: i64 = 0,
     sheet: Sheet = Sheet {},
@@ -116,6 +121,8 @@ pub struct Live {
     way: str = "",
     /// Pictures it was sent and has not said yet that it read: their ids there, and pages and numbers here.
     unread: Vec<(u64, str, i64)> = [],
+    /// How many whole pictures there were.
+    taken: i64 = 0,
     asked_at: i64 = 0,
     share: Option<f64> = .None,
     picked: Option<Picked> = .None,
@@ -347,15 +354,19 @@ priv fn Ui.start_live(mut u: Ui, i: u64) needs { std.sys.Env, std.sys.Fs } {
     u.live.pages[i].shown = true
     u.live.pages[i].told = size
     u.live.pages[i].pointing = false
-    // The helper counts from 1 again: a picture of before would pass for one of these.
-    u.live.pages[i].frame = 0
-    u.live.pages[i].drew = 0
+    u.start_again(i)
     u.live.pages[i].state = .Loading
     let o = aimux.live.order("open", u.live.pages[i].id)
     o.text("url", u.live.pages[i].url)
     o.text("program", program)
     put_size(mut o, size)
     u.tell_live(move o)
+}
+
+/// The helper counts from 1 again. The picture there is stays on screen until the first of the new ones.
+fn Ui.start_again(mut u: Ui, i: u64) {
+    u.live.pages[i].stale = true
+    u.live.unread.retain { x => x.1 != u.live.pages[i].id }
 }
 
 priv fn put_size(mut o: aimux.ipc.Obj, s: LiveSize) {
@@ -385,8 +396,8 @@ fn Ui.live_drawn(mut u: Ui) needs { std.sys.Net } {
 
 priv fn Ui.tell_drawn(mut u: Ui, i: u64) needs { std.sys.Net } {
     let p = u.live.pages[i]
-    if !p.shown { return }
-    if p.drew == p.frame {
+    if !p.shown || p.stale || p.picture == "" { return }
+    if p.drew == p.picture {
         if p.said == p.sheet.n { return }
         let (page, n, newest) = (p.id.clone(), p.sheet.n, p.sheet.newest)
         u.live.pages[i].said = n
@@ -397,8 +408,10 @@ priv fn Ui.tell_drawn(mut u: Ui, i: u64) needs { std.sys.Net } {
         return
     }
     let (page, n) = (p.id.clone(), p.frame)
-    let .Some(k) = u.pictures.find("${live_key(page)}$n") else { return }
-    u.live.pages[i].drew = n
+    let .Some(k) = u.pictures.find(p.picture) else { return }
+    // Not on screen yet, so that it was not sent either.
+    if u.pictures.held[k].id == 0 { return }
+    u.live.pages[i].drew = p.picture.clone()
     u.live.pages[i].said = n
     if u.live.way == "inline" { u.tell_drew(page, n) } else { u.live.unread.push((u.pictures.held[k].id, page, n)) }
     u.flush_live()
@@ -653,14 +666,17 @@ fn serve_live(jobs: std.sync.Channel<Job>, tell: (move Answer) -> ()) needs { st
 fn Ui.take_frame(mut u: Ui, i: u64, move s: aimux.live.Said) {
     let key = live_key(u.live.pages[i].id)
     if s.w <= 0 || s.h <= 0 { return }
+    u.live.taken += 1
     let at = if s.left == "" { "" } else { s.left.split("\n")[0].splitn(" ", 4).get_cloned(3) ?? "" }
     u.end_parts(i)
     u.pictures.drop_where { h => h.key.starts_with(key) }
     let format = if at != "" { s.way.clone() } else { "png" }
     let data = if format == "png" { std.mem.take(mut s.data) } else { std.enc.base64_str(std.bytes.of_str(at).view_of(), .Standard) }
     u.pictures.held.push(Held {
-        key: "$key${s.n}", tab: "", name: 0, rows: 0, cols: 0, width: s.w.to_u32(), height: s.h.to_u32(), format, data: move data, whole: true,
+        key: "$key${u.live.taken}", tab: "", name: 0, rows: 0, cols: 0, width: s.w.to_u32(), height: s.h.to_u32(), format, data: move data, whole: true,
     })
+    u.live.pages[i].picture = "$key${u.live.taken}"
+    u.live.pages[i].stale = false
     u.live.pages[i].frame = s.n
     u.live.pages[i].frame_w = s.w
     u.live.pages[i].frame_h = s.h
@@ -687,6 +703,7 @@ fn Ui.live_lost(mut u: Ui) {
 
 /// The cells the picture takes, at its own size and in the middle.
 fn Ui.live_picture(u: Ui, i: u64, body: aimux.state.Rect) -> aimux.state.Rect {
+    if body.w <= 0 || body.h <= 0 { return area(body.x, body.y, 0, 0) }
     let (cw, ch): (f64, f64) = if u.media.cell == CELL { (16.0, 32.0) } else { u.media.cell }
     let p = u.live.pages[i]
     let w = std.num.clamp(std.f64.round(p.frame_w.to_f64() / cw).to_i64(), 1, body.w)
@@ -695,9 +712,10 @@ fn Ui.live_picture(u: Ui, i: u64, body: aimux.state.Rect) -> aimux.state.Rect {
 }
 
 priv fn Ui.draw_live_picture(mut u: Ui, i: u64, body: aimux.state.Rect) -> bool {
-    let key = "${live_key(u.live.pages[i].id)}${u.live.pages[i].frame}"
-    let .Some(k) = u.pictures.find(key) else { return false }
+    let .Some(k) = u.pictures.find(u.live.pages[i].picture) else { return false }
     let at = u.live_picture(i, body)
+    if at.w <= 0 || at.h <= 0 { return false }
+    u.live.pages[i].at = at
     let (pw, ph) = u.media.pixels(at)
     // To the pixel: what is over by rounding is cut off, not squeezed in.
     let (w, h) = (std.num.min(u.live.pages[i].frame_w, pw.to_i64()).to_u32(), std.num.min(u.live.pages[i].frame_h, ph.to_i64()).to_u32())
@@ -726,7 +744,7 @@ const FIRST_PART: u64 = 7000
 /// Puts the parts where they are now, without drawing anything else.
 fn Ui.lay_parts(mut u: Ui, i: u64, s: aimux.live.Said) needs { std.sys.Net } {
     // One of before the last whole picture.
-    if s.base != u.live.pages[i].sheet.base || s.base == 0 { return }
+    if s.base != u.live.pages[i].sheet.base || s.base == 0 || u.live.pages[i].stale { return }
     u.live.pages[i].sheet.by = s.by
     if s.what == "parts" {
         u.live.pages[i].sheet.area = rect_of(s.area)
@@ -736,7 +754,7 @@ fn Ui.lay_parts(mut u: Ui, i: u64, s: aimux.live.Said) needs { std.sys.Net } {
         u.take_left(i, s, 0)
     }
     // Before the whole one is drawn there is nothing to lay them on: they come with it.
-    if u.live.pages[i].drew == u.live.pages[i].frame { u.host_parts(i) }
+    if u.live.pages[i].drew == u.live.pages[i].picture { u.host_parts(i) }
 }
 
 /// Names the pictures that came with it, but for the first few, and has them sent.
@@ -767,19 +785,19 @@ priv fn laid(id: u64, piece: u64, at: aimux.state.Rect, cw: i64, ch: i64, x: i64
     "\u{1b}[${at.y + y / ch + 1};${at.x + x / cw + 1}H\u{1b}_Ga=p,i=$id,p=$piece,x=${part.x},y=${part.y},w=${part.w},h=${part.h},X=${x % cw},Y=${y % ch},z=$z,C=1,q=2;\u{1b}\\"
 }
 
-/// What the parts of the pictures just drawn take.
+/// What the parts of the pictures just drawn take, and of those that are drawn no more.
 fn Ui.all_parts(mut u: Ui) -> str {
     let out = ""
-    for i in 0..u.live.pages.len() { if u.live.pages[i].shown { out = "$out${u.parted(i)}" } }
+    for i in 0..u.live.pages.len() { out = "$out${u.parted(i)}" }
     out
 }
 
 /// The escapes that bring the terminal from what it has of the parts to what it is to have.
 priv fn Ui.parted(mut u: Ui, i: u64) -> str {
-    let .Some(k) = u.pictures.find("${live_key(u.live.pages[i].id)}${u.live.pages[i].frame}") else { return "" }
-    let base = u.pictures.held[k].id
-    let at = u.live_picture(i, u.live_body(i))
-    // Something lies over it, or the terminal does not have it.
+    let base: u64 = if u.pictures.find(u.live.pages[i].picture) is .Some(k) { u.pictures.held[k].id } else { 0 }
+    // On what is on the screen, whatever the next frame will have there.
+    let at = u.live.pages[i].at
+    // Something lies over it, it is out of sight, or the terminal does not have it.
     let clear = base != 0 && u.media.cell != CELL && u.pictures.placed.any({ p => p.id == base && p.area == at })
     let out = std.text.Builder.new()
     out.push_str(std.mem.take(mut u.live.pages[i].sheet.fresh))
@@ -817,7 +835,7 @@ priv fn Ui.parted(mut u: Ui, i: u64) -> str {
     for x in u.live.pages[i].sheet.ids { if !used.contains(x.0) { out.push_str("\u{1b}_Ga=d,d=I,i=${x.1},q=2;\u{1b}\\") } }
     u.live.pages[i].sheet.ids.retain { x => used.contains(x.0) }
     // Under a menu only a whole picture can be shown.
-    if u.live.pages[i].sheet.base > 0 && u.live.pages[i].sheet.flat == clear {
+    if u.live.pages[i].shown && base != 0 && u.live.pages[i].sheet.base > 0 && u.live.pages[i].sheet.flat == clear {
         u.live.pages[i].sheet.flat = !clear
         let o = aimux.live.order("flat", u.live.pages[i].id)
         o.flag("on", !clear)
@@ -1075,8 +1093,10 @@ priv fn Ui.draw_remark(mut u: Ui, i: u64, body: aimux.state.Rect) {
 
 /// The place on the page under a cell of the screen, in the page's own pixels.
 priv fn Ui.on_live_page(u: Ui, i: u64, m: aimux.input.Mouse) -> (i64, i64) {
-    let at = u.live_picture(i, u.live_body(i))
+    // As it was drawn: a button may come up when the page has left the screen.
     let p = u.live.pages[i]
+    let at = p.at
+    if at.w <= 0 || at.h <= 0 || p.frame_w <= 0 || p.frame_h <= 0 { return (0, 0) }
     if m.fine_x >= 0 {
         let k = p.told.width.to_f64() / p.frame_w.to_f64()
         let (left, top) = (std.f64.round(at.x.to_f64() * u.media.cell.0), std.f64.round(at.y.to_f64() * u.media.cell.1))
