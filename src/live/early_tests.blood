@@ -1,0 +1,51 @@
+namespace aimux.live
+
+test "no picture is shown of a page that has nothing in it yet" {
+    let e = Early {}
+    assert !e.shows(.Some((800, 1000)), 400, 500)
+    e.opens("a", 1000)
+    assert !e.shows(.Some((800, 1000)), 400, 500)
+    // Of the document before, which was still painting.
+    assert !e.hears("b", "firstContentfulPaint", 1001) && !e.shows(.Some((800, 1000)), 400, 500)
+    assert e.hears("a", "firstContentfulPaint", 1002) && e.shows(.Some((800, 1000)), 400, 500)
+    // Nothing ever comes: it is shown as it is.
+    e.opens("c", 2000)
+    assert !e.hears("c", "load", 3000) && e.due() == 3000 + LOADED_NS
+    assert !e.gives_up(3001) && e.gives_up(3000 + LOADED_NS) && e.shows(.Some((800, 1000)), 400, 500) && e.due() == 0
+}
+
+test "a page that opens is shown, whichever way the browser says so" {
+    // The answer first, then the event: it is the same document, and it has painted meanwhile.
+    let e = Early {}
+    e.opens("a", 1000)
+    assert e.hears("a", "firstContentfulPaint", 1001)
+    e.opens("a", 1002)
+    assert e.shows(.Some((800, 1000)), 400, 500)
+    // It painted before anybody said that it opened.
+    let e = Early {}
+    assert !e.hears("b", "firstContentfulPaint", 1000) && !e.shows(.Some((800, 1000)), 400, 500)
+    e.opens("b", 1001)
+    assert e.shows(.Some((800, 1000)), 400, 500)
+}
+
+test "no picture is shown of a window that is not as large as its page yet" {
+    let e = Early {}
+    e.is_there()
+    e.resizes(1000)
+    assert !e.shows(.Some((2272, 768)), 1136, 782) && e.shows(.Some((2272, 1564)), 1136, 782)
+    // One that is cut short still comes after one that is not.
+    assert !e.shows(.Some((2272, 768)), 1136, 782) && e.shows(.Some((2272, 1564)), 1136, 782) && !e.gives_up(1000 + ODD_NS) && e.due() == 0
+    e.resizes(1000)
+    assert e.shows(.None, 1136, 782)
+    e.resizes(1000)
+    assert !e.shows(.Some((2272, 768)), 1136, 782) && e.gives_up(1000 + ODD_NS) && e.shows(.Some((2272, 768)), 1136, 782)
+}
+
+test "a JPEG says how large it is" {
+    // The first bytes of one, with a table before its size.
+    let head: Vec<u8> = [0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xc0, 0, 17, 8, 6, 28, 8, 224, 3, 1, 0x22, 0]
+    let data = std.enc.base64_str(head, .Standard)
+    assert jpeg_size(data) == .Some((2272, 1564))
+    for n in 0..data.len() { let _ = jpeg_size(data[0..n]) }
+    assert jpeg_size("iVBORw0KGgo") is .None && jpeg_size("") is .None
+}

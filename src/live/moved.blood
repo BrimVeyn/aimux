@@ -1,0 +1,253 @@
+/// What part of a page moved between two pictures of it, by how much, and what in it stayed. Read off the pictures: that
+/// holds for a page that scrolls as a whole, for a list inside one, under a header that stays, and for a page that
+/// does it in a way of its own.
+namespace aimux.live
+
+/// A picture in short: for each of its rows, how light it is in columns of 40 pixels.
+pub struct Print { pub w: i64, pub h: i64, cols: u64, light: Vec<u16> }
+
+const COLUMN: u64 = 40
+/// Of a column, summed over its ten samples: what a JPEG adds or takes away.
+const NOISE: i64 = 70
+
+pub fn no_print() -> Print { Print { w: 0, h: 0, cols: 0, light: [] } }
+
+/// Of pixels of four bytes.
+pub fn Print.take(mut p: Print, pixels: [u8], w: i64, h: i64) {
+    let cols = w.to_u64() / COLUMN
+    p.w = w
+    p.h = h
+    p.cols = cols
+    p.light.clear()
+    let row = w.to_u64() * 4
+    if pixels.len() < row * h.to_u64() { p.h = 0; return }
+    for y in 0..h.to_u64() {
+        let line = pixels[y * row..(y + 1) * row]
+        for c in 0..cols {
+            let part = line[c * COLUMN * 4..(c + 1) * COLUMN * 4]
+            let sum: u16 = 0
+            // The green of every fourth pixel.
+            for k in 0u64..10u64 { sum += part[k * 16 + 1].to_u16() }
+            p.light.push(sum)
+        }
+    }
+}
+
+/// A part of a picture that moved, in its pixels, and by how far up; negative for down. `still` are the parts in it
+/// that did not: a card or a button that floats over the page.
+pub struct Moved { pub by: i64, pub x: i64, pub y: i64, pub w: i64, pub h: i64, pub still: Vec<aimux.state.Rect> }
+
+/// `hint` is how far it went the last time, which is tried first; or how far the browser says it went, which settles it
+/// where the pictures do not say otherwise: lines of text look like the next ones.
+pub fn moved(old: Print, new: Print, hint: i64, told: bool) -> Option<Moved> {
+    if old.w != new.w || old.h != new.h || new.cols == 0 || new.h < 64 { return .None }
+    let by = distance(old, new, hint, told)
+    if by == 0 { return .None }
+    tally(old, new, by).part(old, new, by)
+}
+
+/// The furthest that is looked for: three screens a second and more.
+const FURTHEST: i64 = 480
+const SAMPLES: u64 = 48
+/// What a column of another content counts at most, lest a card that stays outweigh the page.
+const CAPPED: i64 = 300
+
+/// How far up it went, by a number of its rows: where they were, all taken together, they are most alike.
+priv fn distance(old: Print, new: Print, hint: i64, told: bool) -> i64 {
+    let rows: Vec<u64> = []
+    for y in 0..new.h.to_u64() {
+        let here = y * new.cols
+        for c in 0..new.cols { if apart(new.light[here + c], old.light[here + c]) { rows.push(y); break } }
+    }
+    if rows.len() < 8 { return 0 }
+    let step = std.num.max(1, rows.len() / SAMPLES)
+    let picked: Vec<u64> = [rows[i * step] for i in 0..rows.len() / step]
+    let far = std.num.min(FURTHEST, new.h / 2 - 1)
+    let (best, least) = (0i64, unlike(old, new, picked, 0, std.i64.MAX))
+    // Half as good again as if it had not moved, at least.
+    least = least * 2 / 3
+    if hint != 0 && std.num.max(hint, 0 - hint) < new.h / 2 {
+        let n = unlike(old, new, picked, hint, least)
+        if n < least { least = n; best = hint }
+        if told && best == hint { return hint }
+    }
+    for k in 1i64..far + 1 {
+        for by in [k, 0 - k] {
+            let n = unlike(old, new, picked, by, least)
+            if n < least { least = n; best = by }
+        }
+    }
+    best
+}
+
+/// How much those rows differ from where they would have been, a row on average; no less than `enough` once it is that.
+priv fn unlike(old: Print, new: Print, rows: Vec<u64>, by: i64, enough: i64) -> i64 {
+    let n = rows.len().to_i64()
+    let most = if enough == std.i64.MAX { enough } else { enough * n }
+    let (sum, seen) = (0i64, 0i64)
+    for y in rows {
+        let from = y.to_i64() + by
+        if from < 0 || from >= new.h { continue }
+        seen += 1
+        let (here, was) = (y * new.cols, from.to_u64() * new.cols)
+        for c in 0..new.cols {
+            let d = new.light[here + c].to_i64() - old.light[was + c].to_i64()
+            sum += std.num.min(CAPPED, std.num.max(d, 0 - d))
+        }
+        if sum >= most { return enough }
+    }
+    if seen * 2 < n { return std.i64.MAX }
+    sum / seen
+}
+
+priv fn apart(a: u16, b: u16) -> bool { let d = a.to_i64() - b.to_i64(); d > NOISE || d < 0 - NOISE }
+
+/// Rows of a tile.
+const TILE: i64 = 16
+
+/// For each tile, how many of its rows went along, stayed where they were, or did neither. Blank ones say nothing.
+priv struct Tally { cols: u64, rows: u64, went: Vec<i64>, stayed: Vec<i64>, other: Vec<i64> }
+
+priv fn tally(old: Print, new: Print, by: i64) -> Tally {
+    let rows = ((new.h + TILE - 1) / TILE).to_u64()
+    let n = rows * new.cols
+    let t = Tally { cols: new.cols, rows, went: Vec.filled(n, 0), stayed: Vec.filled(n, 0), other: Vec.filled(n, 0) }
+    for y in std.num.max(0, 0 - by).to_u64()..std.num.min(new.h, new.h - by).to_u64() {
+        let was = (y.to_i64() + by).to_u64() * new.cols
+        let here = y * new.cols
+        let k = y / TILE.to_u64() * new.cols
+        for c in 0..new.cols {
+            let light = new.light[here + c]
+            let (moves, stays) = (!apart(light, old.light[was + c]), !apart(light, old.light[here + c]))
+            if moves && !stays { t.went[k + c] += 1 } else if stays && !moves { t.stayed[k + c] += 1 } else if !moves { t.other[k + c] += 1 }
+        }
+    }
+    t
+}
+
+priv fn Tally.row(t: Tally, of: Vec<i64>, y: u64, left: u64, right: u64) -> i64 {
+    let n: i64 = 0
+    for c in left..right { n += of[y * t.cols + c] }
+    n
+}
+
+priv fn Tally.column(t: Tally, of: Vec<i64>, c: u64, top: u64, bottom: u64) -> i64 {
+    let n: i64 = 0
+    for y in top..bottom { n += of[y * t.cols + c] }
+    n
+}
+
+priv fn Tally.part(t: Tally, old: Print, new: Print, by: i64) -> Option<Moved> {
+    // Beside it, what only has parts that stayed.
+    let (left, right) = (0u64, t.cols)
+    while left < right && t.beside(left, 0, t.rows) { left += 1 }
+    while right > left && t.beside(right - 1, 0, t.rows) { right -= 1 }
+    if left == right { return .None }
+    // The run of rows that went along most. One that only has what stayed ends it: a header, or what is under a list.
+    let (top, bottom, most, from, sum) = (0u64, 0u64, 0i64, 0u64, 0i64)
+    for y in 0..t.rows + 1 {
+        let ends = y == t.rows
+        if !ends {
+            let (went, stayed) = (t.row(t.went, y, left, right), t.row(t.stayed, y, left, right))
+            sum += went
+            // What has just come in stayed nowhere and went nowhere.
+            ends = stayed > t.row(t.other, y, left, right) && went * 8 < stayed
+        }
+        if !ends { continue }
+        if sum > most { most = sum; top = from; bottom = y }
+        sum = 0
+        from = y + 1
+    }
+    if most < 40 { return .None }
+    // To the row: up to the first one that stayed, on both sides.
+    let (y0, y1) = (top.to_i64() * TILE, std.num.min(new.h, bottom.to_i64() * TILE))
+    while y0 > 0 && !stands(old, new, y0 - 1, left, right, by) { y0 -= 1 }
+    while y1 < new.h && !stands(old, new, y1, left, right, by) { y1 += 1 }
+    // A tile across the border has some of both.
+    let (first, last) = (y0, y1)
+    let (above, most_above, below, most_below) = (0i64, 0i64, 0i64, 0i64)
+    for k in 0..std.num.min(TILE, last - first) {
+        above += if stands(old, new, first + k, left, right, by) { 1 } else { -1 }
+        if above > most_above { most_above = above; y0 = first + k + 1 }
+        below += if stands(old, new, last - 1 - k, left, right, by) { 1 } else { -1 }
+        if below > most_below { most_below = below; y1 = last - 1 - k }
+    }
+    if y1 - y0 < 48 { return .None }
+    // What came in at the end was nowhere before; anywhere else that would mean that it did not go this way.
+    let edge = std.num.max(by, 0 - by) / TILE + 1
+    let other: i64 = 0
+    for y in top..bottom {
+        if by > 0 && y.to_i64() >= bottom.to_i64() - edge || by < 0 && y.to_i64() < top.to_i64() + edge { continue }
+        other += t.row(t.other, y, left, right)
+    }
+    if other * 2 > most { return .None }
+    let still = t.islands(left, right, top, bottom)
+    let covered: i64 = 0
+    for r in still { covered += r.w * r.h }
+    let x = left.to_i64() * COLUMN.to_i64()
+    let w = (if right == t.cols { new.w } else { right.to_i64() * COLUMN.to_i64() }) - x
+    if covered * 2 > w * (y1 - y0) { return .None }
+    .Some(Moved { by, x, y: y0, w, h: y1 - y0, still })
+}
+
+priv fn Tally.beside(t: Tally, c: u64, top: u64, bottom: u64) -> bool {
+    let stayed = t.column(t.stayed, c, top, bottom)
+    stayed > 0 && t.column(t.went, c, top, bottom) * 8 < stayed
+}
+
+/// Whether something in this row stayed, and nothing in it moved.
+priv fn stands(old: Print, new: Print, y: i64, left: u64, right: u64, by: i64) -> bool {
+    if y + by < 0 || y + by >= new.h { return false }
+    let (here, was) = (y.to_u64() * new.cols, (y + by).to_u64() * new.cols)
+    let stayed = false
+    for c in left..right {
+        let light = new.light[here + c]
+        let (moves, stays) = (!apart(light, old.light[was + c]), !apart(light, old.light[here + c]))
+        if moves && !stays { return false }
+        if stays && !moves { stayed = true }
+    }
+    stayed
+}
+
+pub const ISLANDS: u64 = 6
+
+/// Rectangles around the tiles that stayed, those that touch or nearly do taken together.
+priv fn Tally.islands(t: Tally, left: u64, right: u64, top: u64, bottom: u64) -> Vec<aimux.state.Rect> {
+    let all: Vec<aimux.state.Rect> = []
+    for y in top..bottom {
+        for c in left..right {
+            let k = y * t.cols + c
+            if t.stayed[k] < 2 || t.stayed[k] <= t.went[k] { continue }
+            let one = aimux.state.Rect { x: c.to_i64() * COLUMN.to_i64(), y: y.to_i64() * TILE, w: COLUMN.to_i64(), h: TILE }
+            // Whatever it touches becomes one with it.
+            let i: u64 = 0
+            while i < all.len() {
+                if near(all[i], one) { one = around(all[i], one); let _ = all.try_remove(i); i = 0 } else { i += 1 }
+            }
+            all.push(one)
+        }
+    }
+    while all.len() > ISLANDS {
+        let last = all.pop() ?? { break }
+        all[0] = around(all[0], last)
+    }
+    all
+}
+
+/// The blank inside of a card says nothing, so its edges and its text are apart.
+priv fn near(a: aimux.state.Rect, b: aimux.state.Rect) -> bool {
+    let (x, y) = (COLUMN.to_i64() * 3, TILE * 4)
+    a.x <= b.x + b.w + x && b.x <= a.x + a.w + x && a.y <= b.y + b.h + y && b.y <= a.y + a.h + y
+}
+
+priv fn around(a: aimux.state.Rect, b: aimux.state.Rect) -> aimux.state.Rect {
+    let (x, y) = (std.num.min(a.x, b.x), std.num.min(a.y, b.y))
+    aimux.state.Rect { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
+}
+
+/// Whether nothing to speak of changed.
+pub fn same(old: Print, new: Print) -> bool {
+    if old.w != new.w || old.h != new.h { return false }
+    for i in 0..new.light.len() { if apart(old.light[i], new.light[i]) { return false } }
+    true
+}

@@ -1,0 +1,51 @@
+/// Memory shared with the terminal, which is how pictures get there without a copy on the disk. The terminal
+/// removes it once it has read it, as the protocol says; `forget` is for one that did not.
+namespace aimux.live
+
+pub shareable extern service Memory {
+    /// Declared with more arguments than it has: on arm64 a variadic one, here `mode`, is looked for after the eighth.
+    @target(os: "macos")
+    fn shm_open(name: std.ffi.CStr, flags: i32, mode: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) -> i32 = "shm_open";
+    @target(os: "macos")
+    fn shm_unlink(name: std.ffi.CStr) -> i32 = "shm_unlink";
+    @target(os: "macos")
+    fn ftruncate(fd: i32, size: i64) -> i32 = "ftruncate";
+    @target(os: "macos")
+    fn mmap(at: u64, size: u64, protection: i32, flags: i32, fd: i32, from: i64) -> u64 = "mmap";
+    @target(os: "macos")
+    fn munmap(at: u64, size: u64) -> i32 = "munmap";
+    @target(os: "macos")
+    fn fill(to: u64, from: [u8]) -> u64 = "memcpy";
+}
+
+/// `O_RDWR | O_CREAT | O_EXCL` on macOS, so that nobody's else is written to.
+priv const FLAGS: i32 = 0xa02
+
+/// Puts `bytes` in memory called `name`, for programs of this user only.
+fn share(name: str, bytes: Vec<u8>) -> bool needs { Memory, std.sys.Net, std.sys.Fs } {
+    // There it is a file in a file system of memory.
+    if std.os.target() != .MacOs { return (try std.sys.Fs.write("/dev/shm$name", bytes)).is_ok() }
+    provide { std.mem.Arena } {
+        let Ok(c) = try std.ffi.CStr.from_str(name) else { return false }
+        let fd = Memory.shm_open(c, FLAGS, 384, 0, 0, 0, 0, 0, 384)
+        if fd < 0 { return false }
+        let done = false
+        if Memory.ftruncate(fd, bytes.len().to_i64()) == 0 {
+            // To be read and written, `MAP_SHARED`.
+            let at = Memory.mmap(0, bytes.len(), 3, 1, fd, 0)
+            if at != std.u64.MAX {
+                let _ = Memory.fill(at, bytes)
+                let _ = Memory.munmap(at, bytes.len())
+                done = true
+            }
+        }
+        std.sys.Net.close_quiet(move std.os.from_raw(fd))
+        if !done { let _ = Memory.shm_unlink(c) }
+        done
+    }
+}
+
+fn forget(name: str) needs { Memory, std.sys.Fs } {
+    if std.os.target() != .MacOs { std.sys.Fs.remove("/dev/shm$name") ?? (); return }
+    provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(name)) is .Ok(c) { let _ = Memory.shm_unlink(c) } }
+}

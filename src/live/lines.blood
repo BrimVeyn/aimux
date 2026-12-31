@@ -1,0 +1,20 @@
+namespace aimux.live
+
+/// Lines as they come in, some of them half a megabyte long.
+pub struct Lines {
+    pub bytes: std.bytes.Bytes,
+    /// How much of `bytes` is known to have no end in it.
+    priv seen: u64 = 0,
+}
+
+pub fn Lines.new() -> Lines { Lines { bytes: std.bytes.Bytes.new() } }
+
+pub fn Lines.next(mut l: Lines) -> Option<str> {
+    let size = l.bytes.len()
+    l.seen = std.bytes.find_byte(l.bytes.view_of(), l.seen, size, '\n')
+    if l.seen >= size { return .None }
+    let text = std.text.from_utf8_lossy(l.bytes.view_of()[0..l.seen])
+    l.bytes.consume(l.seen + 1)
+    l.seen = 0
+    .Some(text)
+}

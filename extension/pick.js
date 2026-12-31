@@ -1,12 +1,15 @@
 // Runs in the page, in a world of its own: the page's scripts do not see these variables, and what
 // they do to the page's own objects does not reach here. The page can still show anything, and send
 // events of its own making, which is why only trusted ones count.
+// aimux's own live page runs it as well (src/live). There, `aimuxPicked` is given to this world alone, and hears
+// what was picked or that nothing was; in the extension its background does.
 ;(() => {
   if (globalThis.__aimuxPick) return globalThis.__aimuxPick()
   const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get
   const tagOf = (e) => String(get(Element.prototype, 'localName').call(e))
   const attr = (e, name) => Element.prototype.getAttribute.call(e, name)
   const parentOf = (e) => get(Node.prototype, 'parentElement').call(e)
+  const live = globalThis.aimuxPicked
   const cut = (text, most) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, most)
 
   const host = document.createElement('div')
@@ -19,6 +22,8 @@
   root.append(box, tip)
   document.documentElement.append(host)
   let over = null
+  // `over` is the parent of what lies under the pointer, which has not moved since.
+  let raised = false
 
   function show(e) {
     over = e
@@ -38,7 +43,9 @@
     event.stopImmediatePropagation()
   }
   const move = (event) => {
-    if (event.isTrusted) show(at(event.clientX, event.clientY))
+    if (!event.isTrusted) return
+    raised = false
+    show(at(event.clientX, event.clientY))
   }
   const press = (event) => {
     if (event.isTrusted) swallow(event)
@@ -46,15 +53,16 @@
   const click = (event) => {
     if (!event.isTrusted) return
     swallow(event)
-    const e = at(event.clientX, event.clientY)
+    const e = raised ? over : at(event.clientX, event.clientY)
     stop()
     if (e) take(e)
+    else live?.('{}')
   }
   const key = (event) => {
     if (!event.isTrusted) return
-    if (event.key === 'Escape') { swallow(event); stop() }
+    if (event.key === 'Escape') { swallow(event); stop(); live?.('{}') }
     // The element around it, when what is wanted lies under its own contents.
-    if (event.key === 'ArrowUp' && over && parentOf(over)) { swallow(event); show(parentOf(over)) }
+    if (event.key === 'ArrowUp' && over && parentOf(over)) { swallow(event); raised = true; show(parentOf(over)) }
     if (event.key === 'Enter' && over) { swallow(event); const e = over; stop(); take(e) }
   }
   const PRESSES = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'dblclick', 'contextmenu', 'auxclick']
@@ -152,6 +160,7 @@
     }
     const rect = { left: r.left, top: r.top, width: r.width, height: r.height, across: innerWidth, down: innerHeight }
     // Two frames, so that the picture does not have the marks in it.
-    requestAnimationFrame(() => requestAnimationFrame(() => chrome.runtime.sendMessage({ picked: { page, rect } })))
+    const tell = () => (live ? live(JSON.stringify({ page, rect })) : chrome.runtime.sendMessage({ picked: { page, rect } }))
+    requestAnimationFrame(() => requestAnimationFrame(tell))
   }
 })()

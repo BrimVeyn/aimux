@@ -22,6 +22,10 @@ pub enum Act {
     UseDevice { device: aimux.captures.Device, record: bool },
     ReviewTurn { tab: str },
     GoToTab { project: str, workspace: str, tab: str },
+    ShowLive { address: str },
+    ShowTab { address: str },
+    LiveWidth { size: str },
+    SendElement { tab: str },
 }
 
 pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
@@ -50,6 +54,10 @@ pub fn Ui.act(mut u: Ui, a: Act) needs { Local } {
         .CopyLink { aim } => u.copy_link(aim),
         .UseDevice { device, record } => u.use_device(device, record),
         .ReviewTurn { tab } => u.review(tab),
+        .ShowLive { address } => { let _ = u.open_live(address) }
+        .ShowTab { address } => u.open_page_tab(address, "", .None, u.app.active_workspace().map({ move w => w.id.clone() })),
+        .LiveWidth { size } => u.set_live_width(size),
+        .SendElement { tab } => u.send_element(tab, u.live.remark.take() ?? ""),
         .GoToTab { project, workspace, tab } => {
             u.open_project(project, .Some(workspace.clone()))
             if u.app.tab_index(tab) is .Some(i) { u.app.tabs[i].hidden = false }

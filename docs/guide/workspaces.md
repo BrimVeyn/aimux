@@ -197,13 +197,14 @@ workspace included.
 ```text
  Setup  Run  ● running
 
- ■ Stop   :20430   ✎   ↗
+ ■ Stop   :20430   ◨   ✎   ↗
 ```
 
 - **Start** and **Stop** are the same button, and the action `toggle-run`:
   `Leader+r`.
 - `:20430` is there once aimux [finds a web server](servers.md) in the run, and
   opens it in your browser. With several it reads `:20430+`, and asks which.
+- **◨** shows its page beside the panes, or puts it away: see [Live page](live-page.md).
 - **↗** puts the output in a normal tab. Closing that tab stops the servers.
 - The state is `running`, `stopping`, `stopped`, or `✗ exit N` when the script
   ended by itself, with its last output kept below. A stop is not a failure.

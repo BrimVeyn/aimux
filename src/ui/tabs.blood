@@ -108,6 +108,7 @@ priv fn Ui.entry_line(mut u: Ui, e: aimux.state.Entry, index: u64, here: bool) -
 /// What a tab is doing, in two cells.
 priv fn Ui.activity(mut u: Ui, at: u64) -> Bit {
     let p = u.palette()
+    if u.app.tabs[at].site is .Some(_) { return bit("  ", p.muted) }
     if u.app.tabs[at].status is .Error { return bit(" ✗", p.error) }
     if u.app.tabs[at].status is .Disconnected { return bit(" ⏸", p.warning) }
     match u.app.tabs[at].activity {

@@ -1,0 +1,61 @@
+/// The user's keys, as a browser wants to hear of them.
+namespace aimux.live
+
+const ALT: i64 = 1
+const CTRL: i64 = 2
+const SHIFT: i64 = 8
+
+/// Name, what the page is told, its number, and what it types.
+const NAMED: [(str, str, i64, str); 17] = [
+    ("return", "Enter", 13, "\r"), ("tab", "Tab", 9, ""), ("backspace", "Backspace", 8, ""), ("delete", "Delete", 46, ""),
+    ("escape", "Escape", 27, ""), ("up", "ArrowUp", 38, ""), ("down", "ArrowDown", 40, ""), ("left", "ArrowLeft", 37, ""),
+    ("right", "ArrowRight", 39, ""), ("home", "Home", 36, ""), ("end", "End", 35, ""), ("pageup", "PageUp", 33, ""),
+    ("pagedown", "PageDown", 34, ""), ("insert", "Insert", 45, ""), ("space", " ", 32, " "), ("f2", "F2", 113, ""), ("f5", "F5", 116, ""),
+]
+
+/// The parameters of `Input.dispatchKeyEvent`, for the key going down and up; `None` for a key pages have no use for.
+/// `chord` is as `aimux.chords` writes it, `text` what it types.
+pub fn key_events(chord: str, text: str) -> Option<(str, str)> {
+    let mods: i64 = 0
+    let rest = chord.clone()
+    loop {
+        if rest.len() < 3 { break }
+        if rest.starts_with("C-") { mods = mods | CTRL } else if rest.starts_with("M-") { mods = mods | ALT } else if rest.starts_with("S-") { mods = mods | SHIFT } else { break }
+        rest = rest[2..rest.len()].clone()
+    }
+    let key = ""
+    let code = ""
+    let number: i64 = 0
+    let types = text.clone()
+    for n in NAMED {
+        if n.0 != rest { continue }
+        key = n.1.clone()
+        code = if n.0 == "space" { "Space" } else { n.1.clone() }
+        number = n.2
+        types = if mods & (CTRL | ALT) != 0 { "" } else { n.3.clone() }
+    }
+    if key == "" {
+        if rest.len() == 0 || std.text.char_count(rest) != 1 { return .None }
+        key = rest.clone()
+        let up = std.text.ascii_upper_str(rest)
+        if rest.len() == 1 {
+            let b = up.byte(0)
+            if b >= 'A' && b <= 'Z' { code = "Key$up"; number = b.to_i64(); if rest == up { mods = mods | SHIFT } }
+            if b >= '0' && b <= '9' { code = "Digit$up"; number = b.to_i64() }
+        }
+    }
+    .Some((event_of(chord, true, key, code, number, mods, types), event_of(chord, false, key, code, number, mods, types)))
+}
+
+priv fn event_of(chord: str, down: bool, key: str, code: str, number: i64, mods: i64, types: str) -> str {
+    let o = aimux.ipc.Obj.new()
+    o.text("type", if !down { "keyUp" } else if types == "" { "rawKeyDown" } else { "keyDown" })
+    o.text("key", key)
+    if code != "" { o.text("code", code) }
+    o.number("modifiers", mods)
+    o.number("windowsVirtualKeyCode", number)
+    if down && types != "" { o.text("text", types) }
+    // The one shortcut a browser without a window has nobody else for.
+    if down && chord == "C-a" { o.texts("commands", ["selectAll"]) }
+    o.finish()
+}

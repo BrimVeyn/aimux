@@ -25,6 +25,9 @@ pub struct Mouse {
     pub shift: bool = false,
     pub alt: bool = false,
     pub ctrl: bool = false,
+    /// Where it is to the pixel, when the terminal says so; -1 when it does not.
+    pub fine_x: i64 = -1,
+    pub fine_y: i64 = -1,
 }
 
 @derive(Eq, Show)
@@ -38,90 +41,160 @@ pub enum Input {
     Report { raw: str },
 }
 
+/// What `Report` says of a mouse event in a form nobody asked for, which tells where the terminal got to.
+pub const OLD_MOUSE: str = "\x1b[M"
+
 const PASTE_START: str = "\x1b[200~"
 const PASTE_END: str = "\x1b[201~"
 
 pub struct Reader {
     priv held: std.bytes.Bytes,
+    /// The terminal writes Esc and Alt as sequences, so that an Esc alone is the start of one.
+    priv exact: bool = false,
+    /// It was asked whether it does, and has not said.
+    priv asked: bool = false,
+    /// How many of the bytes held were given up: their end may still come, and is no text.
+    priv stale: u64 = 0,
 }
 
 pub fn Reader.new() -> Reader { Reader { held: std.bytes.Bytes.new() } }
 
 /// Something is held back that may be the start of more, such as a lone Esc.
-pub fn Reader.is_waiting(r: Reader) -> bool { r.held.len() > 0 }
+pub fn Reader.is_waiting(r: Reader) -> bool { r.held.len() > r.stale }
 
 pub fn Reader.feed(mut r: Reader, bytes: [u8]) -> Vec<Input> {
     r.held.push_bytes(bytes)
     r.take(false)
 }
 
-/// Nothing more came: what is held is all there is.
+/// The terminal is asked a lot at the start, how it writes keys first of all. Until it has said, an Esc that comes alone is
+/// taken for the start of an answer.
+pub fn Reader.ask(mut r: Reader) { r.exact = true; r.asked = true }
+
+/// It says nothing: it is one of the old kind.
+pub fn Reader.no_answer(mut r: Reader) { if r.asked { r.exact = false; r.asked = false } }
+
+/// Nothing more came for a moment: an Esc held back was the key. The start of anything longer stays, as its rest would
+/// be typed into a pane.
 pub fn Reader.settle(mut r: Reader) -> Vec<Input> { r.take(true) }
+
+/// Nothing came for long: the rest never will.
+pub fn Reader.give_up(mut r: Reader) {
+    // A long paste takes the time it takes.
+    if has_at(r.held.view_of(), 0, PASTE_START) { return }
+    if r.stale > 0 || r.held.len() < 3 { r.held = std.bytes.Bytes.new(); r.stale = 0 } else { r.stale = r.held.len() }
+}
 
 priv fn Reader.take(mut r: Reader, last: bool) -> Vec<Input> {
     let out: Vec<Input> = []
-    let whole = if last { r.held.len() } else { whole_chars(r.held.view_of()) }
-    let text = std.text.from_utf8_lossy(r.held.view_range(0, whole))
+    let held = std.bytes.Bytes.new()
+    std.mem.swap(mut held, mut r.held)
+    let b = held.view_of()
+    let old = r.stale
+    r.stale = 0
     let at: u64 = 0
-    while at < text.len() {
-        if text[at..text.len()].starts_with(PASTE_START) {
+    // What was given up: only the end of a report belongs to it, and anything else starts anew.
+    if old > 0 && b.len() > old && !ends_report(b, old) { at = old }
+    while at < b.len() {
+        if has_at(b, at, PASTE_START) {
             let from = at + PASTE_START.len()
-            let .Some(end) = (try std.text.find_from(text, PASTE_END, from)).ok() else { break }
-            out.push(.Paste { text: text[from..end].clone() })
+            let .Some(end) = find_at(b, PASTE_END, from) else { break }
+            out.push(.Paste { text: std.text.from_utf8_lossy(b[from..end]) })
             at = end + PASTE_END.len()
             continue
         }
-        let n = token_len(text, at)
+        let n = token_len(b, at)
         if n == 0 {
-            if !last { break }
-            n = if text.len() - at > 1 && text.byte(at) == 0x1b { text.len() - at } else { 1 }
+            // `ESC`, `ESC [` and `ESC O` are keys too, for a terminal of the old kind.
+            let left = b.len() - at
+            if !last || r.exact || b[at] != 0x1b || left > 2 || left == 2 && b[at + 1] != '[' && b[at + 1] != 'O' { break }
+            n = left
         }
-        push_token(mut out, text[at..at + n].clone())
+        // A button, a column and a row, one raw byte each, that may be no character at all. A terminal falls back to it when
+        // any other form is switched off.
+        if has_at(b, at, OLD_MOUSE) {
+            out.push(.Report { raw: OLD_MOUSE })
+        } else if n > 1 || b[at] < 0x80 {
+            let raw = std.text.from_utf8_lossy(b[at..at + n])
+            // Where Esc and Alt are sequences, these are the start of one that broke off.
+            if r.exact && (raw == "\x1b" || raw == "\x1b[" || raw == "\x1bO") { at += n; continue }
+            if raw.starts_with("\x1b[?") && raw.ends_with("u") { r.exact = raw != "\x1b[?0u"; r.asked = false }
+            push_token(mut out, move raw)
+        }
         at += n
     }
-    let rest = std.bytes.Bytes.new()
-    rest.push_str(text[at..text.len()])
-    rest.push_bytes(r.held.view_range(whole, r.held.len()))
-    r.held = move rest
+    if at < b.len() { r.held.push_bytes(b[at..b.len()]) }
     out
 }
 
-/// How many bytes there are before a character that has not fully arrived.
-priv fn whole_chars(b: [u8]) -> u64 {
-    let i = b.len()
-    while i > 0 && b.len() - i < 4 {
-        i -= 1
-        if b[i] < 0x80 { return b.len() }
-        if b[i] >= 0xc0 { return if i + std.text.scalar_len(b[i]) > b.len() { i } else { b.len() } }
+priv fn has_at(b: [u8], at: u64, s: str) -> bool {
+    if at + s.len() > b.len() { return false }
+    for i in 0..s.len() { if b[at + i] != s.byte(i) { return false } }
+    true
+}
+
+priv fn find_at(b: [u8], s: str, from: u64) -> Option<u64> {
+    let i = from
+    while i + s.len() <= b.len() {
+        if has_at(b, i, s) { return .Some(i) }
+        i += 1
     }
-    b.len()
+    .None
+}
+
+/// Whether the bytes held since long ago, `old` of them, are the start of a report whose end came now.
+priv fn ends_report(b: [u8], old: u64) -> bool {
+    let n = token_len(b, 0)
+    if n <= old { return false }
+    if b[1] != '[' { return b[1] == ']' || b[1] == 'P' || b[1] == '_' || b[1] == '^' }
+    let end = b[n - 1]
+    end == 'M' || end == 'm' || end == 'y' || end == 'c' || end == 'R' || end == 't' || end == 'u' && n > 3 && b[2] == '?'
 }
 
 /// How long the token at `at` is, or 0 when its end has not come yet.
-priv fn token_len(s: str, at: u64) -> u64 {
-    let left = s.len() - at
-    if s.byte(at) != 0x1b { return std.num.min(left, std.text.scalar_len(s.byte(at))) }
+priv fn token_len(b: [u8], at: u64) -> u64 {
+    let left = b.len() - at
+    if b[at] != 0x1b { return char_len(b, at) }
     if left == 1 { return 0 }
-    let b = s.byte(at + 1)
-    if b == '[' {
-        // The old mouse encoding and a stray `ESC [ M` do not occur: SGR is asked for.
-        for i in at + 2..s.len() { if s.byte(i) >= 0x40 && s.byte(i) <= 0x7e { return i + 1 - at } }
-        return 0
-    }
-    if b == 'O' { return if left < 3 { 0 } else { 3 } }
-    if b == ']' || b == 'P' || b == '_' || b == '^' {
-        for i in at + 2..s.len() {
-            if s.byte(i) == 7 { return i + 1 - at }
-            if s.byte(i) == 0x1b && i + 1 < s.len() && s.byte(i + 1) == '\\' { return i + 2 - at }
+    let kind = b[at + 1]
+    if kind == '[' {
+        if left > 2 && b[at + 2] == 'M' {
+            for i in 3..std.num.min(left, 6) { if b[at + i] == 0x1b { return i } }
+            return if left < 6 { 0 } else { 6 }
+        }
+        for i in at + 2..b.len() {
+            if b[i] >= 0x40 && b[i] <= 0x7e { return i + 1 - at }
+            // Broken off: the next one starts here.
+            if b[i] < 0x20 || b[i] > 0x7e { return i - at }
         }
         return 0
     }
-    if b == 0x1b { return 1 }
-    1 + std.num.min(left - 1, std.text.scalar_len(b))
+    if kind == 'O' { return if left < 3 { 0 } else if b[at + 2] < 0x20 || b[at + 2] > 0x7e { 2 } else { 3 } }
+    if kind == ']' || kind == 'P' || kind == '_' || kind == '^' {
+        for i in at + 2..b.len() {
+            if b[i] == 7 { return i + 1 - at }
+            if b[i] == 0x1b && i + 1 < b.len() { return if b[i + 1] == '\\' { i + 2 - at } else { i - at } }
+        }
+        return 0
+    }
+    if kind == 0x1b { return 1 }
+    let n = char_len(b, at + 1)
+    if n == 0 { 0 } else { n + 1 }
+}
+
+/// How long the character at `at` is: 0 when the rest of it is still to come, 1 for a byte that is part of none.
+priv fn char_len(b: [u8], at: u64) -> u64 {
+    if b[at] < 0xc2 || b[at] > 0xf4 { return 1 }
+    let n = std.text.scalar_len(b[at])
+    for i in 1..n {
+        if at + i >= b.len() { return 0 }
+        if b[at + i] & 0xc0 != 0x80 { return 1 }
+    }
+    n
 }
 
 priv fn push_token(mut out: Vec<Input>, move raw: str) {
-    if raw.starts_with("\x1b[") {
+    if raw.starts_with("\x1b[") && raw.len() > 2 {
         let body = raw[2..raw.len() - 1].clone()
         let end = raw.byte(raw.len() - 1)
         if body.starts_with("<") && (end == 'M' || end == 'm') {
@@ -134,7 +207,10 @@ priv fn push_token(mut out: Vec<Input>, move raw: str) {
             return
         }
         if body.starts_with("?") || body.starts_with(">") || end == 'R' || end == 't' || end == 'y' { out.push(.Report { raw }); return }
+        if end == 'M' { out.push(.Report { raw: OLD_MOUSE }); return }
         if body.len() == 0 && (end == 'I' || end == 'O') { out.push(.Focus { on: end == 'I' }); return }
+        // Neither a key nor an answer anybody waits for, or the start of one that was broken off: no program is to get it.
+        if !"ABCDEFHPQSZ~u".contains(std.text.from_scalar(end.to_u32())) { return }
     }
     if raw.starts_with("\x1b]") || raw.starts_with("\x1bP") || raw.starts_with("\x1b_") || raw.starts_with("\x1b^") {
         out.push(.Report { raw })
@@ -151,7 +227,8 @@ priv fn numbers(s: str) -> Vec<u64> {
 
 priv fn read_mouse(body: str, up: bool) -> Option<Mouse> {
     let n = numbers(body)
-    if n.len() != 3 || n[1] == 0 || n[2] == 0 { return .None }
+    // Counted in pixels there is a 0, and -1 stands for it.
+    if n.len() != 3 { return .None }
     let code = n[0]
     let button = code & 3
     let kind: MouseKind = if code & 64 != 0 {
@@ -204,7 +281,8 @@ fn read_key(raw: str) -> Key {
     let b = raw.byte(0)
     if b != 0x1b { return plain(raw) }
     if raw.len() == 1 { return Key { chord: "escape", raw: raw.clone() } }
-    if raw.byte(1) != '[' && raw.byte(1) != 'O' {
+    // Alone, a bracket or an O was held with Alt.
+    if raw.len() == 2 || raw.byte(1) != '[' && raw.byte(1) != 'O' {
         let k = plain(raw[1..raw.len()].clone())
         return Key { chord: if k.chord.starts_with("C-") { "C-M-${k.chord[2..k.chord.len()]}" } else { "M-${k.chord}" }, raw: raw.clone() }
     }
@@ -231,7 +309,7 @@ fn read_key(raw: str) -> Key {
         },
         'u' => {
             let n = named(code)
-            if n.len() > 0 { n } else if code > 32 && code < 57344 { std.text.from_scalar(code.to_u32()) } else { "" }
+            if n.len() > 0 { n } else if code > 32 && code < 55296 { std.text.from_scalar(code.to_u32()) } else { "" }
         }
         _ => "",
     }
@@ -261,6 +339,8 @@ pub fn for_program(k: Key) -> Option<str> {
     let mods: u64 = 0
     if parts.len() > 1 { mods = (std.num.max(numbers(parts[1].split(":")[0].clone())[0], 1) - 1) & 63 }
     if mods & HOST_MODS != 0 { return .None }
+    // The keypad as the keys it stands for; a program would write out the number of any other.
+    if code >= 57344 && code <= 63743 { return if keypad(code) is .Some(s) { .Some("${if mods & ALT != 0 { "\x1b" } else { "" }}$s") } else { .None } }
     let lead = if mods & ALT != 0 { "\x1b" } else { "" }
     let rest = mods & (SHIFT | CTRL)
     if rest == 0 && code < 128 { return .Some("$lead${std.text.from_scalar(code.to_u32())}") }
@@ -268,6 +348,18 @@ pub fn for_program(k: Key) -> Option<str> {
     if rest == SHIFT && code > 32 && code < 127 { return .Some("$lead${chord(std.text.from_scalar(code.to_u32()), SHIFT)}") }
     // Shift+Enter and the like have no old form; programs that know them read this one.
     .Some(k.raw.clone())
+}
+
+priv fn keypad(code: u64) -> Option<str> {
+    if code >= 57399 && code <= 57408 { return .Some(std.text.from_scalar((code - 57399 + 48).to_u32())) }
+    match code {
+        57409 => .Some("."), 57410 => .Some("/"), 57411 => .Some("*"), 57412 => .Some("-"), 57413 => .Some("+"),
+        57414 => .Some("\r"), 57415 => .Some("="), 57416 => .Some(","),
+        57417 => .Some("\x1b[D"), 57418 => .Some("\x1b[C"), 57419 => .Some("\x1b[A"), 57420 => .Some("\x1b[B"),
+        57421 => .Some("\x1b[5~"), 57422 => .Some("\x1b[6~"), 57423 => .Some("\x1b[H"), 57424 => .Some("\x1b[F"),
+        57425 => .Some("\x1b[2~"), 57426 => .Some("\x1b[3~"),
+        _ => .None,
+    }
 }
 
 priv fn ctrl_byte(code: u64) -> Option<u8> {
@@ -286,6 +378,17 @@ priv fn ctrl_byte(code: u64) -> Option<u8> {
 
 /// Text pasted into a pane, marked as a paste when the program asked for that.
 pub fn paste_for_program(text: str, marked: bool) -> str { if marked { "$PASTE_START$text$PASTE_END" } else { text.clone() } }
+
+/// The same event of a terminal that counts in pixels, with cells of that size.
+pub fn Mouse.in_cells(m: Mouse, cell: (f64, f64)) -> Mouse {
+    let (x, y) = (std.num.max(0, m.x + 1), std.num.max(0, m.y + 1))
+    let out = m
+    out.fine_x = x
+    out.fine_y = y
+    out.x = std.f64.floor(x.to_f64() / cell.0).to_i64()
+    out.y = std.f64.floor(y.to_f64() / cell.1).to_i64()
+    out
+}
 
 /// A mouse event for a program that reads them, relative to its screen. `None` when it is outside.
 pub fn mouse_for_program(m: Mouse, screen: aimux.state.Rect) -> Option<str> {

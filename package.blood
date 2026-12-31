@@ -16,5 +16,5 @@ Package {
         Dep { name: "svg", source: .Blood }
         Dep { name: "brotli", source: .Blood }
     ]
-    ffi: Ffi { symbols: ["@indirect", "aimux_shortcut_pressed", "chmod", "dlopen", "dlsym", "dup2", "getsid", "getuid", "getxattr", "memcpy", "proc_listpids", "proc_pidfdinfo", "proc_pidinfo", "sysctl", "tcgetpgrp"] }
+    ffi: Ffi { symbols: ["@indirect", "aimux_scrolled", "aimux_shortcut_pressed", "chmod", "dlopen", "dlsym", "dup2", "ftruncate", "getsid", "getuid", "getxattr", "memcpy", "mmap", "munmap", "objc_msgSend", "proc_listpids", "proc_pidfdinfo", "proc_pidinfo", "shm_open", "shm_unlink", "sysctl", "tcgetpgrp"], macos: Link { libs: ["objc"] } }
 }

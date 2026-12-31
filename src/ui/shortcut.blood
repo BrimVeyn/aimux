@@ -27,7 +27,7 @@ const STEADY_MS: i64 = 60000
 
 /// Has a helper hold what the settings ask for, and only that.
 fn Ui.tend_shortcut(mut u: Ui) needs { std.sys.Process } {
-    if u.app.active_at() is .Some(i) && u.app.tabs[i].assistant != "terminal" { u.shortcut.agent = u.app.tabs[i].id.clone() }
+    if u.app.active_at() is .Some(i) && u.app.tabs[i].is_agent() { u.shortcut.agent = u.app.tabs[i].id.clone() }
     if !std.os.macos() { return }
     let setting = u.config.text("captures.shortcut").trim()
     if u.shortcut.setting != .Some(setting.clone()) {
@@ -100,7 +100,7 @@ fn Ui.hear_shortcut(mut u: Ui, chord: str, line: str) {
 /// The assistant in front, else the one that was before a terminal came there, else the only one.
 priv fn Ui.last_agent(u: Ui) -> str {
     if u.app.tab_index(u.shortcut.agent) is .Some(_) { return u.shortcut.agent.clone() }
-    let all: Vec<str> = [t.id.clone() for t in u.app.tabs if t.assistant != "terminal" && !t.hidden]
+    let all: Vec<str> = [t.id.clone() for t in u.app.tabs if t.is_agent() && !t.hidden]
     if all.len() == 1 { all[0].clone() } else { "" }
 }
 

@@ -1,0 +1,171 @@
+/// What the fingers do on a page. macOS says how far they went, to the point and 120 times a second, but for the whole
+/// screen; the terminal says that it was over us, but in rows of cells. A gesture counts once both agree, and then only
+/// macOS is listened to. Without macOS the terminal's rows are all there is.
+///
+/// Where the fingers are is a line through what was heard. The page and what is on the screen each ask for the point
+/// of it they need, so that neither moves by how many reports happened to come in between.
+namespace aimux.live
+
+/// A line of `aimux scroll-helper`.
+pub struct Scroll { pub time: i64, pub dx: f64, pub dy: f64, pub phase: i64, pub runout: i64, pub exact: bool, pub x: i64, pub y: i64, pub window: i64 }
+
+pub fn read_scroll(line: str) -> Option<Scroll> {
+    let w = line.split(" ")
+    if w.len() != 10 || w[0] != "s" { return .None }
+    .Some(Scroll {
+        time: (try std.num.parse_i64(w[1])).ok()?, dx: (try std.num.parse_f64(w[2])).ok()?, dy: (try std.num.parse_f64(w[3])).ok()?,
+        phase: (try std.num.parse_i64(w[4])).ok()?, runout: (try std.num.parse_i64(w[5])).ok()?, exact: w[6] != "0",
+        x: std.f64.round((try std.num.parse_f64(w[7])).ok()?).to_i64(), y: std.f64.round((try std.num.parse_f64(w[8])).ok()?).to_i64(),
+        window: (try std.num.parse_i64(w[9])).ok()?,
+    })
+}
+
+@derive(Copy, Eq, Show)
+pub enum Whose { Nobody, Unsure, Ours, Theirs }
+
+/// Where they were, in points from when we began to listen. `time` is by macOS's clock.
+@derive(Copy)
+struct Spot { time: i64, x: f64, y: f64 }
+
+/// Rows of the terminal that wait for macOS to say that they are its own.
+@derive(Copy)
+pub struct Rows { pub at: i64, pub x: i64, pub y: i64, pub dx: i64, pub dy: i64 }
+
+pub struct Fingers {
+    /// macOS is heard.
+    pub heard: bool = false,
+    /// The page under the pointer, as the interface sees it.
+    pub page: str = "",
+    pub whose: Whose = .Nobody,
+    /// The window and the place where the terminal and macOS last agreed, and those of now.
+    window: i64 = 0,
+    spot: (i64, i64) = NOWHERE,
+    under: i64 = 0,
+    here: (i64, i64) = NOWHERE,
+    line: Vec<Spot> = [],
+    began: Spot = Spot { time: 0, x: 0.0, y: 0.0 },
+    /// The shortest a report took to get here. What took longer was held up on the way.
+    lag: Option<i64> = .None,
+    last_at: i64 = 0,
+    /// The same report, by macOS's clock.
+    told_at: i64 = 0,
+    running: bool = false,
+    /// Notches were heard then: rows are what a wheel sends.
+    notch_at: i64 = 0,
+    waiting: Vec<Rows> = [],
+}
+
+const MS_I: i64 = 1000000
+/// Reports of one movement are never further apart.
+const PAUSE: i64 = 120 * MS_I
+/// How long rows wait for macOS.
+const PATIENCE: i64 = 30 * MS_I
+/// So many points, for so long, without the terminal saying anything: it is not over us.
+const UNHEARD: f64 = 90.0
+const LONG: i64 = 100 * MS_I
+/// Time for a report to come in, so that the point asked for lies between two.
+pub const BEHIND: i64 = 5 * MS_I
+
+pub fn Fingers.new() -> Fingers { Fingers {} }
+
+priv fn Fingers.last(f: Fingers) -> Spot { if f.line.len() > 0 { f.line[f.line.len() - 1] } else { f.began } }
+
+/// Whether a movement is on, or was a moment ago.
+pub fn Fingers.moving(f: Fingers, now: i64) -> bool { f.whose is .Ours && now - f.last_at < PAUSE }
+
+/// Rows that turned out to be a wheel's are handed back, to be turned the plain way.
+pub fn Fingers.hear(mut f: Fingers, s: Scroll, now: i64) -> Vec<Rows> {
+    if !s.exact {
+        f.notch_at = now
+        f.whose = .Nobody
+        return std.mem.take(mut f.waiting)
+    }
+    // By when they moved: a report that was held up on the way starts nothing.
+    let anew = s.phase == 1 || s.runout == 0 && s.time - f.told_at > PAUSE
+    f.last_at = now
+    f.told_at = s.time
+    f.running = s.runout != 0
+    f.under = s.window
+    f.here = (s.x, s.y)
+    if anew {
+        f.lag = .None
+        f.began = f.last()
+        f.began.time = s.time
+        // The pointer has not moved since they agreed, and that window is still on top.
+        let same = f.window != 0 && f.window == f.under && f.spot == f.here
+        f.whose = if f.page == "" { .Theirs } else if same { .Ours } else { .Unsure }
+        f.line = [f.began]
+    }
+    if f.lag is .None || (f.lag is .Some(l) && now - s.time < l) { f.lag = .Some(now - s.time) }
+    let from = f.last()
+    if s.dx != 0.0 || s.dy != 0.0 { f.line.push(Spot { time: std.num.max(s.time, from.time + 1), x: from.x + s.dx, y: from.y + s.dy }) }
+    if f.line.len() > 64 { f.line = [f.line[i] for i in 32..f.line.len()] }
+    let here = f.last()
+    if f.whose is .Unsure && s.time - f.began.time > LONG && std.f64.abs(here.y - f.began.y) + std.f64.abs(here.x - f.began.x) > UNHEARD { f.whose = .Theirs }
+    if f.waiting.len() > 0 { f.waiting = []; f.agree() }
+    []
+}
+
+/// The terminal has it over us as well.
+priv fn Fingers.agree(mut f: Fingers) {
+    // Taken for another's until now: only what follows is ours.
+    if f.whose is .Theirs { f.began = f.last(); f.line = [f.began] }
+    f.whose = .Ours
+    f.window = f.under
+    f.spot = f.here
+}
+
+/// Rows from the terminal, over the page. Those that are the plain wheel's come back.
+pub fn Fingers.rows(mut f: Fingers, r: Rows) -> Vec<Rows> {
+    if !f.heard || r.at - f.notch_at < PAUSE { return [r] }
+    if r.at - f.last_at < PAUSE { f.agree(); return [] }
+    f.waiting.push(r)
+    []
+}
+
+/// When rows have waited long enough, if any do.
+pub fn Fingers.due(f: Fingers) -> Option<i64> { if f.waiting.len() > 0 { .Some(f.waiting[0].at + PATIENCE) } else { .None } }
+
+pub fn Fingers.give_up(mut f: Fingers, now: i64) -> Vec<Rows> {
+    if f.due() is .Some(t) && now >= t { std.mem.take(mut f.waiting) } else { [] }
+}
+
+/// The pointer is over that page, or over none.
+pub fn Fingers.over(mut f: Fingers, page: str) {
+    if page == f.page { return }
+    f.page = page.clone()
+    // The terminal gives the rest of a flick to what is under the pointer now.
+    if f.whose is .Ours { f.whose = .Theirs }
+}
+
+/// Where the fingers were at `now` less `behind`.
+pub fn Fingers.place(f: Fingers, now: i64, behind: i64) -> (f64, f64) {
+    let last = f.last()
+    let t = now - (f.lag ?? 0) - behind
+    let i = f.line.len()
+    while i > 0 && f.line[i - 1].time > t { i -= 1 }
+    if i == f.line.len() { return (last.x, last.y) }
+    if i == 0 { return (f.line[0].x, f.line[0].y) }
+    let (a, b) = (f.line[i - 1], f.line[i])
+    // After a pause the way does not count from the report before it.
+    let from = std.num.max(a.time, b.time - 17 * MS_I)
+    if t <= from { return (a.x, a.y) }
+    let part = (t - from).to_f64() / (b.time - from).to_f64()
+    (a.x + (b.x - a.x) * part, a.y + (b.y - a.y) * part)
+}
+
+/// How far down they go in a nanosecond, by the last few reports; 0 once these stop. And whether that is a flick running
+/// out, which nobody holds back.
+pub fn Fingers.speed(f: Fingers, now: i64) -> (f64, bool) {
+    let last = f.last()
+    let t = now - (f.lag ?? 0)
+    if !(f.whose is .Ours) || t - last.time > 25 * MS_I { return (0.0, false) }
+    let i = f.line.len()
+    while i > 0 && f.line[i - 1].time > last.time - 40 * MS_I { i -= 1 }
+    // Two reports right after each other say nothing of how fast it is.
+    if i >= f.line.len() || last.time - f.line[i].time < 15 * MS_I { return (0.0, false) }
+    ((last.y - f.line[i].y) / (last.time - f.line[i].time).to_f64(), f.running)
+}
+
+/// Where this movement started.
+pub fn Fingers.start(f: Fingers) -> (f64, f64) { (f.began.x, f.began.y) }

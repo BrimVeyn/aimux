@@ -1,0 +1,53 @@
+/// What aimux and a browser say to each other: the DevTools protocol over a pipe, JSON messages each ended by a
+/// zero byte. On a pipe nothing else on the machine can reach the browser.
+namespace aimux.cdp
+
+/// What a browser has said so far.
+pub struct Inbox {
+    pub bytes: std.bytes.Bytes,
+    /// How much of `bytes` is known to have no end in it.
+    priv seen: u64 = 0,
+}
+
+pub fn Inbox.new() -> Inbox { Inbox { bytes: std.bytes.Bytes.new() } }
+
+/// The next message received whole; `Null` for one that is no JSON.
+pub fn Inbox.next(mut i: Inbox) -> Option<std.json.Value> {
+    let size = i.bytes.len()
+    i.seen = std.bytes.find_byte(i.bytes.view_of(), i.seen, size, 0)
+    if i.seen >= size { return .None }
+    let text = std.text.from_utf8_lossy(i.bytes.view_of()[0..i.seen])
+    i.bytes.consume(i.seen + 1)
+    i.seen = 0
+    .Some(std.json.Value.parse(text) ?? .Null)
+}
+
+/// A question with its end. `session` is the page it is for, empty for the browser; `params` is JSON.
+pub fn question(id: i64, session: str, method: str, params: str) -> Vec<u8> {
+    let o = aimux.ipc.Obj.new()
+    o.number("id", id)
+    o.text("method", method)
+    o.raw("params", params)
+    if session != "" { o.text("sessionId", session) }
+    let out = std.bytes.of_str(o.finish())
+    out.push(0)
+    out
+}
+
+/// What was refused, when an answer is a refusal.
+pub fn refusal(answer: std.json.Value) -> Option<str> { aimux.json.get_text(aimux.json.get(answer, "error"), "message") }
+
+/// How a Chrome is started: no window, a profile of ours in `dir`, listening on the descriptor 3 and speaking on 4.
+pub fn chrome_args(dir: str) -> Vec<str> {
+    [
+        "--headless=new", "--remote-debugging-pipe", "--user-data-dir=$dir", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
+        "--password-store=basic", "--disable-extensions", "--disable-sync", "--disable-background-networking", "--disable-component-update",
+        "--mute-audio", "--hide-scrollbars",
+    ]
+}
+
+/// Refuses a dialog of the page, which would hold it up for ever. Leaving a page is let happen.
+pub fn dismissal(event: std.json.Value) -> str {
+    let leaving = aimux.json.get_text(aimux.json.get(event, "params"), "type") == .Some("beforeunload")
+    "{\"accept\":$leaving}"
+}

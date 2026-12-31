@@ -25,8 +25,13 @@ test "whoever cannot take a picture is named, with why" {
     let question: Vec<aimux.ipc.Line> = [row("Do you want to proceed?"), row("> 1. Yes  2. No")]
     asks.screen = .Some(aimux.ipc.Screen { lines: question.clone() })
     assert (cannot_take(asks, "Claude") ?? "").contains("asking")
+    // On a screen that is mostly empty, with nothing below it.
+    let early: Vec<aimux.ipc.Line> = question.clone()
+    for _ in 0..40 { early.push(row("")) }
+    asks.screen = .Some(aimux.ipc.Screen { lines: early, tail: .Some([row("")]) })
+    assert (cannot_take(asks, "Claude") ?? "").contains("asking")
     // Scrolled up to an old question, it is the live screen that counts.
-    asks.screen = .Some(aimux.ipc.Screen { lines: question, tail: .Some([row("> ")]) })
+    asks.screen = .Some(aimux.ipc.Screen { lines: question, tail: .Some([row("> ")]), viewport_y: 0, base_y: 5 })
     assert cannot_take(asks, "Claude") is .None
     assert (cannot_take(a_tab("ssh box claude"), "Claude") ?? "").contains("another machine")
 }

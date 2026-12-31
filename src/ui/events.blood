@@ -330,7 +330,7 @@ pub fn Ui.take(mut u: Ui, a: Answer) needs { Local } {
         .Failed { message } => u.toast(.Error, message),
         .Found { found } => u.hear_links(found),
         .Judged { verdict } => u.open_judged(verdict),
-        .Connected { .. } | .Stats { .. } | .Sprites { .. } | .Outdated | .Unreachable { .. } | .Nothing => {}
+        .Connected { .. } | .Live { .. } | .LiveEnded | .Stats { .. } | .Sprites { .. } | .Outdated | .Unreachable { .. } | .Nothing => {}
     }
 }
 

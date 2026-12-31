@@ -267,6 +267,7 @@ left out.
 | `adjust-settings-row`                    | `integer`                          | Increase, Decrease                 |
 | `approve-turn`                           |                                    | Approve                            |
 | `attach-capture`                         |                                    | Attach new capture                 |
+| `attach-live-page-remark`                |                                    | Attach                             |
 | `back-to-project-picker`                 |                                    | Cancel                             |
 | `back-to-snippet-picker`                 |                                    | Cancel                             |
 | `cancel-edit-custom-command`             |                                    | Cancel                             |
@@ -278,7 +279,7 @@ left out.
 | `close-captures`                         |                                    | Close, Cancel                      |
 | `close-modal`                            |                                    | Close, Cancel, Hide                |
 | `close-overlay-modal`                    |                                    | Close                              |
-| `close-pane`                             |                                    | Close pane                         |
+| `close-pane`                             |                                    | Close pane, Close                  |
 | `close-picture`                          |                                    | Close                              |
 | `close-settings-modal`                   |                                    | Close, Cancel                      |
 | `close-tab`                              |                                    | Close tab, Close                   |
@@ -288,6 +289,7 @@ left out.
 | `commit-git-file-filter`                 |                                    | Apply filter                       |
 | `confirm-create-project`                 |                                    | Confirm                            |
 | `confirm-create-workspace`               |                                    | Create                             |
+| `confirm-live-page-address`              |                                    | Go                                 |
 | `confirm-picture-note`                   |                                    | Done                               |
 | `confirm-project-rename`                 |                                    | Confirm                            |
 | `confirm-rename-tab`                     |                                    | Confirm                            |
@@ -327,6 +329,7 @@ left out.
 | `exit-stats`                             |                                    | Close stats                        |
 | `expand-git-selection`                   |                                    | Expand folder                      |
 | `filter-captures`                        |                                    | Whose                              |
+| `focus-live-page`                        |                                    | Keys go to the page                |
 | `focus-pane`                             | `left\|right\|up\|down`            | Focus left, Focus down, Focus up   |
 | `follow-link`                            |                                    | Follow link                        |
 | `frame-picture-zone`                     |                                    | Frame an area                      |
@@ -348,8 +351,14 @@ left out.
 | `jump-git-hunk`                          | `integer`                          | Next change, Previous change       |
 | `jump-settings-section`                  | `integer`                          | Next section, Prev section         |
 | `launch-selected-assistant`              |                                    | Launch                             |
+| `leave-live-page`                        |                                    | Leave the page                     |
 | `leave-recording-note`                   |                                    | Back to the frames                 |
 | `leave-terminal-input`                   |                                    | Leave insert                       |
+| `live-page-address`                      |                                    | Address                            |
+| `live-page-back`                         |                                    | Back                               |
+| `live-page-parent`                       |                                    | Its parent                         |
+| `live-page-pick`                         |                                    | Pick                               |
+| `live-page-width`                        |                                    | Width                              |
 | `mark-picture`                           |                                    | Remark here                        |
 | `move-capture`                           | `left\|right\|up\|down`            | Next, Prev                         |
 | `move-modal-selection`                   | `integer`                          | Next, Prev                         |
@@ -358,16 +367,19 @@ left out.
 | `move-settings-selection`                | `integer`                          | Next, Prev                         |
 | `move-stats-page`                        | `integer`                          | Next page, Prev page               |
 | `move-tab`                               | `integer`                          |                                    |
+| `new-browser-tab`                        |                                    | New browser tab                    |
 | `new-tab`                                |                                    | New tab                            |
 | `next-picture-mark`                      | `integer`                          | Next mark                          |
 | `next-sidebar-item`                      |                                    | Next project/workspace             |
 | `next-tab`                               |                                    | Next tab                           |
+| `open-browser-tab`                       |                                    | Open                               |
 | `open-capture-file`                      |                                    | Open                               |
 | `open-captures`                          |                                    | Captures                           |
 | `open-create-project-modal`              |                                    |                                    |
 | `open-flash-jump`                        |                                    | Flash jump                         |
 | `open-git-file-filter`                   |                                    | Search files                       |
 | `open-git-log-commit`                    |                                    | Diff in git mode                   |
+| `open-live-page-in-browser`              |                                    | Open in the browser                |
 | `open-rename-selected-project`           |                                    |                                    |
 | `open-selected-git-file-in-editor`       |                                    | Open in editor                     |
 | `open-selected-snippet-source-in-editor` |                                    | Open source file                   |
@@ -378,6 +390,7 @@ left out.
 | `open-workspace-move`                    |                                    | Move workspace                     |
 | `paste-selected-snippet`                 |                                    |                                    |
 | `paste-snippet-to-group`                 |                                    |                                    |
+| `point-live-page`                        |                                    | Point at an element of the page, Point at an element |
 | `prev-sidebar-item`                      |                                    | Prev project/workspace             |
 | `prev-tab`                               |                                    | Prev tab                           |
 | `preview-theme`                          | `integer`                          | Next, Prev                         |
@@ -386,6 +399,7 @@ left out.
 | `quit`                                   |                                    | Quit                               |
 | `record-device`                          |                                    | Record a simulator, or stop        |
 | `reload-git-log`                         |                                    | Read again                         |
+| `reload-live-page`                       |                                    | Reload                             |
 | `rename-tab`                             |                                    | Rename tab                         |
 | `reorder-project`                        | `integer`                          | Move project down, Move project up |
 | `reorder-tab`                            | `integer`                          | Move tab right, Move tab left      |
@@ -421,6 +435,7 @@ left out.
 | `snippet-picker`                         |                                    | Snippet picker                     |
 | `split-horizontal`                       |                                    | Split horizontal                   |
 | `split-vertical`                         |                                    | Split vertical                     |
+| `stop-live-page-pointing`                |                                    | Use the page                       |
 | `swap-pane`                              | `left\|right\|up\|down`            |                                    |
 | `switch-create-workspace-field`          |                                    | Next field                         |
 | `switch-field`                           |                                    | Next field                         |
@@ -439,6 +454,7 @@ left out.
 | `toggle-git-pane-tab`                    |                                    | Git pane diff/github               |
 | `toggle-git-review-base`                 |                                    | Review vs base                     |
 | `toggle-git-reviewed`                    |                                    | Mark file reviewed                 |
+| `toggle-live-page`                       |                                    | Live page                          |
 | `toggle-mode`                            |                                    | Toggle light/dark                  |
 | `toggle-project-bar`                     |                                    | Toggle project bar                 |
 | `toggle-run`                             |                                    | Start or stop the dev servers      |

@@ -1,0 +1,151 @@
+/// What the terminal would show, put together from what it was sent, against the picture itself.
+namespace aimux.live
+
+const WIDE: i64 = 800
+const HIGH: i64 = 800
+
+/// A page scrolled to `at`: rows with a light of their own, under a header of 40 rows that stays, and with a card.
+priv fn drawn(at: i64, card: bool, blink: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..HIGH {
+        for x in 0..WIDE {
+            let light = if y < 40 { 90 } else if card && y >= 600 && y < 700 && x >= 480 && x < 640 { 250 } else {
+                let row = (y + at) / 4
+                (row * row * 13 + row * 57 + x / 40 * 11) % 200
+            }
+            if y >= 8 && y < 8 + blink && x < 40 { light = 200 }
+            for _ in 0..3 { out.push(light.to_u8()) }
+            out.push(255)
+        }
+    }
+    out
+}
+
+/// A terminal: the pictures it holds.
+priv struct Glass { held: Vec<(i64, i64, Vec<u8>)>, sent: i64, wrong: str = "" }
+
+priv fn Glass.show(g: Glass, s: Sheet) -> Vec<u8> {
+    let out = g.held[g.held.find_index({ x => x.0 == s.base }) ?? { return [] }].2.clone()
+    let a = s.area
+    for stays in [false, true] {
+        for p in s.parts() {
+            if p.stays != stays { continue }
+            let .Some(k) = g.held.find_index({ x => x.0 == p.n }) else { return [] }
+            for r in 0..p.h {
+                let y = p.y + r - if stays { 0 } else { s.place }
+                if !stays && (y < a.y || y >= a.y + a.h) || y < 0 || y >= HIGH { continue }
+                let whole = p.n == s.base
+                let from = if whole { ((p.y + r) * WIDE + p.x) * 4 } else { r * p.w * 4 }
+                for b in 0..p.w * 4 { out[((y * WIDE + p.x) * 4 + b).to_u64()] = g.held[k].2[(from + b).to_u64()] }
+            }
+        }
+    }
+    out
+}
+
+/// Goes through pictures as the decoder does; how many of them were whole.
+priv fn go(mut g: Glass, mut s: Sheet, all: Vec<Vec<u8>>) -> i64 {
+    let (before, now) = (no_print(), no_print())
+    let whole: i64 = 0
+    for k in 0..all.len() {
+        std.mem.swap(mut before, mut now)
+        now.take(all[k], WIDE, HIGH)
+        let n = (k.to_i64() + 1) * STEP
+        let m = moved(before, now, 0, false)
+        if s.next(n, before, now, m.clone()) is .Some(cuts) {
+            for c in cuts {
+                let pixels: Vec<u8> = []
+                cut_pixels(mut pixels, all[k], WIDE, c)
+                g.sent += c.part.w * c.part.h
+                g.held.push((c.part.n, c.part.w, move pixels))
+            }
+        } else {
+            s.begin(n, now, m.clone())
+            if k > 0 { g.wrong = "${g.wrong}whole at $k by ${if m is .Some(q) { q.by } else { 0 }} " }
+            g.held.push((n, WIDE, all[k].clone()))
+            g.sent += WIDE * HIGH
+            whole += 1
+        }
+        let shown = g.show(s)
+        let bad: Vec<i64> = []
+        for y in 0..HIGH { for x in 0..WIDE { let i = ((y * WIDE + x) * 4).to_u64(); if far(shown[i].to_i64() - all[k][i].to_i64()) > PLAIN / 10 { bad.push(y); if bad.len() == 1 { bad.push(x) }; break } } }
+        if bad.len() > 0 && g.wrong == "" { g.wrong = "bad ${bad.len()} ${bad[0]} x ${bad[1]} .. ${bad[bad.len() - 1]} still ${[r.y for r in s.still]} ${[r.h for r in s.still]} $k by ${if m is .Some(q) { q.by } else { 0 }} ${s.area.y} ${s.area.h} at ${s.place} ${write_parts(s.parts())}" }
+    }
+    whole
+}
+
+test "a page that scrolls is put together from strips, down and back up" {
+    let g = Glass { held: [], sent: 0 }
+    let s = no_sheet()
+    let whole = go(mut g, mut s, [drawn(at, false, 0) for at in [0i64, 12, 40, 100, 180, 188, 192, 150, 60, 20, 24]])
+    assert g.wrong == ""
+    assert whole == 1
+    // Less than three pictures for eleven, and few parts.
+    assert g.sent < WIDE * HIGH * 3 && s.parts().len() < 12
+}
+
+test "a card that floats over it leaves nothing of itself behind" {
+    let g = Glass { held: [], sent: 0 }
+    let s = no_sheet()
+    let whole = go(mut g, mut s, [drawn(at, true, 0) for at in [0i64, 12, 40, 100, 160, 130, 60]])
+    assert g.wrong == ""
+    assert whole == 1
+}
+
+test "what changes on a page that holds still is all that is sent" {
+    let g = Glass { held: [], sent: 0 }
+    let s = no_sheet()
+    let whole = go(mut g, mut s, [drawn(0, false, b) for b in [0i64, 4, 9, 2, 2]])
+    assert g.wrong == ""
+    assert whole == 1
+    assert g.sent < WIDE * HIGH + WIDE * 60
+}
+
+test "another page is a whole picture again, and so is one of another size" {
+    let g = Glass { held: [], sent: 0 }
+    let s = no_sheet()
+    let whole = go(mut g, mut s, [drawn(0, false, 0), [255 - b for b in drawn(0, true, 0)]])
+    assert whole == 2
+    let small = no_print()
+    small.take(drawn(0, false, 0), WIDE, HIGH - 100)
+    assert s.next(48, small, small, .None) is .None
+}
+
+test "a page that scrolls while its window gets smaller is no crash" {
+    let (before, now, small) = (no_print(), no_print(), no_print())
+    before.take(drawn(0, false, 0), WIDE, HIGH)
+    now.take(drawn(40, false, 0), WIDE, HIGH)
+    let s = no_sheet()
+    s.begin(16, now, moved(before, now, 40, true))
+    assert s.area.w > 0
+    small.take(drawn(80, false, 0), WIDE, HIGH - 100)
+    // The browser says how far it went, and that is not of this picture.
+    let went = s.by_word(small, 40)
+    s.begin(32, small, went.clone())
+    assert went is .None && s.area.w == 0
+}
+
+test "parts are read as they were written" {
+    let all: Vec<Part> = [Part { n: 16, stays: false, x: 0, y: -20, w: 800, h: 40 }, Part { n: 17, stays: true, x: 40, y: 0, w: 80, h: 16 }]
+    assert read_parts(write_parts(all)) == all && read_parts("").len() == 0 && read_parts("1 2 3").len() == 0
+}
+
+test "a card stays where it is when a picture says too little of it, and text that fades in is none" {
+    let (before, now) = (no_print(), no_print())
+    before.take(drawn(0, true, 0), WIDE, HIGH)
+    now.take(drawn(40, true, 0), WIDE, HIGH)
+    let .Some(m) = moved(before, now, 40, true) else { assert false; return }
+    let s = no_sheet()
+    let found = s.still_there(before, now, m.clone())
+    assert found.still.len() == 1
+    let bare = m.clone()
+    bare.still = []
+    assert s.still_there(before, now, move bare).still == found.still
+    // The page alone, a little lighter than it was, taken for a card.
+    let fading = no_print()
+    fading.take([if b < 240 { b + 12 } else { b } for b in drawn(40, false, 0)], WIDE, HIGH)
+    let s = no_sheet()
+    let wrong = m.clone()
+    wrong.still = [aimux.state.Rect { x: 80, y: 200, w: 240, h: 112 }]
+    assert s.still_there(before, fading, move wrong).still.len() == 0
+}

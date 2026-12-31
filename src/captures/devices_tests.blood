@@ -27,6 +27,7 @@ test "an address as people type it" {
     assert page_address(" localhost:5173/a ") == .Some("http://localhost:5173/a")
     assert page_address(":5173") == .Some("http://localhost:5173")
     assert page_address("5173") == .Some("http://localhost:5173")
+    assert page_address("5173/about") == .Some("http://localhost:5173/about")
     assert page_address("example.com") == .Some("https://example.com")
     assert page_address("HTTPS://example.com/") == .Some("HTTPS://example.com/")
     for bad in ["", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "chrome://settings", "a b.com", "http://"] { assert page_address(bad) is .None }

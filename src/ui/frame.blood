@@ -6,6 +6,8 @@ pub struct Places {
     pub right: aimux.state.Rect,
     pub tabs: aimux.state.Rect,
     pub panes: aimux.state.Rect,
+    /// The live page, right of the tab bar and the panes; empty when there is none.
+    pub page: aimux.state.Rect,
     pub status: aimux.state.Rect,
 }
 
@@ -17,13 +19,15 @@ pub fn Ui.places(u: Ui) -> Places {
     let full = u.app.focus.is_view()
     let left = if full { 0 } else { std.num.min(cols, u.app.bars.left.columns()) }
     let right = if full { 0 } else { std.num.min(cols - left, u.app.bars.right.columns()) }
-    let middle = cols - left - right
+    let page = if full { 0 } else { u.live_columns((u.app.active_workspace().map { move w => w.id.clone() }) ?? "", cols - left - right) }
+    let middle = cols - left - right - page
     let tabs = if u.app.tab_bar || full { std.num.min(1, body) } else { 0 }
     Places {
         left: area(0, 0, left, body),
         right: area(cols - right, 0, right, body),
         tabs: area(left, 0, middle, tabs),
         panes: area(left, tabs, middle, body - tabs),
+        page: area(left + middle, 0, page, body),
         status: area(0, body, cols, status),
     }
 }
@@ -45,6 +49,7 @@ pub fn Ui.draw(mut u: Ui) {
         u.draw_bar(.Left, at.left)
         u.draw_bar(.Right, at.right)
         u.draw_panes(at.panes)
+        if u.live_beside() is .Some(i) { u.draw_live(i, at.page) }
     }
     u.draw_status(at.status)
     u.draw_pending()

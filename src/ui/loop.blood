@@ -6,6 +6,10 @@ pub bundle Wires = { std.sys.Net, std.sys.Unix, std.sys.Poll }
 
 /// How long a lone Escape may still turn out to begin a sequence.
 const ESCAPE_MS: i64 = 25
+/// And then for the rest of a sequence, before it counts as lost.
+const BROKEN_MS: i64 = 2000
+/// The least the terminal has to say how it writes keys, before it counts as one that does not know the question.
+const KEYS_MS: i64 = 1500
 /// The least time between two frames nobody pressed a key for.
 const FRAME_MS: i64 = 8
 /// What comes from a program this soon after a key is drawn at once, so many times.
@@ -139,6 +143,7 @@ pub fn run(version: str) -> u8 needs {
         std.sys.Stdio.eprintln("aimux needs a terminal")
         return 1
     }
+    clean_up_after()
     let wake = terminal.WakeChannel.open()
     let waker = wake.waker()
     let serial: std.sync.Channel<Job> = std.sync.Channel.new(0)
@@ -146,6 +151,7 @@ pub fn run(version: str) -> u8 needs {
     let answers: std.sync.Channel<Answer> = std.sync.Channel.new(0)
     let dials: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let helpers: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let lives: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let stopped = std.sync.Atomic.new(0u64)
     let env = std.sys.Env.snapshot()
     // Its directory in `PATH` and the shell's own files are only read and written, so it need not hold up the first frame.
@@ -162,7 +168,9 @@ pub fn run(version: str) -> u8 needs {
         let f = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve(loose, answers, waker, stopped) } }
         // Waits for the shortcut to be pressed.
         let g = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve_helpers(helpers, answers, waker) } }
-        let end = turn_until_done(mut u, move h, wake, serial, loose, dials, helpers, answers, stopped)
+        // Listens to the browsers of the live pages.
+        let l = fork { provide { std.sys.Env.Fixed(env.clone()) } { serve_pages(lives, answers, waker) } }
+        let end = turn_until_done(mut u, move h, wake, serial, loose, dials, helpers, lives, answers, stopped)
         // A recording being read is let go of, with what it had written.
         if u.share.movie is .Some(m) && m.frames.len() == 0 { stopped.store(m.number, .Relaxed); std.sys.Clock.sleep(std.time.millis(400)) }
         let code = finish(end)
@@ -172,6 +180,7 @@ pub fn run(version: str) -> u8 needs {
         std.sync.Channel.close(loose)
         std.sync.Channel.close(dials)
         std.sync.Channel.close(helpers)
+        std.sync.Channel.close(lives)
         std.tasks.Task.join_ok(move first)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move b)
@@ -180,11 +189,13 @@ pub fn run(version: str) -> u8 needs {
         std.tasks.Task.join_ok(move e)
         std.tasks.Task.join_ok(move f)
         std.tasks.Task.join_ok(move g)
+        std.tasks.Task.join_ok(move l)
     }
     std.sync.Channel.release(move serial)
     std.sync.Channel.release(move loose)
     std.sync.Channel.release(move dials)
     std.sync.Channel.release(move helpers)
+    std.sync.Channel.release(move lives)
     std.sync.Channel.release(move answers)
     terminal.WakeChannel.close(move wake)
     0
@@ -223,6 +234,15 @@ priv fn serve_helpers(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Ans
     } }
 }
 
+priv fn serve_pages(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, waker: terminal.Waker)
+    needs { std.sys.Process, std.sys.Env, terminal.TermWakeSys }
+{
+    serve_live(jobs) { (move a: Answer) -> () => {
+        let _ = answers.try_send(move a)
+        let _ = waker.wake()
+    } }
+}
+
 /// After the terminal is the shell's again.
 priv fn finish(end: Ending) -> u8 needs { std.sys.Process, std.sys.Stdio } {
     if end is .Quit { return 0 }
@@ -247,7 +267,7 @@ priv fn run_here(argv: Vec<str>, cwd: str) -> i64 needs { std.sys.Process } {
 
 priv fn turn_until_done(
     mut u: Ui, move h: terminal.Host, wake: terminal.WakeChannel, serial: std.sync.Channel<Job>, loose: std.sync.Channel<Job>,
-    dials: std.sync.Channel<Job>, helpers: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, stopped: std.sync.Atomic<u64>,
+    dials: std.sync.Channel<Job>, helpers: std.sync.Channel<Job>, lives: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, stopped: std.sync.Atomic<u64>,
 ) -> Ending needs { Local, Wires, terminal.TermWakeCtlSys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let wire = Wire {}
     let reader = aimux.input.Reader.new()
@@ -267,6 +287,9 @@ priv fn turn_until_done(
     let palette_by = u.now + PALETTE_MS
     let palette_heard = false
     let settle_at: Option<i64> = .None
+    let give_up = false
+    reader.ask()
+    let keys_by: Option<i64> = .Some(u.now + KEYS_MS)
     let drawn_at: i64 = 0
     let dirty = true
     let hurry = true
@@ -279,13 +302,14 @@ priv fn turn_until_done(
     loop {
         u.now = aimux.ids.now_ms()
         u.app.now = aimux.ids.iso(u.now)
-        if settle_at is .Some(t) && u.now >= t {
-            settle_at = .None
-            for i in reader.settle() { u.on_input(i) }
-            dirty = true
-        }
         if palette_heard || u.now >= palette_by {
             if u.tick(mut wire) { dirty = true }
+        }
+        // The colours were asked for after the keys.
+        if keys_by is .Some(t) && (palette_heard || u.now >= t) {
+            keys_by = .None
+            reader.no_answer()
+            if reader.is_waiting() { settle_at = .Some(u.now + ESCAPE_MS); give_up = false }
         }
         let every = u.config.number("statusBar.aiUsage.pollSeconds").to_u64()
         if every != poll_seconds {
@@ -308,13 +332,16 @@ priv fn turn_until_done(
                     .StopMovie { number } => stopped.store(number, .Relaxed),
                     .ReplaceDaemon => { wire.dialling = true; u.start(.Connect { replace: true }) }
                     .Start { job } => {
-                        let _ = if job is .Connect { .. } { dials.try_send(job.clone()) } else if job is .HoldShortcut { .. } { helpers.try_send(job.clone()) } else if job.changes_git() { serial.try_send(job.clone()) } else { loose.try_send(job.clone()) }
+                        let _ = if job is .Connect { .. } { dials.try_send(job.clone()) } else if job is .HoldShortcut { .. } { helpers.try_send(job.clone()) } else if job is .HoldLive { .. } { lives.try_send(job.clone()) } else if job.changes_git() { serial.try_send(job.clone()) } else { loose.try_send(job.clone()) }
                     }
                     .Host { bytes } => { let _ = h.write(std.bytes.of_str(bytes)) }
                     .Borrow { argv, cwd } => {
+                        // What the terminal still says, such as where the mouse is, would be typed into the program.
+                        if palette_heard { let _ = hear_out(mut h, mut reader) }
                         let _ = terminal.Host.close(move h)
                         let code = run_here(argv, cwd)
                         h = terminal.Host.open_options(terminal.HostOptions {})
+                        clean_up_after()
                         modes = terminal.Modes { kitty: 5, want: 1 }
                         let _ = h.apply(mut modes)
                         shape = .Default
@@ -322,6 +349,7 @@ priv fn turn_until_done(
                         terminal.redraw(mut u.canvas.grid, mut encoder)
                         u.pictures.lost()
                         u.media.lost()
+                        u.live_lost()
                         if code != 0 { u.toast(.Error, "editor exited with code $code") }
                         dirty = true
                     }
@@ -343,13 +371,15 @@ priv fn turn_until_done(
                 u.look_at_log()
                 u.report_sizes()
                 out.clear()
-                // Cells and pictures change together.
+                // Cells and pictures change together: brackets of its own around the cells would end these.
+                encoder.sync = before == "" && after == ""
                 if before != "" || after != "" { out.push_str("\u{1b}[?2026h$before") }
                 let _ = terminal.diff(mut u.canvas.grid, mut encoder, mut out)
                 if before != "" || after != "" { out.push_str("$after\u{1b}[?2026l") }
                 if out.len() > 0 { let _ = h.write(out.view_of()) }
                 let pictures = u.media.changes(u.modal_focus() && !(u.app.modal.kind is .Captures | .Recording) || u.app.modal.kind is .Help)
                 if pictures != "" { let _ = h.write(std.bytes.of_str(pictures)) }
+                u.live_drawn()
                 let want = u.cursor_shape()
                 if want != shape { let _ = h.set_cursor_shape(want); shape = want }
             }
@@ -364,6 +394,7 @@ priv fn turn_until_done(
 
         let due = u.next_due(wire)
         if settle_at is .Some(t) { due = std.num.min(due, t) }
+        if keys_by is .Some(t) { due = std.num.min(due, t) }
         if !palette_heard && palette_by > u.now { due = std.num.min(due, palette_by) }
         if dirty { due = std.num.min(due, if hurry { u.now } else { drawn_at + FRAME_MS }) }
         if u.media.parcels.len() > 0 { due = u.now }
@@ -375,7 +406,7 @@ priv fn turn_until_done(
         if ready < 0 && ready != 0 - std.os.EINTR { ending = .Some(.Quit); break }
         if ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED) != 0 {
             u.fit(h.size())
-            if ready & terminal.WAIT_RESUMED != 0 { terminal.redraw(mut u.canvas.grid, mut encoder); u.pictures.lost(); u.media.lost() }
+            if ready & terminal.WAIT_RESUMED != 0 { terminal.redraw(mut u.canvas.grid, mut encoder); u.pictures.lost(); u.media.lost(); u.live_lost() }
             dirty = true
             hurry = true
         }
@@ -384,12 +415,29 @@ priv fn turn_until_done(
             if n < 0 { ending = .Some(.Quit); break }
             for i in reader.feed(buffer[0..n.to_u64()]) {
                 match i {
-                    .Report { raw } => if u.hear_host(raw) { palette_heard = true },
+                    .Report { raw } => {
+                        let was = u.media.cell
+                        if u.hear_host(raw) { palette_heard = true }
+                        if u.media.cell != was { dirty = true }
+                    }
                     .Resize { .. } => { u.fit(h.size()); dirty = true; hurry = true }
-                    _ => { u.on_input(i); dirty = true; hurry = true; typed_at = u.now; echoes = ECHOES }
+                    _ => {
+                        if i is .Mouse { mouse } && u.is_same_cell(u.in_cells(mouse)) { continue }
+                        let quiet = u.is_for_page(i)
+                        u.on_input(i)
+                        if !quiet { dirty = true; hurry = true; typed_at = u.now; echoes = ECHOES }
+                    }
                 }
             }
             settle_at = if reader.is_waiting() { .Some(u.now + ESCAPE_MS) } else { .None }
+            give_up = false
+        }
+        // Only once there is nothing left to read: a busy moment is no reason to take half an answer for a key.
+        if ready & terminal.WAIT_INPUT == 0 && settle_at is .Some(t) && u.now >= t {
+            if give_up { reader.give_up() } else { for i in reader.settle() { u.on_input(i) } }
+            settle_at = if !give_up && reader.is_waiting() { .Some(u.now + BROKEN_MS) } else { .None }
+            give_up = settle_at is .Some(_)
+            dirty = true
         }
         if ready & terminal.WAIT_EXTRA != 0 && u.hear_daemon(mut wire) {
             dirty = true
@@ -400,8 +448,8 @@ priv fn turn_until_done(
             match move answers.try_recv() {
                 .Ok(a) => {
                     // The folder of captures is looked at all day long, mostly for nothing.
-                    let news = !(a is .Captures { seen, .. } && seen.found is .None)
-                    if a is .Drawn { .. } { hurry = true }
+                    let news = !(a is .Captures { seen, .. } && seen.found is .None) && !(a is .Live { said } && (said.what == "slide" || said.what == "cursor"))
+                    if a is .Drawn { .. } || a is .Live { said } && said.what == "frame" { hurry = true }
                     u.take_or_connect(mut wire, move a)
                     if news { dirty = true }
                 }
@@ -414,8 +462,28 @@ priv fn turn_until_done(
     aimux.usage.Watch.stop(move watch)
     if wire.client.take() is .Some(c) { aimux.ipc.Client.close(move c) }
     let _ = h.write(std.bytes.of_str(u.picture_leftovers()))
+    if palette_heard { let _ = hear_out(mut h, mut reader) }
     let _ = terminal.Host.close(move h)
     ending ?? .Quit
+}
+
+/// What the terminal is told however this process ends, a crash included, before the modes the package knows of: the
+/// mouse is silent and counts in cells, the pointer is its own, and no picture is left.
+const LAST_WORDS: str = "\u{1b}[?1003l\u{1b}[?1016l\u{1b}]22;default\u{1b}\\\u{1b}_Ga=d,d=A,q=2;\u{1b}\\"
+
+priv fn clean_up_after() needs { std.os.Libc } { let _ = std.os.term_exit_step_for(1, 1, std.bytes.of_str(""), std.bytes.of_str(LAST_WORDS)) }
+
+/// Reads what the terminal still says, such as that it has read a picture, or the shell would get it. It answers in order,
+/// so the answer to one more question is the last.
+priv fn hear_out(mut h: terminal.Host, mut reader: aimux.input.Reader) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let _ = h.write(std.bytes.of_str("\u{1b}[?1003l\u{1b}[?1004l\u{1b}[c"))
+    let buffer: [u8; 4096] = [0; 4096]
+    let by = std.perf.now_ns() + 300000000
+    loop {
+        let n = h.read(by, mut buffer)
+        if n <= 0 { return }
+        for i in reader.feed(buffer[0..n.to_u64()]) { if i is .Report { raw } && raw.starts_with("\u{1b}[?") && raw.ends_with("c") { return } }
+    }
 }
 
 const FAR: i64 = 9000000000000000000
@@ -429,7 +497,10 @@ priv fn Ui.take_todo(mut u: Ui) -> Vec<Todo> {
 /// Follows the terminal's size.
 priv fn Ui.fit(mut u: Ui, s: terminal.Winsize) {
     if s.ws_xpixel > 0 && s.ws_ypixel > 0 && s.ws_col > 0 && s.ws_row > 0 {
-        u.media.cell = (s.ws_xpixel.to_f64() / s.ws_col.to_f64(), s.ws_ypixel.to_f64() / s.ws_row.to_f64())
+        u.window = s
+        u.measure_cell()
+        // Another font makes other cells.
+        u.todo.push(.Host { bytes: "\u{1b}[16t" })
     }
     let cols = std.num.max(1, s.ws_col.to_u64())
     let rows = std.num.max(1, s.ws_row.to_u64())
@@ -439,18 +510,46 @@ priv fn Ui.fit(mut u: Ui, s: terminal.Winsize) {
     u.pictures.moved = true
 }
 
+/// Some terminals count the strip that no cell fits in with the window, which makes each cell look a little larger
+/// than it is, and every picture a little squeezed. What they say of a cell itself is right, once it fits the window.
+fn Ui.measure_cell(mut u: Ui) {
+    let (w, h) = (u.window.ws_xpixel.to_f64(), u.window.ws_ypixel.to_f64())
+    let (cols, rows) = (u.window.ws_col.to_f64(), u.window.ws_row.to_f64())
+    if w <= 0.0 || h <= 0.0 || cols <= 0.0 || rows <= 0.0 { return }
+    let (cw, ch) = u.cell_said
+    let fits = cw > 0.0 && ch > 0.0 && cols * cw <= w && rows * ch <= h && w - cols * cw < cw * 3.0 && h - rows * ch < ch * 3.0
+    u.media.cell = if fits { (cw, ch) } else { (w / cols, h / rows) }
+}
+
+/// Takes `ESC [ 6 ; height ; width t`.
+fn Ui.hear_cell(mut u: Ui, raw: str) {
+    if !raw.starts_with("\u{1b}[6;") || !raw.ends_with("t") { return }
+    let said = raw[4..raw.len() - 1].clone()
+    let n = said.split(";")
+    if n.len() != 2 { return }
+    u.cell_said = ((std.num.parse_i64(n[1]) ?? 0).to_f64(), (std.num.parse_i64(n[0]) ?? 0).to_f64())
+    u.measure_cell()
+}
+
 fn Ui.on_input(mut u: Ui, i: aimux.input.Input) needs { Local } {
     match i {
         .Key { key } => u.on_key(key),
-        .Mouse { mouse } => u.on_mouse(mouse),
+        .Mouse { mouse } => {
+            let m = u.in_cells(mouse)
+            if m.x >= 0 && m.y >= 0 { u.on_mouse(m) }
+        }
         .Paste { text } => u.on_paste(text),
         .Focus { .. } | .Resize { .. } | .Report { .. } => {}
     }
 }
 
 /// Takes an answer about the terminal's colours. Whether it was the last one.
-priv fn Ui.hear_host(mut u: Ui, raw: str) -> bool {
+fn Ui.hear_host(mut u: Ui, raw: str) -> bool {
+    if raw == aimux.input.OLD_MOUSE { u.mend_mouse(); return false }
     u.pictures.hear(raw)
+    u.hear_live_picture(raw)
+    u.hear_cell(raw)
+    u.hear_fine(raw)
     if !raw.starts_with("\u{1b}]") { return false }
     let end = raw.len() - if raw.ends_with("\u{07}") { 1 } else { 2 }
     let text = raw[2..end].clone()
@@ -488,6 +587,9 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     u.look_at_git()
     u.look_for_captures()
     u.bring_elements()
+    u.tend_live()
+    u.tend_pointer()
+    u.flush_live()
     u.tend_shortcut()
     if u.tend_runs() { changed = true }
     u.forget_unseen()
@@ -502,7 +604,8 @@ priv fn Ui.tick(mut u: Ui, mut wire: Wire) -> bool needs { Local, Wires } {
     if u.attached && !u.app.focus.is_view() {
         if u.told_active != u.app.active {
             u.told_active = u.app.active.clone()
-            u.send(.SetActiveTab { tab: u.app.active.clone() })
+            // The daemon does not know of a page.
+            u.send(.SetActiveTab { tab: if u.app.active_at() is .Some(i) && u.app.tabs[i].site is .Some(_) { .None } else { u.app.active.clone() } })
         }
         // A tab without a process starts when it is looked at.
         if u.app.active_at() is .Some(i) && u.app.tabs[i].asleep { u.restart_tab(u.app.tabs[i].id.clone()); changed = true }
@@ -522,6 +625,7 @@ priv fn Ui.next_due(u: Ui, wire: Wire) -> i64 {
     if u.save_at is .Some(t) { due = std.num.min(due, t) }
     if u.suggest_at is .Some(t) { due = std.num.min(due, t) }
     due = std.num.min(due, std.num.min(u.git_due(), std.num.min(u.share_due(), u.shortcut_due())))
+    due = std.num.min(due, u.live_due())
     for r in u.runs { if r.phase is .Stopping { due = std.num.min(due, r.since + STOP_MS) } }
     if u.arriving.len() > 0 { due = std.num.min(due, u.now + 100) }
     for w in u.waits { due = std.num.min(due, w.at) }
@@ -699,6 +803,8 @@ priv fn Ui.take_or_connect(mut u: Ui, mut wire: Wire, move a: Answer) needs { Lo
             wire.client = .Some(move client)
             u.attach_at = .Some(u.now)
         }
+        .Live { said } => u.hear_live(move said),
+        .LiveEnded => u.hear_live_end(),
         .Stats { data } => u.hear_stats(move data),
         .Sprites { all } => u.hear_sprites(move all),
         .Outdated => {

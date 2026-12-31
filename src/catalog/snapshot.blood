@@ -60,8 +60,16 @@ pub fn prune_workspace(snapshot: std.json.Value, workspace: str) -> std.json.Val
         ids.push(aimux.json.get_text(t, "id") ?? "")
         kept.push(t.clone())
     }
+    let pages: Vec<std.json.Value> = []
+    let own = aimux.json.items(aimux.json.get(snapshot, "browserTabs"))
+    for t in own {
+        if (aimux.json.get_text(t, "workspaceId") ?? "") == workspace { continue }
+        ids.push(aimux.json.get_text(t, "id") ?? "")
+        pages.push(t.clone())
+    }
     let out = snapshot.clone()
-    if kept.len() == tabs.len() { return out }
+    if kept.len() == tabs.len() && pages.len() == own.len() { return out }
+    if own.len() > 0 { aimux.json.set(mut out, "browserTabs", aimux.json.list(move pages)) }
     let trees = aimux.json.get(snapshot, "layoutTrees")
     if trees.is_object() {
         let left = aimux.json.obj()

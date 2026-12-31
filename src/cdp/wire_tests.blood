@@ -1,0 +1,23 @@
+/// What goes over the pipe to a browser.
+namespace aimux.cdp
+
+test "messages end with a zero and may come in pieces" {
+    let i = Inbox.new()
+    i.bytes.push_str("{\"id\":1}\u{0}{\"id\"")
+    assert i.next() is .Some(v) && aimux.json.get_num(v, "id") == .Some(1.0)
+    assert i.next() is .None
+    i.bytes.push_str(":2}\u{0}")
+    assert i.next() is .Some(v) && aimux.json.get_num(v, "id") == .Some(2.0)
+    assert i.next() is .None
+}
+
+test "a question names its page only when it has one" {
+    assert std.text.from_utf8_lossy(question(7, "", "Browser.close", "{}")) == "{\"id\":7,\"method\":\"Browser.close\",\"params\":{}}\u{0}"
+    assert std.text.from_utf8_lossy(question(8, "s", "Page.enable", "{}")).contains("\"sessionId\":\"s\"")
+}
+
+test "a page that asks is told no, and may be left" {
+    let asks = std.json.Value.parse("{\"params\":{\"type\":\"confirm\",\"message\":\"Sure?\"}}")?
+    let leaves = std.json.Value.parse("{\"params\":{\"type\":\"beforeunload\"}}")?
+    assert dismissal(asks).contains("false") && dismissal(leaves).contains("true")
+}

@@ -150,3 +150,131 @@ test "snippets fill in their variables" {
     assert expand("foo", [], now).1 == 3
     assert asks_for("hi {{ clipboard }}", "clipboard") && !asks_for("hi", "clipboard") && asks_for("{{date:YYYY}}", "date")
 }
+
+/// What a terminal says while a page is on screen: pictures read, modes, sizes, the mouse to the pixel, keys.
+const SAID: str = "\x1b[?5u\x1b_Gi=3145731;OK\x1b\\\x1b_Gi=2;ENOENT:no such file\x1b\\\x1b[?1016;1$$y\x1b[<35;1012;655M\x1b[<65;1012;655M\x1b[<0;7;8m\x1b[6;34;16t\x1b[=48;50;170;1700;2720t\x1b]22;1\x1b\\\x1b]11;rgb:28/2c/34\x07\x1b[I\x1b[97;1u\x1b[?1016;2$$y\x1b[1;5D"
+
+test "what the terminal says is never taken for keys, wherever it is cut" {
+    let whole = read(SAID)
+    let keys: Vec<str> = []
+    for i in whole { if i is .Key { key } { keys.push(key.chord.clone()) } }
+    assert keys == ["a", "C-left"]
+    for at in 1..SAID.len() {
+        let r = Reader.new()
+        // It says first how it writes keys.
+        let all = r.feed("\x1b[?5u"[0..5])
+        all.clear()
+        for i in r.feed(SAID[0..at]) { all.push(i.clone()) }
+        // The rest takes its time.
+        for i in r.settle() { all.push(i.clone()) }
+        for i in r.feed(SAID[at..SAID.len()]) { all.push(i.clone()) }
+        for i in r.settle() { all.push(i.clone()) }
+        assert all == whole
+    }
+}
+
+test "an answer cut at the very start is no key, and Esc is one where the terminal says nothing" {
+    let r = Reader.new()
+    r.ask()
+    let all = r.feed("\u{1b}")
+    for i in r.settle() { all.push(i.clone()) }
+    for i in r.feed("[?2031;2$$y") { all.push(i.clone()) }
+    assert all == [.Report { raw: "\u{1b}[?2031;2$$y" }]
+    r.feed("\u{1b}")
+    assert r.settle().len() == 0 && r.is_waiting()
+    r.no_answer()
+    let all = r.settle()
+    assert all.len() == 1 && all[0] is .Key { key } && key.chord == "escape"
+    // It said that it does: that stays.
+    r.ask()
+    r.feed("\u{1b}[?5u")
+    r.no_answer()
+    r.feed("\u{1b}")
+    assert r.settle().len() == 0
+}
+
+test "whatever comes in pieces, nothing breaks" {
+    let tail = "\u{1b}[\u{1b}O\u{1b}\u{1b}[M\u{1b}[<\u{1b}[<;;M\u{1b}[<9;M\u{1b}[?u\u{1b}]\u{1b}_\u{1b}[;u\u{1b}[~\u{1b}[200~é\u{1b}[201~\u{1b}[I"
+    for said in [SAID, tail, "\u{1b}[", "\u{1b}O", "\u{1b}[<"] {
+        for at in 0..said.len() + 1 {
+            for more in at..said.len() + 1 {
+                if !said.is_char_boundary(at) || !said.is_char_boundary(more) { continue }
+                let r = Reader.new()
+                r.feed(said[0..at])
+                r.settle()
+                r.feed(said[at..more])
+                r.settle()
+                r.give_up()
+                r.feed(said[more..said.len()])
+                r.settle()
+                assert !r.is_waiting() || r.settle().len() == 0
+            }
+        }
+    }
+    // A terminal of the old kind: Alt with a bracket is a key.
+    let r = Reader.new()
+    r.feed("\u{1b}[")
+    let all = r.settle()
+    assert all.len() == 1 && all[0] is .Key { key } && key.raw == "\u{1b}["
+}
+
+/// Reads bytes that arrive in two pieces, with a pause between them.
+priv fn in_two(b: [u8], at: u64) -> Vec<Input> {
+    let r = Reader.new()
+    r.feed(std.bytes.of_str("\u{1b}[?5u"))
+    let all = r.feed(b[0..at])
+    for i in r.settle() { all.push(i.clone()) }
+    for i in r.feed(b[at..b.len()]) { all.push(i.clone()) }
+    for i in r.settle() { all.push(i.clone()) }
+    all
+}
+
+test "the mouse in the oldest form is never typed, whatever its bytes and wherever it is cut" {
+    let old: Input = .Report { raw: OLD_MOUSE }
+    let key: Input = .Key { key: Key { chord: "a", text: "a", raw: "a" } }
+    for byte in 0..256 {
+        if byte == 0x1b { continue }
+        for place in 3..6 {
+            let b: Vec<u8> = [0x1b, '[', 'M', 'C', 0xc3, 0xa9, 'a']
+            b[place] = byte.to_u8()
+            for at in 0..b.len() + 1 { assert in_two(b, at) == [old.clone(), key.clone()] }
+        }
+    }
+    // One after the other, one broken off, and those that write numbers.
+    assert read("\x1b[MCYt\x1b[MCYu\x1b[M C\x1b[M#Yua") == [old.clone(), old.clone(), old.clone(), old.clone(), key.clone()]
+    let said = std.bytes.of_str("\x1b[67;89;116Ma")
+    for at in 0..said.len() + 1 { assert in_two(said, at) == [old.clone(), key.clone()] }
+}
+
+test "what looks like a mouse in pasted text is text, and a byte that is no character is nothing" {
+    assert read("\x1b[200~\x1b[MCYt é\x1b[201~") == [.Paste { text: "\x1b[MCYt é" }]
+    let odd: Vec<u8> = ['a', 0xff, 0x80, 0xc3, 'b', 0xe2, 0x82, 'c', 0xe2, 0x82, 0xac]
+    for at in 0..odd.len() + 1 {
+        let typed = ""
+        for i in in_two(odd, at) { if i is .Key { key } { typed = "$typed${key.text}" } }
+        assert typed == "abc€"
+    }
+}
+
+test "the end of an answer that was given up is no text either, and what is typed instead is" {
+    for said in ["\x1b[?1016;2$$y", "\x1b[<35;101;65M", "\x1b]11;rgb:28/2c/34\x07", "\x1b_Gi=2;OK\x1b\\", "\x1b[?5u"] {
+        for at in 3..said.len() {
+            let r = Reader.new()
+            r.feed(said[0..at])
+            r.settle()
+            r.give_up()
+            for i in r.feed(said[at..said.len()]) { assert !(i is .Key { .. }) }
+            r.feed(said[0..at])
+            r.settle()
+            r.give_up()
+            assert !r.is_waiting()
+            let all = r.feed("ab")
+            assert all.len() == 2 && all[0] is .Key { key } && key.text == "a"
+        }
+    }
+}
+
+test "a key of the keypad reaches a program as what it stands for, and one without a meaning not at all" {
+    assert sent("\x1b[57414u\x1b[57400u\x1b[57417u") == "\r1\x1b[D"
+    assert sent("\x1b[57441;2u") == "(none)"
+}

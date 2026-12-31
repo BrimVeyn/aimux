@@ -80,6 +80,8 @@ pub enum Job {
     TakePage { tab: str, program: str, url: str, sizes: Vec<aimux.captures.Size> },
     /// Has a helper hold the shortcut; with an empty one, lets go of the helper that ended. See `serve_shortcut`.
     HoldShortcut { chord: str },
+    /// Runs the helper that has the browsers of the live pages. See `serve_live`.
+    HoldLive { extension: str },
     /// Shows a notification of the system.
     Notify { title: str, text: str },
     /// Sees whether the folder of captures has moved on since `stamp`.
@@ -132,6 +134,8 @@ pub enum Answer {
     ShortcutHelper { chord: str, pid: u64 },
     Shortcut { chord: str, line: str },
     ShortcutEnded { chord: str },
+    Live { said: aimux.live.Said },
+    LiveEnded,
     Captures { setting: str, seen: Seen },
     Gallery { own: Vec<aimux.captures.Capture>, seen: Seen },
     Ready { tab: str, pictures: Vec<str>, replaces: Vec<u64>, text: str, problems: Vec<str> },
@@ -153,8 +157,8 @@ pub fn Job.changes_git(j: Job) -> bool {
 /// `stopped` holds the number of the last recording nobody waits for any more.
 pub fn work(job: Job, stopped: std.sync.Atomic<u64>, tell: (move Answer) -> ()) -> Answer needs { aimux.paths.Posix, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.tasks.Tasks, std.sys.Unix, std.sys.Net } {
     match job {
-        // Others have these; see `dial` and `serve_shortcut`.
-        .Connect { .. } | .HoldShortcut { .. } => .Nothing,
+        // Others have these; see `dial`, `serve_shortcut` and `serve_live`.
+        .Connect { .. } | .HoldShortcut { .. } | .HoldLive { .. } => .Nothing,
         .Git { path, about, request } => .Git { path: path.clone(), about: about.clone(), said: aimux.git.answer(request) },
         .Draw { name, source } => .Drawn { name: name.clone(), drawing: draw_source(source) },
         .ReadPdf { key, before, after } => .Pages { pages: compare_pdf(key, before, after, { p => tell(.Pages { pages: p.clone() }) }) },

@@ -173,7 +173,7 @@ fn Pictures.disconnected(mut p: Pictures) {
     p.served = false
 }
 
-priv fn Pictures.find(p: Pictures, key: str) -> Option<u64> { p.held.find_index { h => h.key == key } }
+fn Pictures.find(p: Pictures, key: str) -> Option<u64> { p.held.find_index { h => h.key == key } }
 
 // Aimux's own ------------------------------------------------------------------------------------
 
@@ -296,11 +296,17 @@ fn overlap(a: aimux.state.Rect, b: aimux.state.Rect) -> aimux.state.Rect {
 }
 
 /// Gives it an id in the terminal, for the upload that comes with this frame.
-priv fn Pictures.name(mut p: Pictures, i: u64) {
+fn Pictures.name(mut p: Pictures, i: u64) {
     if p.held[i].id > 0 { return }
-    p.held[i].id = FIRST_PANE_PICTURE + 1 + p.sent % PANE_PICTURES
-    p.sent += 1
+    p.held[i].id = p.spare_id()
     p.fresh.push(p.held[i].id)
+}
+
+/// An id for a picture in the terminal.
+fn Pictures.spare_id(mut p: Pictures) -> u64 {
+    let id = FIRST_PANE_PICTURE + 1 + p.sent % PANE_PICTURES
+    p.sent += 1
+    id
 }
 
 /// Marks the blank cells and remembers the others.
@@ -331,7 +337,7 @@ fn Pictures.begin(mut p: Pictures) {
 
 /// The frame is drawn: the escapes to send before its cells, and those to send after.
 fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
-    if u.pictures.held.len() == 0 && u.pictures.placed.len() == 0 && u.pictures.gone.len() == 0 { return ("", "") }
+    if u.pictures.held.len() == 0 && u.pictures.placed.len() == 0 && u.pictures.gone.len() == 0 && !u.live.pages.any({ p => p.sheet.lies.len() > 0 }) { return ("", "") }
     let pieces: Vec<Piece> = []
     for l in u.pictures.laid {
         let id = u.pictures.held[l.at].id
@@ -356,6 +362,8 @@ fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
     for id in std.mem.take(mut u.pictures.fresh) {
         for h in u.pictures.held {
             if h.id != id { continue }
+            // It says when it has read it.
+            if h.format == "file" || h.format == "shared" { before.push_str("\u{1b}_Ga=t,t=${if h.format == "file" { "t" } else { "s" }},f=32,s=${h.width},v=${h.height},i=$id;${h.data}\u{1b}\\"); continue }
             let raw = if h.format == "rgb" { "f=24" } else { "f=32" }
             let format = if h.format == "png" { "f=100" } else { "$raw,s=${h.width},v=${h.height}" }
             let then = if h.rows > 0 { "\u{1b}_Ga=p,U=1,i=$id,c=${h.cols},r=${h.rows},q=2;\u{1b}\\" } else { "" }
@@ -373,15 +381,25 @@ fn Ui.settle_pictures(mut u: Ui) -> (str, str) {
         if old is .Some(o) && !(new is .Some(n) && n.id == o.id) { after.push_str("\u{1b}_Ga=d,d=i,i=${o.id},p=${i + 1},q=2;\u{1b}\\") }
         if new is .Some(n) {
             after.push_str("\u{1b}7\u{1b}[${n.area.y + 1};${n.area.x + 1}H")
-            after.push_str("\u{1b}_Ga=p,i=${n.id},p=${i + 1},x=${n.x},y=${n.y},w=${n.w},h=${n.h},c=${n.area.w},r=${n.area.h},z=${n.z},C=1,q=2;\u{1b}\\\u{1b}8")
+            after.push_str("\u{1b}_Ga=p,i=${n.id},p=${i + 1},x=${n.x},y=${n.y},w=${n.w},h=${n.h}${u.spread(n)},z=${n.z},C=1,q=2;\u{1b}\\\u{1b}8")
         }
     }
     u.pictures.placed = move pieces
+    after.push_str(u.all_parts())
     u.pictures.moved = false
     (before.finish(), after.finish())
 }
 
 /// The part of the picture that belongs on the cells `a`.
+priv fn off_by(cells: i64, cell: f64, size: u32) -> f64 { std.f64.abs(cells.to_f64() * cell - size.to_f64()) }
+
+/// The cells a piece is spread over. One that has their size already is shown as it is, to the pixel.
+priv fn Ui.spread(u: Ui, p: Piece) -> str {
+    let (cw, ch) = u.media.cell
+    if u.cell_said == u.media.cell && off_by(p.area.w, cw, p.w) < cw / 2.0 && off_by(p.area.h, ch, p.h) < ch / 2.0 { return "" }
+    ",c=${p.area.w},r=${p.area.h}"
+}
+
 fn piece(l: Spread, id: u64, a: aimux.state.Rect) -> Piece {
     let out = Piece { id, area: a, x: 0, y: 0, w: 1, h: 1, z: 0 }
     if l.shown.part is .Pixels { x, y, w, h, z } {
@@ -440,7 +458,7 @@ fn Canvas.left_of(c: Canvas, l: Spread) -> Vec<aimux.state.Rect> {
 
 // Letting go -------------------------------------------------------------------------------------
 
-priv fn Pictures.drop_where(mut p: Pictures, out: (Held) -> bool) {
+fn Pictures.drop_where(mut p: Pictures, out: (Held) -> bool) {
     for h in p.held { if h.id > 0 && out(h) { p.gone.push(h.id) } }
     p.held.retain { h => !out(h) }
 }
@@ -477,6 +495,7 @@ fn Pictures.lost(mut p: Pictures) {
 /// Takes all of aimux's pictures out of the terminal.
 fn Ui.picture_leftovers(u: Ui) -> str {
     let out = std.text.Builder.new()
+    out.push_str(u.live_leftovers())
     let ids: Vec<u64> = u.media.gone.clone()
     for id in u.pictures.gone { ids.push(id) }
     for h in u.pictures.held { if h.id > 0 { ids.push(h.id) } }

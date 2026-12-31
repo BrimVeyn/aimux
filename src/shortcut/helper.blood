@@ -16,10 +16,14 @@ namespace aimux.shortcut
 
 /// An `EventTypeSpec`.
 @repr(C) @derive(Copy)
-priv struct EventType { class: u32, kind: u32 }
+struct EventType { class: u32, kind: u32 }
 
 @repr(C) @derive(Copy)
-priv struct Word { v: u64 }
+struct Word { v: u64 }
+
+/// A `CVTimeStamp`.
+@repr(C) @derive(Copy)
+struct Beat { version: u32, scale: i32, video: i64, host: u64, rate: f64, period: i64, a: u64, b: u64, c: u64, flags: u64, d: u64 }
 
 @repr(C) @derive(Copy)
 priv struct Half { v: u32 }
@@ -63,6 +67,28 @@ pub shareable extern service Mac {
     @target(os: "macos")
     @indirect fn send(fp: u64, event: u64, target: u64) -> i32;
     @target(os: "macos")
+    fn poke(to: u64, from: Word, n: u64) -> u64 = "memcpy";
+    @target(os: "macos")
+    @c_symbol("aimux_scrolled")
+    fn on_scroll() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    /// Of a function that gives back what it was given: the address of ours.
+    @target(os: "macos")
+    @indirect fn address(fp: u64, ours: std.ffi.CFn<fn(u64, u64) -> i32>) -> u64;
+    @target(os: "macos")
+    @indirect fn find(fp: u64, name: std.ffi.CStr) -> u64;
+    @target(os: "macos")
+    @indirect fn ask(fp: u64, object: u64, what: u64, with: u64, and: u64) -> u64;
+    @target(os: "macos")
+    @indirect fn rate(fp: u64) -> f64;
+    @target(os: "macos")
+    @indirect fn link(fp: u64, display: u32, mut out: Word) -> i32;
+    @target(os: "macos")
+    @indirect fn on_beat(fp: u64, link: u64, call: u64, data: u64) -> i32;
+    @target(os: "macos")
+    @indirect fn at_beat(fp: u64, link: u64, from: Beat, mut out: Beat) -> i32;
+    @target(os: "macos")
+    @indirect fn beat(fp: u64, link: u64, mut out: Beat) -> i32;
+    @target(os: "macos")
     @indirect fn translate(
         fp: u64, layout: u64, code: u16, action: u16, modifiers: u32, keyboard: u32, options: u32, mut dead: Half, most: u64, mut n: Word, mut out: Word,
     ) -> i32;
@@ -76,13 +102,13 @@ priv fn on_press(_next: u64, _event: u64, _data: u64) -> i32 {
     0
 }
 
-priv const CARBON: str = "/System/Library/Frameworks/Carbon.framework/Carbon"
+const CARBON: str = "/System/Library/Frameworks/Carbon.framework/Carbon"
 /// `keyb` and `kEventHotKeyPressed`.
 priv const PRESS: EventType = EventType { class: 1801812322, kind: 5 }
 /// How often it looks whether the user has changed keyboards, or what is in the way.
 priv const LOOK_S: f64 = 5.0
 priv const UTF8: u32 = 134217984
-priv const TIMED_OUT: i32 = -9875
+const TIMED_OUT: i32 = -9875
 
 pub fn run_helper(combination: str) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.os.Libc, aimux.paths.Posix, Mac } {
     let chord = match Chord.parse(combination) {
@@ -102,7 +128,7 @@ pub fn run_helper(combination: str) -> u8 needs { std.sys.Stdio, std.sys.Env, st
     1
 }
 
-priv fn tell(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+fn tell(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
 /// Two aimux would both take the capture: macOS gives a combination to everybody who asks. The first
 /// has it, and the next one waits here for its end.
@@ -163,7 +189,7 @@ priv fn hold(chord: Chord) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, aimux
 }
 
 /// Where Carbon has `name`; 0 when it does not.
-priv fn sym(carbon: u64, name: str) -> u64 needs { Mac } {
+fn sym(carbon: u64, name: str) -> u64 needs { Mac } {
     provide { std.mem.Arena } { if (try std.ffi.CStr.from_str(name)) is .Ok(c) { Mac.dlsym(carbon, c) } else { 0 } }
 }
 

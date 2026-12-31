@@ -1,0 +1,96 @@
+/// Browser tabs: tabs with a page where the others have a program. The page itself is `live.blood`'s, as the one beside
+/// the panes is; here is how one is opened and where to.
+namespace aimux.ui
+
+/// A line of the list a new one is chosen from.
+struct PageChoice {
+    pub address: str,
+    pub title: str,
+}
+
+/// Asks where to, with the servers that run. `split` puts it beside the active pane.
+fn Ui.open_new_page(mut u: Ui, split: Option<aimux.state.Axis>) {
+    if u.app.project_at() is .None { u.toast(.Error, "Open a project first — <C-g>"); return }
+    if u.no_live() is .Some(why) { u.app.close_modal(); u.toast(.Warning, why); return }
+    let m = aimux.state.list_modal(.NewPage)
+    if split is .Some(axis) { m.stage = "split"; m.axis = axis }
+    u.app.open_modal(move m)
+    u.app.modal.count = u.page_choices().len()
+}
+
+/// The servers of this workspace, then the others', and what is typed when it is an address. What looks like one goes
+/// first, unless a server is just that.
+fn Ui.page_choices(u: Ui) -> Vec<PageChoice> {
+    let typed = u.app.modal.text().trim().clone()
+    let here = (u.app.active_workspace().map { move w => w.id.clone() }) ?? ""
+    let url = aimux.captures.page_address(typed)
+    let own: Vec<PageChoice> = []
+    let others: Vec<PageChoice> = []
+    let exact: Vec<PageChoice> = []
+    for s in u.servers {
+        if !s.speaks.is_web() { continue }
+        let mine = s.workspace == .Some(here.clone())
+        let place = if s.workspace is .Some(w) && u.app.find_workspace(w) is .Some((_, x)) { x.name.clone() } else { "" }
+        let one = PageChoice { address: s.address.clone(), title: if mine || place == "" { s.title.clone() } else { "${s.title} · $place" } }
+        if url is .Some(a) && same_place(a, s.address) { exact.push(move one); continue }
+        if !aimux.state.has_text("${one.address} ${one.title}", typed) { continue }
+        if mine { own.push(move one) } else { others.push(move one) }
+    }
+    let out = move exact
+    let open: Vec<PageChoice> = []
+    if url is .Some(a) && out.len() == 0 { open.push(PageChoice { address: a.clone(), title: "" }) }
+    let plain = typed.contains(".") || typed.contains(":") || typed.contains("/") || (std.num.parse_u64(typed) ?? 0) > 0
+    if plain { for c in open { out.push(c.clone()) } }
+    for c in own { out.push(c.clone()) }
+    for c in others { out.push(c.clone()) }
+    if !plain { for c in open { out.push(c.clone()) } }
+    out
+}
+
+priv fn same_place(a: str, b: str) -> bool {
+    let (x, y) = (if a.ends_with("/") { a.clone() } else { "$a/" }, if b.ends_with("/") { b.clone() } else { "$b/" })
+    x == y
+}
+
+fn Ui.new_page_lines(mut u: Ui) -> Vec<Line> {
+    let p = u.palette()
+    let all = u.page_choices()
+    u.app.modal.count = all.len()
+    let none = !(u.servers.any { s => s.speaks.is_web() })
+    let out: Vec<Line> = [line("New browser tab", p.text), blank(), line(if none { "Address: no server runs now" } else { "Address, or a server below" }, p.muted)]
+    for l in text_box(p, u.app.modal.fields[0], true, "", 1, LARGE - 4) { out.push(l.clone()) }
+    out.push(blank())
+    let list = List {}
+    for i in 0..all.len() {
+        let active = i == u.app.modal.selected
+        list.add(active, item(p, i, active, ItemText { title: [bit(cut(all[i].address, LARGE - 30), p.text)], right: [bit(cut(all[i].title, 24), p.muted)] }))
+    }
+    if all.len() == 0 && u.app.modal.text().trim() != "" { list.lines.push(line("That is no web address", p.muted)) }
+    // It does not jump at each letter.
+    let rows = std.num.clamp(list.lines.len().to_i64(), 4, std.num.max(4, u.canvas.rows() * 6 / 10 - 8))
+    for l in u.window(list, rows) { out.push(l.clone()) }
+    out
+}
+
+/// Opens the one selected.
+fn Ui.confirm_new_page(mut u: Ui) needs { Local } {
+    let .Some(chosen) = u.page_choices().get_cloned(u.app.modal.selected) else { return }
+    let split: Option<aimux.state.Axis> = if u.app.modal.stage == "split" { .Some(u.app.modal.axis) } else { .None }
+    u.app.close_modal()
+    u.open_page_tab(chosen.address, "", split, u.app.active_workspace().map({ move w => w.id.clone() }))
+}
+
+/// Opens a tab on a page and has the keys go there.
+fn Ui.open_page_tab(mut u: Ui, address: str, size: str, split: Option<aimux.state.Axis>, workspace: Option<str>) needs { std.sys.Clock, std.sys.Random } {
+    if u.app.project_at() is .None { return }
+    if u.no_live() is .Some(why) { u.toast(.Warning, why); return }
+    let url = aimux.captures.page_address(address) ?? { u.toast(.Warning, "That is no web address"); return }
+    let tab = aimux.state.browser_tab(aimux.ids.prefixed("tab"), aimux.state.Site { url: url.clone(), size: size.clone() }, workspace)
+    // Until the page says what it is called.
+    tab.title = cut(short_address(url), MOST_TITLE)
+    if split is .Some(axis) && u.app.active is .Some(_) { u.app.split_pane(axis, move tab, aimux.ids.prefixed("group")) } else { u.app.add_tab(move tab) }
+    u.counters.add(aimux.usage.TABS_OPENED, 1)
+    if u.live.falls >= LIVE_FALLS { u.live.falls = 0; u.live.due = 0 }
+    u.app.focus = .Insert
+    u.save()
+}

@@ -1,0 +1,637 @@
+/// The live page as the interface sees it, with the helper's words made up.
+namespace aimux.ui
+
+priv fn a_space(id: str) -> aimux.catalog.WorkspaceRecord { aimux.catalog.WorkspaceRecord { id: id.clone(), name: id.clone(), path: "/$id", repo_root: "/r" } }
+
+/// A window of 160 by 50 on workspace w1, whose page is open and drawn by a helper.
+priv fn a_page() -> Ui needs { std.sys.Host, std.sys.Env, aimux.paths.Posix } {
+    let u = load("0")
+    u.canvas = canvas(160, 50)
+    u.pictures.answered = true
+    u.media.cell = (16.0, 34.0)
+    u.app.projects = [aimux.catalog.ProjectRecord { id: "p", name: "p", workspaces: .Some([a_space("w1"), a_space("w2")]), active_workspace_id: .Some("w1") }]
+    u.app.current = .Some("p")
+    u.live.pages = [LivePage {
+        id: "w1", workspace: "w1", project: "p", open: true, url: "http://localhost:5173/", state: .Shown, opened: true, shown: true,
+        told: LiveSize { width: 400, height: 500, scale: 2, most_w: 800, most_h: 1000 },
+    }]
+    // Never written to: what is told stays in `out`.
+    u.live.fd = 1000000
+    u
+}
+
+priv fn told(mut u: Ui) -> str {
+    let out = std.text.from_utf8_lossy(u.live.out.view_of())
+    u.live.out.clear()
+    out
+}
+
+test "a page is laid out for its room, or for the size chosen, and is never blown up" {
+    // As wide as the pane, in the screen's own pixels.
+    let here = lay_out(1120, 1598, true, "")
+    assert here.width == 560 && here.height == 799 && here.scale == 2 && here.most_w == 1120 && !here.phone
+    assert lay_out(701, 900, false, "").width == 701
+    // A phone keeps its size, with the height there is.
+    let phone = lay_out(1120, 1598, true, "390x844")
+    assert phone.width == 390 && phone.most_w == 780 && phone.height == 799 && phone.phone
+    // A desktop is made to fit.
+    let desk = lay_out(1120, 1598, true, "1440x900")
+    assert desk.width == 1440 && desk.most_w == 1120 && desk.height == 2054 && !desk.phone
+}
+
+test "the page takes half of the panes' room, and none when both would be too narrow" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        assert u.live_columns("w1", 100) == 50 && u.live_columns("w2", 100) == 0 && u.live_columns("w1", LIVE_LEAST * 2 - 1) == 0
+        let at = u.places()
+        assert at.page.w > 0 && at.page.x == at.panes.x + at.panes.w && at.page.y == 0
+        // Each workspace has its own.
+        u.app.projects[0].active_workspace_id = .Some("w2")
+        assert u.live_at() is .None && u.places().page.w == 0
+        u.live.share = .Some(0.85)
+        assert u.live_columns("w1", 100) == 100 - LIVE_LEAST
+    } }
+}
+
+test "a new picture replaces the one before, and goes to the terminal as a file" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "file", left: "16 800 1000 /tmp/1.png" })
+        u.pictures.begin()
+        u.draw_live(0, u.places().page)
+        let (before, after) = u.settle_pictures()
+        assert before.contains("a=t,t=t,f=32,s=800,v=1000") && !before.contains("q=") && before.contains(std.enc.base64_str(std.bytes.of_str("/tmp/1.png").view_of(), .Standard)) && after.contains("a=p")
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 2, w: 800, h: 1000, data: "QUJD" })
+        u.pictures.begin()
+        u.draw_live(0, u.places().page)
+        let (before, after) = u.settle_pictures()
+        assert before.contains("QUJD") && (before.contains("a=d") || after.contains("a=d"))
+        assert u.pictures.held.len() == 1
+        // Closed, it has none.
+        u.close_live(0)
+        u.pictures.begin()
+        u.draw_live(0, u.places().page)
+        assert u.pictures.laid.len() == 0
+    } }
+}
+
+/// Another tab of p, in w1.
+priv fn a_browser_tab(mut u: Ui, address: str, split: Option<aimux.state.Axis>) -> str needs { std.sys.Host } {
+    u.open_page_tab(address, "", split, .Some("w1"))
+    u.app.active.clone() ?? ""
+}
+
+test "a terminal that has read a picture is what the helper hears of, once" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.way = "shared"
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-1" })
+        u.pictures.begin()
+        u.draw_live(0, u.places().page)
+        let (before, _) = u.settle_pictures()
+        assert before.contains("a=t,t=s,f=32,s=800,v=1000") && before.contains(std.enc.base64_str(std.bytes.of_str("/aimux-1").view_of(), .Standard))
+        u.live_drawn()
+        assert !told(mut u).contains("drew") && u.live.unread.len() == 1
+        let id = u.live.unread[0].0
+        u.hear_live_picture("\u{1b}_Gi=${id + 1};OK\u{1b}\\")
+        assert u.live.unread.len() == 1
+        u.hear_live_picture("\u{1b}_Gi=$id;OK\u{1b}\\")
+        let said = told(mut u)
+        assert said.contains("\"do\":\"drew\"") && said.contains("\"n\":1") && u.live.unread.len() == 0
+        // Drawn again, it is not sent again.
+        u.live_drawn()
+        assert u.live.unread.len() == 0
+    } }
+}
+
+test "pictures go by memory where the terminal reads it, then by files, then whole" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_SHARED;ENOENT\u{1b}\\")
+        assert u.live.way == ""
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_FILE;OK\u{1b}\\")
+        assert u.live.way == "file" && told(mut u).contains("\"way\":\"file\"")
+        u.live.way = ""
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_SHARED;OK\u{1b}\\")
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_FILE;OK\u{1b}\\")
+        assert u.live.way == "shared"
+        u.live.way = ""
+        u.hear_live_picture("\u{1b}_Gi=$LIVE_FILE;EBADF\u{1b}\\")
+        assert u.live.way == "inline"
+    } }
+}
+
+test "a browser tab has the whole pane, its own page and the keys, beside the page of the workspace" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.pages[0].open = false
+        let tab = a_browser_tab(mut u, "localhost:3000", .None)
+        assert u.app.tabs[0].title == "localhost:3000" && u.app.tabs[0].site == .Some(aimux.state.Site { url: "http://localhost:3000" })
+        assert u.app.focus is .Insert && u.focus_mode() == "live-page"
+        u.meet_live(0)
+        let i = u.live_named(tab) ?? { assert false; return }
+        let rooms = u.live_rooms()
+        assert rooms.len() == 1 && rooms[0].0 == i && rooms[0].1 == u.places().panes && u.live_at() == .Some(i)
+        let body = u.live_body(i)
+        assert body.w == u.places().panes.w && body.h == u.places().panes.h - 1
+        // The one beside the panes is another, and the keys go to one of them.
+        u.live.pages[0].open = true
+        assert u.live_rooms().len() == 2 && u.live_at() == .Some(i)
+        u.app.focus = .Page
+        assert u.live_at() == .Some(0)
+        // Another tab in front, or a view over it all, and it is not on screen.
+        u.app.focus = .Navigation
+        let other = a_browser_tab(mut u, "localhost:4000", .None)
+        u.meet_live(1)
+        assert u.live_rooms().any({ r => u.live.pages[r.0].id == other }) && !u.live_rooms().any({ r => r.0 == i })
+        u.app.focus = .Git
+        assert u.live_rooms().len() == 0
+    } }
+}
+
+test "a browser tab can share the screen, and goes with its tab" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.pages = []
+        let one = a_browser_tab(mut u, "localhost:3000", .None)
+        let two = a_browser_tab(mut u, "localhost:4000", .Some(.Vertical))
+        u.meet_live(0)
+        u.meet_live(1)
+        assert u.app.entries().len() == 1 && u.live_rooms().len() == 2
+        assert !u.is_orphan(0) && !u.is_orphan(1)
+        u.close_tab(two)
+        assert u.app.active == .Some(one.clone()) && !u.is_orphan(0) && u.is_orphan(1)
+        // Another project on screen does not end it; its own being gone does.
+        u.app.current = .Some("q")
+        u.app.tabs = []
+        assert !u.is_orphan(0)
+        u.app.projects = []
+        assert u.is_orphan(0)
+    } }
+}
+
+test "a browser tab is called what its page is, unless it was given a name" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        let tab = a_browser_tab(mut u, "localhost:3000", .None)
+        u.meet_live(0)
+        u.title_live(1, "Shop \u{1b}[31m\nand more")
+        assert u.app.tabs[0].title == "Shop [31m and more"
+        u.title_live(1, "")
+        assert u.app.tabs[0].title == "Shop [31m and more"
+        u.app.modal = aimux.state.Modal { kind: .RenameTab, fields: [aimux.state.field("mine")], about: .Some(tab) }
+        u.confirm_tab_name()
+        u.title_live(1, "Another")
+        assert u.app.tabs[0].title == "mine"
+    } }
+}
+
+priv fn a_server(port: u16, w: str) -> aimux.servers.Server { aimux.servers.Server { tab: "", address: "http://localhost:$port", port, title: "vite", workspace: .Some(w.clone()), speaks: .Http } }
+
+test "a new browser tab is offered the servers of here, then the others, then what is typed" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.servers = [a_server(3001, "w2"), a_server(3000, "w1")]
+        u.open_new_page(.None)
+        assert u.app.modal.kind is .NewPage && u.mode() == "modal.new-page"
+        let all = u.page_choices()
+        assert all.len() == 2 && all[0].address == "http://localhost:3000" && all[0].title == "vite" && all[1].title == "vite · w2"
+        // What is just a server is that server; another address goes first; a word looks among them.
+        u.app.type_text("3001")
+        assert u.page_choices()[0].address == "http://localhost:3001" && u.page_choices().len() == 1
+        u.app.modal.fields[0] = aimux.state.field("example.com/a")
+        assert u.page_choices()[0].address == "https://example.com/a"
+        u.app.modal.fields[0] = aimux.state.field("w2")
+        assert u.page_choices()[0].address == "http://localhost:3001"
+        u.app.modal.fields[0] = aimux.state.field("localhost:9999")
+        u.confirm_new_page()
+        assert u.app.tabs.len() == 1 && u.app.tabs[0].site == .Some(aimux.state.Site { url: "http://localhost:9999" }) && !u.app.modal.is_open()
+    } }
+}
+
+test "a remark no assistant is there for waits until one is" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        let tab = a_browser_tab(mut u, "localhost:3000", .None)
+        u.meet_live(0)
+        u.hear_picked(1, aimux.live.Said { what: "picked", page: tab.clone(), element: "{\"selector\":\"h1\"}" })
+        assert u.app.modal.kind is .PageRemark
+        u.app.type_text("bigger")
+        u.send_remark()
+        assert !u.app.modal.is_open() && u.live.picked is .Some(_) && u.toasts.len() == 1
+        u.tend_remark()
+        assert !u.app.modal.is_open()
+        // Its tab is in front once it is opened, and the page not on screen.
+        u.app.add_tab(aimux.state.Tab { id: "a1", assistant: "claude", title: "Claude", command: "claude", status: .Running, workspace: .Some("w1") })
+        u.tend_remark()
+        assert !u.app.modal.is_open() && u.live.picked is .Some(_)
+        u.app.open_tab(tab)
+        u.tend_remark()
+        assert u.app.modal.kind is .PageRemark && u.app.modal.text() == "bigger"
+        // Left, it is dropped.
+        u.app.close_modal()
+        u.tend_remark()
+        assert u.live.picked is .None && u.live_mode() == .Some("live-page")
+    } }
+}
+
+test "what is pressed and typed goes to the page, in its own pixels" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.pages[0].frame_w = 800
+        u.live.pages[0].frame_h = 1000
+        let at = u.live_picture(0, u.live_body(0))
+        u.live.pages[0].at = at
+        u.live_mouse("w1", "press", aimux.input.Mouse { kind: .Down, x: at.x, y: at.y })
+        let said = told(mut u)
+        assert said.contains("\"do\":\"press\"") && said.contains("\"x\":4") && said.contains("\"page\":\"w1\"")
+        u.live_mouse("w1", "move", aimux.input.Mouse { kind: .Move, x: at.x + at.w, y: at.y })
+        assert told(mut u).contains("\"x\":400")
+        u.app.focus = .Page
+        assert u.focus_mode() == "live-page"
+        u.type_in_page(aimux.input.Key { chord: "é", text: "é" })
+        assert told(mut u).contains("\"text\":\"é\"")
+        u.paste_in_page("two\nlines")
+        assert told(mut u).contains("two\\nlines")
+        // Pointing, the keys are aimux's and nothing is pasted.
+        u.point_live_page(0, true)
+        assert u.focus_mode() == "live-page.pointing" && told(mut u).contains("\"on\":true")
+        u.paste_in_page("x")
+        assert told(mut u) == ""
+    } }
+}
+
+/// What the terminal is to be sent, all together.
+priv fn sent(mut u: Ui) -> str {
+    let out = ""
+    for t in u.todo { if t is .Host { bytes } { out = "$out$bytes" } }
+    u.todo.clear()
+    out
+}
+
+test "what scrolls is slid between two pictures, and what floats over it stays" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.way = "shared"
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-1" })
+        u.pictures.begin()
+        u.draw_live(0, u.places().page)
+        let _ = u.settle_pictures()
+        u.live_drawn()
+        let _ = sent(mut u)
+        let at = u.live_picture(0, u.live_body(0))
+        // The page went up by 40: a strip came in below, and a card floats over it.
+        let said = aimux.live.Said {
+            what: "parts", page: "w1", n: 2, base: 16, by: 44, area: "0 68 800 900", way: "shared", left: "33 800 40 /aimux-33\n34 160 100 /aimux-34",
+            parts: "16 0 0 68 800 900,33 0 0 968 800 40,34 1 600 800 160 100",
+        }
+        u.lay_parts(0, said)
+        let bytes = sent(mut u)
+        // The terminal shows all of it at once, and does not wait for the pictures to be read.
+        assert bytes.contains("\u{1b}\\\u{1b}[?2026h") && bytes.ends_with("\u{1b}[?2026l")
+        assert bytes.contains("a=t,t=s,f=32,s=800,v=40") && bytes.contains("a=t,t=s,f=32,s=160,v=100")
+        // The whole one from 44 further down, at where the page starts; the strip where that ends; the card over both.
+        assert bytes.contains("\u{1b}[${at.y + 3};${at.x + 1}H") && bytes.contains("x=0,y=112,w=800,h=856,X=0,Y=0,z=2,")
+        assert bytes.contains("x=0,y=0,w=800,h=40,X=0,Y=6,z=3,") && bytes.contains("x=0,y=0,w=160,h=100,X=8,Y=18,z=104,")
+        // The whole one is not read yet either.
+        assert u.live.unread.len() == 2 && u.live.unread[1].2 == 2
+        // On by a little: nothing is sent again, and the card is there already.
+        u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 16, by: 48 })
+        let bytes = sent(mut u)
+        assert bytes.contains("y=116,w=800,h=852") && !bytes.contains("a=t") && !bytes.contains("z=104")
+        // Further than the strip goes: the last row of the page is drawn out below it, in whole cells.
+        u.lay_parts(0, aimux.live.Said {
+            what: "parts", page: "w1", n: 3, base: 16, by: 100, area: "0 68 800 900", way: "shared", left: "63 800 4 /aimux-63", edge: 63,
+            parts: "16 0 0 68 800 900,33 0 0 968 800 40,34 1 600 800 160 100",
+        })
+        assert sent(mut u).contains("x=0,y=3,w=800,h=1,X=0,Y=16,z=1,c=50,r=2,C=1")
+        u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 16, by: 40 })
+        assert sent(mut u).contains(",p=7001,q=2")
+        // One of a whole picture that was replaced is late.
+        u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 1, by: 60 })
+        assert sent(mut u) == ""
+        // The strip is no part of the next one: the terminal need not keep it.
+        let gone = u.live.pages[0].sheet.ids[0].1
+        u.lay_parts(0, aimux.live.Said { what: "parts", page: "w1", n: 4, base: 16, by: 0, area: "0 68 800 900", parts: "16 0 0 68 800 900" })
+        assert sent(mut u).contains("a=d,d=I,i=$gone") && u.live.pages[0].sheet.ids.len() == 0
+        // Another whole one takes the place of all.
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 5, base: 64, w: 800, h: 1000, way: "shared", left: "64 800 1000 /aimux-64" })
+        assert u.live.pages[0].sheet.parts.len() == 0
+    } }
+}
+
+test "a cell is as large as the terminal says, if that fits the window" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.window = terminal.Winsize { ws_row: 52, ws_col: 188, ws_xpixel: 3016, ws_ypixel: 1788 }
+        u.measure_cell()
+        assert u.media.cell.1 > 34.3
+        u.hear_cell("\u{1b}[6;34;16t")
+        assert u.media.cell == (16.0, 34.0)
+        // Of another font than the window has now.
+        u.hear_cell("\u{1b}[6;40;20t")
+        assert u.media.cell.1 > 34.3
+    } }
+}
+
+test "the pointer is counted in pixels only where the terminal can, and every cell stays the same" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.tend_pointer()
+        assert sent(mut u) == "\u{1b}[?1016$$p"
+        u.hear_fine("\u{1b}[?1016;0$$y")
+        assert !u.live.fine && sent(mut u) == ""
+        u.hear_fine("\u{1b}[?1016;2$$y")
+        assert !u.live.fine && sent(mut u).contains("[?1016h")
+        u.hear_fine("\u{1b}[?1016;1$$y")
+        assert u.live.fine
+        let m = aimux.input.Mouse { kind: .Move, x: 31, y: 67 }.in_cells(u.media.cell)
+        assert m.x == 2 && m.y == 2 && m.fine_x == 32 && m.fine_y == 68
+        // It stays with no page to see: a terminal that leaves one form for the mouse falls back to the oldest.
+        u.live.pages[0].shown = false
+        u.tend_pointer()
+        u.live.pages[0].shown = true
+        u.tend_pointer()
+        assert u.live.fine && sent(mut u) == ""
+        // The strip beside the last cell is that cell's.
+        u.on_input(.Mouse { mouse: aimux.input.Mouse { kind: .Move, x: 99998, y: 99998 } })
+        assert u.pointer == (u.canvas.cols() - 1, u.canvas.rows() - 1)
+    } }
+}
+
+test "the pointer has the page's shape over the page, and its own elsewhere" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.over = "w1"
+        u.live.pages[0].cursor = "pointer"
+        u.shape_pointer()
+        assert sent(mut u) == "\u{1b}]22;pointer\u{1b}\\"
+        u.shape_pointer()
+        assert sent(mut u) == ""
+        u.live.pages[0].pointing = true
+        u.shape_pointer()
+        assert sent(mut u).contains("crosshair")
+        u.live.over = ""
+        u.shape_pointer()
+        assert sent(mut u).contains("22;default")
+        assert u.live_leftovers().contains("22;default")
+    } }
+}
+
+/// A page on screen with one part over its last whole picture, as a fixed header that changed leaves it.
+priv fn with_a_part(mut u: Ui) needs { std.sys.Net } {
+    u.live.way = "shared"
+    u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-1" })
+    let _ = redrawn(mut u)
+    u.live_drawn()
+    u.lay_parts(0, a_part(2))
+    let bytes = sent(mut u)
+    assert bytes.contains("a=p,i=${u.live.pages[0].sheet.ids[0].1},p=7000")
+}
+
+priv fn a_part(n: i64) -> aimux.live.Said {
+    aimux.live.Said { what: "parts", page: "w1", n, base: 16, way: "shared", left: "${n * 16 + 1} 800 74 /aimux-${n * 16 + 1}", parts: "${n * 16 + 1} 1 0 0 800 74" }
+}
+
+/// What a frame of the screen sends for pictures, with something over the corner of the page or not.
+priv fn redrawn(mut u: Ui) -> str { redrawn_under(mut u, false) }
+
+priv fn redrawn_under(mut u: Ui, covered: bool) -> str {
+    let (w, h) = (u.canvas.cols(), u.canvas.rows())
+    u.canvas = canvas(w.to_u64(), h.to_u64())
+    u.pictures.begin()
+    for (i, r) in u.live_rooms() {
+        u.draw_live(i, r)
+        if covered { u.canvas.line(u.live.pages[i].at.x, u.live.pages[i].at.y, 4, line("menu", u.palette().text)) }
+    }
+    let (before, after) = u.settle_pictures()
+    "$before$after"
+}
+
+test "a part that comes when its page has just left the screen is no crash" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        with_a_part(mut u)
+        // Another workspace, which nothing was drawn for yet, and then was.
+        u.app.projects[0].active_workspace_id = .Some("w2")
+        u.lay_parts(0, a_part(3))
+        u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 16, by: 8 })
+        u.live_mouse("w1", "release", aimux.input.Mouse { kind: .Up, x: 400, y: 400 })
+        let _ = redrawn(mut u)
+        let _ = sent(mut u)
+        u.lay_parts(0, a_part(4))
+        u.live_mouse("w1", "move", aimux.input.Mouse { kind: .Drag, x: -1, y: 0 })
+        assert !sent(mut u).contains("a=p")
+        // No room for even a cell of it.
+        u.app.projects[0].active_workspace_id = .Some("w1")
+        for (w, h) in [(1u64, 1u64), (30, 2), (50, 3), (160, 50)] {
+            terminal.resize(mut u.canvas.grid, w, h)
+            let _ = redrawn(mut u)
+            u.lay_parts(0, aimux.live.Said { what: "slide", page: "w1", base: 16, by: 8 })
+        }
+    } }
+}
+
+test "no part of a page is left where the page is not" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        for how in 0..5 {
+            let u = a_page()
+            with_a_part(mut u)
+            let id = u.live.pages[0].sheet.ids[0].1
+            match how {
+                // Another workspace, told to the helper before anything is drawn.
+                0 => { u.app.projects[0].active_workspace_id = .Some("w2"); u.live.pages[0].shown = false }
+                1 => u.close_live(0),
+                // The helper is gone, and then the project.
+                2 => { u.live.pages[0].opened = false; u.live.pages[0].shown = false; u.live.pages[0].open = false }
+                // A menu lies over it.
+                3 => {},
+                _ => { u.live.pages[0].state = .Down; u.live.pages[0].shown = false }
+            }
+            let bytes = redrawn_under(mut u, how == 3)
+            if !bytes.contains("a=d,d=i,i=$id,p=7000") && !bytes.contains("a=d,d=I,i=$id") { u.live.shape = "left in case $how" }
+            assert u.live.shape == ""
+        }
+    } }
+}
+
+test "the last picture stays until the next one, whatever ends in between" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        with_a_part(mut u)
+        let key = u.pictures.held[0].key.clone()
+        // The helper starts again and counts from 1: its parts are not of this picture, and it shows on.
+        u.live.pages[0].opened = false
+        u.live.pages[0].state = .Loading
+        u.start_again(0)
+        assert u.pictures.find(key) is .Some(_) && !redrawn(mut u).contains("a=d")
+        u.lay_parts(0, a_part(5))
+        assert sent(mut u) == "" && u.live.pages[0].sheet.n == 2
+        u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-2" })
+        let bytes = redrawn(mut u)
+        assert bytes.contains("a=t,t=s") && bytes.contains("a=p") && u.pictures.held.len() == 1
+    } }
+}
+
+test "a mouse in a form nobody asked for is asked for again, and no form is ever left while aimux runs" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.now = 5000
+        let _ = u.hear_host(aimux.input.OLD_MOUSE)
+        assert sent(mut u) == "\u{1b}[?1006h"
+        // Not for each of a hundred.
+        let _ = u.hear_host(aimux.input.OLD_MOUSE)
+        assert sent(mut u) == ""
+        u.now += MEND_MS
+        u.live.fine = true
+        let _ = u.hear_host(aimux.input.OLD_MOUSE)
+        assert sent(mut u) == "\u{1b}[?1006h\u{1b}[?1016h"
+        assert !u.live_leftovers().contains("?10")
+    } }
+}
+
+/// The mouse of a terminal as Ghostty has it: it keeps one form, and leaving any falls back to the oldest.
+@derive(Copy, Eq)
+priv enum Form { Old, Cells, Pixels }
+
+priv struct AMouse { form: Form = .Cells, reader: aimux.input.Reader = aimux.input.Reader.new() }
+
+/// What the terminal does with what it is sent, and the answers it gives.
+priv fn AMouse.told(mut t: AMouse, bytes: str) -> str {
+    let out = ""
+    for part in bytes.split("\u{1b}[?") {
+        if part.starts_with("1006h") { t.form = .Cells }
+        if part.starts_with("1016h") { t.form = .Pixels }
+        if part.starts_with("1006l") || part.starts_with("1016l") || part.starts_with("1015l") { t.form = .Old }
+        if part.starts_with("1016$$p") { out = "$out\u{1b}[?1016;${if t.form is .Pixels { "1" } else { "2" }}$$y" }
+    }
+    out
+}
+
+/// The bytes for a button that goes down, or up, in the middle of a cell.
+priv fn AMouse.says(t: AMouse, x: i64, y: i64, button: i64, up: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    match t.form {
+        .Old => {
+            out.push_str("\u{1b}[M")
+            for n in [32 + if up { 3 } else { button }, 33 + x, 33 + y] { out.push_bytes([n.to_u8()]) }
+        }
+        .Cells => out.push_str("\u{1b}[<$button;${x + 1};${y + 1}${if up { "m" } else { "M" }}"),
+        .Pixels => out.push_str("\u{1b}[<$button;${x * 16 + 8};${y * 34 + 17}${if up { "m" } else { "M" }}"),
+    }
+    out
+}
+
+/// What was asked is answered, and what was drawn is where the mouse finds it.
+priv fn turn(mut u: Ui, mut t: AMouse) needs { Local } {
+    for _ in 0..4 {
+        for i in 0..u.app.tabs.len() { if u.app.tabs[i].site is .Some(_) && u.live_named(u.app.tabs[i].id) is .None { u.meet_live(i) } }
+        for i in 0..u.live.pages.len() {
+            let page = u.live.pages[i].id.clone()
+            u.live.pages[i].opened = true
+            u.live.pages[i].shown = u.live_rooms().any { r => r.0 == i }
+            u.live.pages[i].told = LiveSize { width: 400, height: 500, scale: 2, most_w: 800, most_h: 1000 }
+            if u.live.pages[i].shown && u.live.pages[i].frame == 0 { u.live.pages[i].state = .Loading; u.take_frame(i, aimux.live.Said { what: "frame", page, n: 1, base: 16, w: 800, h: 1000, way: "file", left: "16 800 1000 /tmp/1.png" }) }
+        }
+        u.tend_pointer()
+        let said = t.told(sent(mut u))
+        for i in t.reader.feed(std.bytes.of_str(said)) { heard(mut u, i) }
+    }
+    u.draw()
+}
+
+priv fn heard(mut u: Ui, i: aimux.input.Input) needs { Local } {
+    if i is .Report { raw } { let _ = u.hear_host(raw) } else { u.on_input(i) }
+}
+
+priv fn click(mut u: Ui, mut t: AMouse, x: i64, y: i64) needs { Local } {
+    for up in [false, true] {
+        for i in t.reader.feed(t.says(x, y, 0, up).view_of()) {
+            assert !(i is .Key { .. })
+            heard(mut u, i)
+        }
+    }
+    turn(mut u, mut t)
+}
+
+/// Where the first cell of something is, from the row given on.
+priv fn place(u: Ui, wanted: (Spot) -> bool) -> (i64, i64) {
+    for y in 0..u.canvas.rows() { for x in 0..u.canvas.cols() { if u.canvas.under(x, y) is .Some(h) && wanted(h.spot) { return (x, y) } } }
+    (-1, -1)
+}
+
+test "the mouse finds everything in every layout, whatever was on screen before" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let beside: Option<aimux.state.Axis> = .None
+        for layout in ["beside", "tab", "right", "below"] {
+            let u = a_page()
+            let t = AMouse {}
+            u.app.add_tab(aimux.state.Tab { id: "t", assistant: "terminal", title: "shell", command: "sh", status: .Running, workspace: .Some("w1") })
+            u.app.active = .Some("t")
+            u.live.pages[0].open = layout == "beside"
+            let page = "w1"
+            if layout != "beside" {
+                page = a_browser_tab(mut u, "localhost:3000", match layout { "right" => .Some(.Vertical), "below" => .Some(.Horizontal), _ => beside })
+            }
+            u.app.focus = .Navigation
+            for _ in 0..3 { turn(mut u, mut t) }
+            assert t.form is .Pixels && u.live.fine
+            let i = u.live_named(page) ?? { assert false; return }
+            // Every control, and the page itself.
+            let (x, y) = place(u, { s => s is .Live { action: .Point, .. } })
+            click(mut u, mut t, x, y)
+            assert u.live.pages[i].pointing
+            let (x, y) = place(u, { s => s is .Live { action: .Use, .. } })
+            click(mut u, mut t, x, y)
+            assert !u.live.pages[i].pointing
+            for action in [LiveAction.Back, .Reload, .Address, .Width, .Browser] {
+                let (x, y) = place(u, { s => s is .Live { action: a, .. } && a == action })
+                assert x >= 0
+            }
+            let _ = told(mut u)
+            let at = u.live.pages[i].at
+            click(mut u, mut t, at.x + at.w / 2, at.y + at.h / 2)
+            let said = told(mut u)
+            assert said.contains("\"do\":\"press\"") && said.contains("\"do\":\"release\"") && u.focus_mode() == "live-page"
+            // A tab with no page in sight, and back: the terminal's mouse has not changed its form.
+            u.app.add_tab(aimux.state.Tab { id: "o", assistant: "terminal", title: "other", command: "sh", status: .Running, workspace: .Some("w1") })
+            u.live.pages[0].open = false
+            u.app.open_tab("o")
+            turn(mut u, mut t)
+            assert !u.live.pages.any { p => p.shown } && t.form is .Pixels
+            let (x, y) = place(u, { s => s is .Entry { id } && id != "o" })
+            click(mut u, mut t, x, y)
+            assert u.app.active != .Some("o")
+            // Something else switched the form off: nothing is typed, and the next click counts again.
+            t.form = .Old
+            u.now += 1000
+            click(mut u, mut t, 100, 20)
+            assert t.form is .Pixels
+            let (x, y) = place(u, { s => s is .Entry { id: "o" } })
+            click(mut u, mut t, x, y)
+            assert u.app.active == .Some("o")
+        }
+    } }
+}
+
+test "a border taken in either of its rows stays under the pointer, and the controls below it are no border" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.pages[0].open = false
+        u.app.add_tab(aimux.state.Tab { id: "t", assistant: "terminal", title: "shell", command: "sh", status: .Running, workspace: .Some("w1") })
+        u.app.active = .Some("t")
+        let _ = a_browser_tab(mut u, "localhost:3000", .Some(.Horizontal))
+        let t = AMouse {}
+        turn(mut u, mut t)
+        let (x, y) = place(u, { s => s is .Seam { .. } })
+        for by in [-6i64, 6, 3, -3] {
+            u.on_mouse(aimux.input.Mouse { kind: .Down, x, y })
+            u.on_mouse(aimux.input.Mouse { kind: .Drag, x, y: y + by })
+            u.on_mouse(aimux.input.Mouse { kind: .Up, x, y: y + by })
+            y += by
+            turn(mut u, mut t)
+            assert place(u, { s => s is .Seam { .. } }) == (x, y)
+            assert u.canvas.under(x + 6, y + 1) is .Some(h) && h.spot is .Live { .. }
+        }
+    } }
+}

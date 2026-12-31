@@ -12,9 +12,9 @@ pub fn Ui.on_mouse(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .Down => u.press(m),
         .Up => u.release(m),
         .Drag => u.pull(m),
-        .Move => u.hover(m.x, m.y),
+        .Move => u.hover(m),
         .WheelUp | .WheelDown => u.wheel(m),
-        .WheelLeft | .WheelRight => u.to_program(m),
+        .WheelLeft | .WheelRight => if u.canvas.under(m.x, m.y) is .Some(h) && h.spot is .Live { page, action: .Picture } { u.live_mouse(page, "wheel", m) } else { u.to_program(m) },
     }
 }
 
@@ -59,7 +59,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
             u.drag = .Edge { side, from: m.x, width }
         }
         .Rule { side, index, top, rows } => u.drag = .Rule { side, index, top, rows },
-        .Seam { edge } => u.drag = .Seam { edge: edge.clone() },
+        .Seam { edge } => u.drag = .Seam { edge: edge.clone(), off: edge.at - if edge.axis is .Vertical { m.x } else { m.y } },
         .Entry { id } => {
             for e in u.app.entries() { if e.id == id { u.app.open_tab(e.lead) } }
             let order: Vec<str> = []
@@ -108,6 +108,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         .PageFold { run } => u.open_page_fold(run),
         .Restart { tab, choice } => u.answer_restart(tab, choice),
         .Pane { tab } => u.press_pane(m, tab),
+        .Live { page, action } => u.press_live(m, page, action),
         .SendCaptures | .RecordingNote | .ViewPicture | .ViewMark { .. } | .Picture { .. } => {}
         .Blocked | .SettingPage | .StatsBody | .LogList | .LogFiles | .Diff | .GitFiles | .AutoCommit | .Bar { .. } | .Widget { .. } | .Option { .. } | .EditOption { .. } | .DropOption { .. } | .MenuItem { .. } => {}
     }
@@ -125,6 +126,14 @@ priv fn Ui.press_right(mut u: Ui, m: aimux.input.Mouse, spot: Spot) {
         .Project { id } | .Fold { id } | .AddWorkspace { project: id } => project_menu(id),
         .Workspace { project, id } => u.workspace_menu(project, id),
         .Server { address } => u.server_menu(address),
+        .Live { page, action: .Picture } => {
+            if u.live_named(page) is .Some(i) { u.focus_live(i) }
+            u.live_mouse(page, "press", m)
+            u.live.held = page.clone()
+            u.drag = .Live
+            return
+        }
+        .Live { page, .. } => if u.app.tab_index(page) is .Some(_) { pane_menu(page) } else { [] },
         .Widget { side, id } => u.widget_menu(side, id),
         .Bar { side } => u.bar_menu(side),
         _ => [],
@@ -167,6 +176,7 @@ priv fn Ui.press_modal(mut u: Ui, m: aimux.input.Mouse, spot: Spot) needs { Loca
                 .CreateProject => u.app.take_directory(),
                 .WorkspaceMove => u.confirm_move(),
                 .PageSizes => u.take_page(),
+                .NewPage => u.confirm_new_page(),
                 .UpdateAvailable => u.confirm_update(),
                 .SettingSearch => u.confirm_setting_search(),
                 _ => {}
@@ -187,7 +197,7 @@ priv fn Ui.press_pane(mut u: Ui, m: aimux.input.Mouse, tab: str) {
     let .Some(i) = u.app.tab_index(tab) else { return }
     let .Some(screen) = u.app.tabs[i].screen.clone() else { return }
     // A plain click on a picture opens it, whatever the program does with clicks.
-    if clicks == 1 && !m.ctrl && !m.shift && !m.alt && u.app.tabs[i].assistant != "terminal" && picture_at(u, m.x, m.y) is .Some(_) {
+    if clicks == 1 && !m.ctrl && !m.shift && !m.alt && u.app.tabs[i].is_agent() && picture_at(u, m.x, m.y) is .Some(_) {
         u.drag = .Picture { tab: tab.clone(), down: m, listening }
         return
     }
@@ -279,11 +289,11 @@ priv fn Ui.pull(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
             let ratio = (m.y - top).to_f64() / rows.to_f64()
             u.app.bars.with_side(side) { (mut b) -> () => { let _ = b.set_boundary(index, ratio) } }
         }
-        .Seam { edge } => {
+        .Seam { edge, off } => {
             let size = std.num.max(1, if edge.axis is .Vertical { edge.bounds.w } else { edge.bounds.h })
-            let at = if edge.axis is .Vertical { m.x - edge.bounds.x } else { m.y - edge.bounds.y }
+            let at = off + if edge.axis is .Vertical { m.x - edge.bounds.x } else { m.y - edge.bounds.y }
             if u.app.group_of(edge.tab) is .Some(g) {
-                let _ = u.app.groups[g].tree.set_ratio(edge.tab, at.to_f64() / size.to_f64(), .Some(edge.axis))
+                let _ = u.app.groups[g].tree.set_ratio(edge.tab, (at.to_f64() + 0.5) / size.to_f64(), .Some(edge.axis))
             }
         }
         .Entry { id, order, last } => {
@@ -312,6 +322,8 @@ priv fn Ui.pull(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
         }
         .Select { .. } => u.extend_selection(),
         .Zone => u.point_at(m.x, m.y),
+        .Live => u.live_mouse("", "move", m),
+        .LiveEdge => u.drag_live_edge(m.x),
         .Picture { tab, down, listening } => {
             if m.x == down.x && m.y == down.y { return }
             // A drag after all: the program's, or a selection.
@@ -366,6 +378,8 @@ priv fn Ui.release(mut u: Ui, m: aimux.input.Mouse) {
         .Program { .. } => u.to_program(m),
         .Picture { .. } => if picture_at(u, m.x, m.y) is .Some(f) { u.open_found(f) },
         .Zone => u.lift_picture(m.x, m.y),
+        .Live => u.live_mouse("", "release", m),
+        .LiveEdge => u.drop_live_edge(),
         .Link { down, .. } => if !down.ctrl { u.links.first = .Some(down) },
         .Select { .. } => {
             let text = if u.selection is .Some(s) && s.shown { s.rows.text(s.span) } else { "" }
@@ -376,10 +390,11 @@ priv fn Ui.release(mut u: Ui, m: aimux.input.Mouse) {
     }
 }
 
-priv fn Ui.hover(mut u: Ui, x: i64, y: i64) {
-    let .Some(hit) = u.canvas.under(x, y) else { return }
+priv fn Ui.hover(mut u: Ui, m: aimux.input.Mouse) {
+    let .Some(hit) = u.canvas.under(m.x, m.y) else { return }
     match hit.spot {
         .MenuItem { index } => u.select_menu(index),
+        .Live { page, action: .Picture } => if !u.app.modal.is_open() { u.hover_live(page, m) },
         .LogCommit { index } => u.select_commit(index.to_i64()),
         .StatsDay { key } => u.stats.day = key.clone(),
         .StatsColor { name } => u.stats.color = name.clone(),
@@ -412,6 +427,7 @@ priv fn Ui.wheel(mut u: Ui, m: aimux.input.Mouse) {
         .LogFiles => u.log.side.top += by,
         .StatsBody | .StatsDay { .. } | .StatsColor { .. } => u.stats.scroll.top += by,
         .SettingRow { .. } | .SettingPage | .SearchSettings => u.settings.scroll.top += by,
+        .Live { page, action: .Picture } => u.live_mouse(page, "wheel", m),
         .Pane { tab } => {
             if !(u.app.focus is .Insert) || u.app.active != .Some(tab.clone()) { return }
             if u.wants_mouse(tab) { u.to_program(m); return }

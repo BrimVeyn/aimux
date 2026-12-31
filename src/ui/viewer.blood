@@ -128,7 +128,7 @@ priv fn Ui.comment_picture(mut u: Ui) {
     }
     if u.app.modal.is_open() { return }
     let .Some(tab) = u.app.active.clone() else { u.toast(.Info, "No assistant is open"); return }
-    if u.app.tab_index(tab) is .Some(i) && u.app.tabs[i].assistant == "terminal" { u.toast(.Info, "Not an assistant: its pictures cannot be commented on"); return }
+    if u.app.tab_index(tab) is .Some(i) && !u.app.tabs[i].is_agent() { u.toast(.Info, "Not an assistant: its pictures cannot be commented on"); return }
     if u.lowest_picture(tab) is .Some(f) { u.open_found(f); return }
     u.look_for_picture(tab, .Last)
 }

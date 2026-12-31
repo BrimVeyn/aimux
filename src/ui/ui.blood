@@ -60,7 +60,8 @@ pub enum Drag {
     None,
     Edge { side: aimux.state.Side, from: i64, width: i64 },
     Rule { side: aimux.state.Side, index: u64, top: i64, rows: i64 },
-    Seam { edge: aimux.state.Boundary },
+    /// `off`: how far the boundary is from where it was taken hold of.
+    Seam { edge: aimux.state.Boundary, off: i64 },
     Entry { id: str, order: Vec<str>, last: str },
     Project { id: str, drop: Option<u64> },
     Select { tab: str, unit: aimux.input.Unit, start: aimux.input.Span },
@@ -72,6 +73,10 @@ pub enum Drag {
     Picture { tab: str, down: aimux.input.Mouse, listening: bool },
     /// On the picture in the viewer, from where it was pressed: a click, or a rectangle.
     Zone,
+    /// The live page has the mouse until the button comes up.
+    Live,
+    /// The edge between the panes and the live page.
+    LiveEdge,
 }
 
 pub struct Selection {
@@ -118,6 +123,9 @@ pub fn Scroll.follow(mut s: Scroll, key: str, at: i64, size: i64, room: i64, tot
 const NO_SIZE: (i64, i64) = (0, 0)
 const OFF_SCREEN: (i64, i64) = (-1, -1)
 
+const NO_WINDOW: terminal.Winsize = terminal.Winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 }
+const NO_CELL: (f64, f64) = (0.0, 0.0)
+
 pub struct Ui {
     pub app: aimux.state.App,
     pub themes: aimux.theme.Themes,
@@ -129,6 +137,9 @@ pub struct Ui {
     /// Where aimux makes its worktrees.
     pub worktrees: str = "",
     pub canvas: Canvas,
+    /// The window's size, and that of a cell in pixels as the terminal gives it; 0 when it does not.
+    window: terminal.Winsize = NO_WINDOW,
+    cell_said: (f64, f64) = NO_CELL,
     /// Milliseconds since 1970, read once per turn.
     pub now: i64 = 0,
     pub todo: Vec<Todo> = [],
@@ -230,6 +241,7 @@ pub struct Ui {
     pub share: Share = Share {},
     pub shortcut: Shortcut = Shortcut {},
     pub viewer: Viewer = Viewer {},
+    pub live: Live = Live {},
     /// What deleting the workspace asked about would lose; `None` until it is known.
     pub loss: Option<(str, aimux.git.Loss)> = .None,
     pub asked: Vec<Asked> = [],

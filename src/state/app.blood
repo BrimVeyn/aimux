@@ -2,15 +2,22 @@
 /// the keyboard is talking to. Nothing here touches the disk, the daemon or the screen.
 namespace aimux.state
 
-/// What the keyboard drives when no modal is open. The last three are full-screen views.
+/// What the keyboard drives when no modal is open. `Page` is the live page beside the panes; the ones after it are full-screen views.
 @derive(Copy, Eq, Show)
-pub enum Focus { Navigation, Insert, Git, Log, Settings, Stats }
+pub enum Focus { Navigation, Insert, Page, Git, Log, Settings, Stats }
 
 pub fn Focus.is_view(f: Focus) -> bool { f is .Git | .Log | .Settings | .Stats }
 
 /// The two answers a dead tab offers.
 @derive(Copy, Eq, Show)
 pub enum Restart { Restore, Close }
+
+/// Where a browser tab is, and the width its page is laid out for: one of `page_captures.sizes`, or empty.
+@derive(Eq, Show)
+pub struct Site {
+    pub url: str,
+    pub size: str = "",
+}
 
 pub struct Tab {
     pub id: str,
@@ -40,7 +47,12 @@ pub struct Tab {
     pub unseen: bool = false,
     /// Not shown among the tabs but in the setup widget: the setup script, or the dev servers.
     pub hidden: bool = false,
+    /// It shows a web page. There is no process, and the daemon does not know of it.
+    pub site: Option<Site> = .None,
 }
+
+/// Whether an assistant runs in it, as opposed to a shell or a page.
+pub fn Tab.is_agent(t: Tab) -> bool { t.site is .None && t.assistant != "terminal" }
 
 /// Whether the workspace's dev servers run in it.
 pub fn Tab.is_run(t: Tab) -> bool { aimux.project.is_run(t.id) }

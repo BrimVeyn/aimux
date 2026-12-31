@@ -29,6 +29,60 @@ nothing and waits for nothing. It writes a line per press to its stdout, and end
 when the UI is gone for whatever reason. macOS lets any number of programs register one combination, so a locked
 file in `~/.local/state/aimux/` settles which aimux has it. What follows a press is what `aimux capture` starts.
 
+The [live page](../guide/live-page.md) has a helper of the same kind, `aimux live-helper`. It has the browser and
+does all that takes time with what they send, so that neither drawing nor a key ever waits for it:
+
+- It is the UI's child and not the daemon's: a page is only drawn for whoever looks, its pictures would pass
+  through one process more, and the daemon has one thread and outlives the UI, where a browser must not.
+- It speaks DevTools (`src/cdp`, shared with the pictures of pages) over a pipe, so there is no port and no token, and
+  a browser ends with its pipe even when everything else was killed.
+- The browser sends a picture when something changed (`Page.startScreencast`) and none otherwise. While a page moves that
+  is a JPEG, which it makes 60 times a second where a PNG takes it longer; 110 ms after the last change one PNG takes its
+  place, so that what holds still is exact.
+- The helper decodes it on a thread of its own and puts the pixels in shared memory, of which the terminal gets the name (`t=s`):
+  a few hundred bytes a frame, and nothing left to decode. A terminal that cannot read that gets a file (`t=t`), and one that reads neither,
+  as over ssh, the PNG itself. The UI asks it when the helper starts.
+- The terminal says when it has read a picture. With two on their way the newest waits: a slow terminal gets fewer,
+  never a queue.
+- The wheel is turned once for each picture, 8 ms after the browser began the last one, which is what has every
+  picture move by an even share. Rows from the terminal are spread over a few turns; what the fingers do is not eased.
+- `aimux scroll-helper` says what they do, on macOS, while a page is on screen (`src/shortcut/scroll.blood`). It hears of
+  every scroll there is, so `src/live/fingers.blood` takes them only once the terminal has sent rows over the page as
+  well, or the pointer has not left it since. One window over another, a split, another application: the terminal says.
+- A picture shows where the page was some 20 ms ago, and a screen may show 120 a second. `src/live/moved.blood` finds
+  which part went how far between two pictures, and what floats over it; the browser says how far the page itself went.
+  `src/live/scrolling.blood` then has that part slid by placing it again, 1.5 ms before each refresh of the screen: to
+  where the fingers are, or on at its own pace for a page that eases the wheel itself. Nothing is redrawn for it.
+- A whole picture of a tab is 17 MB, and a terminal that reads one misses a refresh. `src/live/sheet.blood` keeps what
+  the terminal has of the page, compares, and sends only the rows that are new or different, the cards that float and
+  what changed around them. The UI places these parts by one offset, in one synchronized update (mode 2026), or the
+  terminal may show some moved and others not. There are never more than 28; past that, or when most of it changed, and
+  always at rest, a whole picture takes their place.
+- Parts can arrive when their page has just left the screen. They go by where the page was drawn last, and each frame
+  removes those of every page that is not drawn, whatever took it away.
+- `src/live/early.blood` holds back the pictures of a document that has painted nothing yet, and those of a window that
+  just came back and is still too small. The UI keeps the last picture until another comes, from a new helper as well.
+- The page is sent on to where the fingers will be once its picture is there, by their speed, so that the rows
+  that come in are there in time. It never goes past the end of the page, nor back. Where a slide is ahead of the pictures
+  all the same, the outermost row is drawn out.
+- `extension/live.js` runs in a world of its own too, and says the shape of the pointer (`OSC 22`) and how far there is
+  to scroll, each only when it changed.
+- What a terminal answers may come in pieces. `Reader` in `src/input/keys.blood` never takes the start of a sequence for
+  a key, and drops it when the rest does not come in two seconds. If the end comes after that, it is no text either.
+- The pointer is in pixels (mode 1016) from the first page on, where the terminal says it can, and stays so: `in_cells`
+  turns it into cells for the rest of aimux. Never switch a mouse mode off while aimux runs. Ghostty and others keep one
+  value for the form of the reports, and one for which events they send: leaving one form (`?1016l`) does not bring back
+  the one before (1006) but the oldest, three raw bytes, and leaving one event mode silences the mouse. The reader takes
+  such reports for what they are, types nothing, and `mend_mouse` asks for the right form again.
+- However the UI ends, a crash included, the terminal is told to silence the mouse and count it in cells again, to show
+  its own pointer and to drop the pictures (`clean_up_after` in `ui/loop.blood`). The terminal package undoes the other
+  modes.
+- Each page has a window, minimized while nobody looks: of two pages in one window only the front one is drawn.
+  Chrome is told (`--disable-backgrounding-occluded-windows`) not to stop one that lies under another: such a page still
+  hears clicks and keys, but neither scrolls nor changes.
+- `extension/pick.js` and `extension/source.js` do the pointing, the first in a JavaScript world apart from the page's.
+- `tend_live` in `ui/live.blood` compares what is on screen with what the helper was told, and tells it the difference.
+
 They talk over Unix sockets in the [runtime directory](../reference/runtime-paths.md), which belongs to
 one profile and one user. Two profiles share nothing.
 
@@ -47,6 +101,8 @@ The code is under `src/`:
 | `hooks/`                            | Claude Code's hooks, naming tabs and branches                 |
 | `picker/`                            | The browser extension's door, and what a page may say         |
 | `ready/`                            | What each turn of an assistant changed                        |
+| `cdp/`                              | The DevTools protocol, for whatever drives a browser          |
+| `live/`                             | The live page's helper: browser, pictures, pointing, scrolling |
 | `servers/`                          | The ports the tabs' programs listen on, and what they speak   |
 | `shortcut/`                         | The capture shortcut of macOS: its notation, and the helper   |
 | `tm/`                               | The terminal manager                                          |
