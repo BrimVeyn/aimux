@@ -35,6 +35,18 @@ test "a gesture is ours once the terminal says so, from where it began" {
     assert f.whose is .Unsure
 }
 
+test "a report held up on the way starts no new gesture, and one after a rest does" {
+    let f = Fingers { heard: true }
+    f.over("w")
+    let _ = f.hear(turn(1000, 0.0, 1), 1001 * MS_T)
+    for k in 1i64..5i64 { let _ = f.hear(turn(1000 + k * 8, 1.0, 2), (1001 + k * 8) * MS_T) }
+    let _ = f.hear(turn(1040, 1.0, 2), 1300 * MS_T)
+    assert f.rows(rows_at(1301)).len() == 0
+    assert f.whose is .Ours && f.start() == (0.0, 0.0)
+    let _ = f.hear(turn(1500, 1.0, 2), 1501 * MS_T)
+    assert f.start() == (0.0, 5.0)
+}
+
 test "a gesture the terminal says nothing of is not ours, nor one off the page" {
     let f = Fingers { heard: true }
     f.over("w")

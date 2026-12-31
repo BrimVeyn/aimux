@@ -47,6 +47,8 @@ pub struct Fingers {
     /// The shortest a report took to get here. What took longer was held up on the way.
     lag: Option<i64> = .None,
     last_at: i64 = 0,
+    /// The same report, by macOS's clock.
+    told_at: i64 = 0,
     running: bool = false,
     /// Notches were heard then: rows are what a wheel sends.
     notch_at: i64 = 0,
@@ -78,8 +80,10 @@ pub fn Fingers.hear(mut f: Fingers, s: Scroll, now: i64) -> Vec<Rows> {
         f.whose = .Nobody
         return std.mem.take(mut f.waiting)
     }
-    let anew = s.phase == 1 || s.runout == 0 && now - f.last_at > PAUSE
+    // By when they moved: a report that was held up on the way starts nothing.
+    let anew = s.phase == 1 || s.runout == 0 && s.time - f.told_at > PAUSE
     f.last_at = now
+    f.told_at = s.time
     f.running = s.runout != 0
     f.under = s.window
     f.here = (s.x, s.y)

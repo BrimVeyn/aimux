@@ -134,6 +134,7 @@ while [ "$n" -lt 37 ]; do
   n=$((n + 1))
   sleep 0.05
   echo "s $((1000 + n * 50))000000 0 1 4 0 1 100 100 5"
+  [ "$n" -ne 10 ] || : >"$root/on-the-way"
 done
 while [ -d "$root" ] && [ ! -e "$root/enough" ]; do sleep 0.1; done
 FINGERS
@@ -145,8 +146,8 @@ order="{\"do\":\"open\",\"page\":\"w\",\"program\":\"$root/bin/made-up-browser\"
   while [ -d "$root" ] && [ ! -e "$root/shown" ]; do sleep 0.1; done
   printf '%s\n' '{"do":"move","page":"w","x":5,"y":5}'
   while [ -d "$root" ] && [ ! -e "$root/fingers" ]; do sleep 0.1; done
-  # The terminal has them over the page as well, in rows.
-  sleep 0.5
+  # The terminal has them over the page as well, in rows, while they move.
+  while [ -d "$root" ] && [ ! -e "$root/on-the-way" ]; do sleep 0.02; done
   printf '%s\n' '{"do":"wheel","page":"w","x":5,"y":5,"dx":0,"dy":20}'
   while [ -d "$root" ] && [ ! -e "$root/unseen" ]; do sleep 0.1; done
   printf '%s\n' '{"do":"hide","page":"w"}'
