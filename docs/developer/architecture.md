@@ -68,12 +68,18 @@ does all that takes time with what they send, so that neither drawing nor a key 
 - `extension/live.js` runs in a world of its own too, and says the shape of the pointer (`OSC 22`) and how far there is
   to scroll, each only when it changed.
 - What a terminal answers may come in pieces. `Reader` in `src/input/keys.blood` never takes the start of a sequence for
-  a key, and drops it when the rest does not come in two seconds.
-- However the UI ends, a crash included, the terminal is told to count the mouse in cells again, to show its own pointer
-  and to drop the pictures (`clean_up_after` in `ui/loop.blood`). The terminal package undoes the other modes.
-- The pointer is in pixels (mode 1016) while a page is on screen, where the terminal says it can; the rest of
-  aimux gets cells.
+  a key, and drops it when the rest does not come in two seconds. If the end comes after that, it is no text either.
+- The pointer is in pixels (mode 1016) from the first page on, where the terminal says it can, and stays so: `in_cells`
+  turns it into cells for the rest of aimux. Never switch a mouse mode off while aimux runs. Ghostty and others keep one
+  value for the form of the reports, and one for which events they send: leaving one form (`?1016l`) does not bring back
+  the one before (1006) but the oldest, three raw bytes, and leaving one event mode silences the mouse. The reader takes
+  such reports for what they are, types nothing, and `mend_mouse` asks for the right form again.
+- However the UI ends, a crash included, the terminal is told to silence the mouse and count it in cells again, to show
+  its own pointer and to drop the pictures (`clean_up_after` in `ui/loop.blood`). The terminal package undoes the other
+  modes.
 - Each page has a window, minimized while nobody looks: of two pages in one window only the front one is drawn.
+  Chrome is told (`--disable-backgrounding-occluded-windows`) not to stop one that lies under another: such a page still
+  hears clicks and keys, but neither scrolls nor changes.
 - `extension/pick.js` and `extension/source.js` do the pointing, the first in a JavaScript world apart from the page's.
 - `tend_live` in `ui/live.blood` compares what is on screen with what the helper was told, and tells it the difference.
 

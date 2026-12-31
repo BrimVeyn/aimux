@@ -60,7 +60,8 @@ pub enum Drag {
     None,
     Edge { side: aimux.state.Side, from: i64, width: i64 },
     Rule { side: aimux.state.Side, index: u64, top: i64, rows: i64 },
-    Seam { edge: aimux.state.Boundary },
+    /// `off`: how far the boundary is from where it was taken hold of.
+    Seam { edge: aimux.state.Boundary, off: i64 },
     Entry { id: str, order: Vec<str>, last: str },
     Project { id: str, drop: Option<u64> },
     Select { tab: str, unit: aimux.input.Unit, start: aimux.input.Span },

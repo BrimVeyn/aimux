@@ -334,6 +334,9 @@ priv fn Helper.need(mut h: Helper, program: str, scale: i64) -> Option<str> need
         for a in aimux.cdp.chrome_args(dir) { cmd.args.push(a.clone()) }
         // Its moving pictures are of the size of the page in its own pixels, whatever a page is told of the screen.
         cmd.args.push("--force-device-scale-factor=$scale")
+        // Each page has a window that nobody sees, and one may lie over another: the one below would stop, half dead. What
+        // is not looked at is minimized, which does stop it.
+        cmd.args.push("--disable-backgrounding-occluded-windows")
         cmd.args.push("about:blank")
         let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })
         // Not a copy of it is left here, or its end would never be heard.

@@ -347,10 +347,15 @@ test "the pointer is counted in pixels only where the terminal can, and every ce
         assert u.live.fine
         let m = aimux.input.Mouse { kind: .Move, x: 31, y: 67 }.in_cells(u.media.cell)
         assert m.x == 2 && m.y == 2 && m.fine_x == 32 && m.fine_y == 68
-        // With no page to see it is put back.
+        // It stays with no page to see: a terminal that leaves one form for the mouse falls back to the oldest.
         u.live.pages[0].shown = false
         u.tend_pointer()
-        assert sent(mut u).contains("[?1016l")
+        u.live.pages[0].shown = true
+        u.tend_pointer()
+        assert u.live.fine && sent(mut u) == ""
+        // The strip beside the last cell is that cell's.
+        u.on_input(.Mouse { mouse: aimux.input.Mouse { kind: .Move, x: 99998, y: 99998 } })
+        assert u.pointer == (u.canvas.cols() - 1, u.canvas.rows() - 1)
     } }
 }
 
@@ -465,5 +470,168 @@ test "the last picture stays until the next one, whatever ends in between" {
         u.take_frame(0, aimux.live.Said { what: "frame", page: "w1", n: 1, base: 16, w: 800, h: 1000, way: "shared", left: "16 800 1000 /aimux-2" })
         let bytes = redrawn(mut u)
         assert bytes.contains("a=t,t=s") && bytes.contains("a=p") && u.pictures.held.len() == 1
+    } }
+}
+
+test "a mouse in a form nobody asked for is asked for again, and no form is ever left while aimux runs" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.now = 5000
+        let _ = u.hear_host(aimux.input.OLD_MOUSE)
+        assert sent(mut u) == "\u{1b}[?1006h"
+        // Not for each of a hundred.
+        let _ = u.hear_host(aimux.input.OLD_MOUSE)
+        assert sent(mut u) == ""
+        u.now += MEND_MS
+        u.live.fine = true
+        let _ = u.hear_host(aimux.input.OLD_MOUSE)
+        assert sent(mut u) == "\u{1b}[?1006h\u{1b}[?1016h"
+        assert !u.live_leftovers().contains("?10")
+    } }
+}
+
+/// The mouse of a terminal as Ghostty has it: it keeps one form, and leaving any falls back to the oldest.
+@derive(Copy, Eq)
+priv enum Form { Old, Cells, Pixels }
+
+priv struct AMouse { form: Form = .Cells, reader: aimux.input.Reader = aimux.input.Reader.new() }
+
+/// What the terminal does with what it is sent, and the answers it gives.
+priv fn AMouse.told(mut t: AMouse, bytes: str) -> str {
+    let out = ""
+    for part in bytes.split("\u{1b}[?") {
+        if part.starts_with("1006h") { t.form = .Cells }
+        if part.starts_with("1016h") { t.form = .Pixels }
+        if part.starts_with("1006l") || part.starts_with("1016l") || part.starts_with("1015l") { t.form = .Old }
+        if part.starts_with("1016$$p") { out = "$out\u{1b}[?1016;${if t.form is .Pixels { "1" } else { "2" }}$$y" }
+    }
+    out
+}
+
+/// The bytes for a button that goes down, or up, in the middle of a cell.
+priv fn AMouse.says(t: AMouse, x: i64, y: i64, button: i64, up: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    match t.form {
+        .Old => {
+            out.push_str("\u{1b}[M")
+            for n in [32 + if up { 3 } else { button }, 33 + x, 33 + y] { out.push_bytes([n.to_u8()]) }
+        }
+        .Cells => out.push_str("\u{1b}[<$button;${x + 1};${y + 1}${if up { "m" } else { "M" }}"),
+        .Pixels => out.push_str("\u{1b}[<$button;${x * 16 + 8};${y * 34 + 17}${if up { "m" } else { "M" }}"),
+    }
+    out
+}
+
+/// What was asked is answered, and what was drawn is where the mouse finds it.
+priv fn turn(mut u: Ui, mut t: AMouse) needs { Local } {
+    for _ in 0..4 {
+        for i in 0..u.app.tabs.len() { if u.app.tabs[i].site is .Some(_) && u.live_named(u.app.tabs[i].id) is .None { u.meet_live(i) } }
+        for i in 0..u.live.pages.len() {
+            let page = u.live.pages[i].id.clone()
+            u.live.pages[i].opened = true
+            u.live.pages[i].shown = u.live_rooms().any { r => r.0 == i }
+            u.live.pages[i].told = LiveSize { width: 400, height: 500, scale: 2, most_w: 800, most_h: 1000 }
+            if u.live.pages[i].shown && u.live.pages[i].frame == 0 { u.live.pages[i].state = .Loading; u.take_frame(i, aimux.live.Said { what: "frame", page, n: 1, base: 16, w: 800, h: 1000, way: "file", left: "16 800 1000 /tmp/1.png" }) }
+        }
+        u.tend_pointer()
+        let said = t.told(sent(mut u))
+        for i in t.reader.feed(std.bytes.of_str(said)) { heard(mut u, i) }
+    }
+    u.draw()
+}
+
+priv fn heard(mut u: Ui, i: aimux.input.Input) needs { Local } {
+    if i is .Report { raw } { let _ = u.hear_host(raw) } else { u.on_input(i) }
+}
+
+priv fn click(mut u: Ui, mut t: AMouse, x: i64, y: i64) needs { Local } {
+    for up in [false, true] {
+        for i in t.reader.feed(t.says(x, y, 0, up).view_of()) {
+            assert !(i is .Key { .. })
+            heard(mut u, i)
+        }
+    }
+    turn(mut u, mut t)
+}
+
+/// Where the first cell of something is, from the row given on.
+priv fn place(u: Ui, wanted: (Spot) -> bool) -> (i64, i64) {
+    for y in 0..u.canvas.rows() { for x in 0..u.canvas.cols() { if u.canvas.under(x, y) is .Some(h) && wanted(h.spot) { return (x, y) } } }
+    (-1, -1)
+}
+
+test "the mouse finds everything in every layout, whatever was on screen before" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let beside: Option<aimux.state.Axis> = .None
+        for layout in ["beside", "tab", "right", "below"] {
+            let u = a_page()
+            let t = AMouse {}
+            u.app.add_tab(aimux.state.Tab { id: "t", assistant: "terminal", title: "shell", command: "sh", status: .Running, workspace: .Some("w1") })
+            u.app.active = .Some("t")
+            u.live.pages[0].open = layout == "beside"
+            let page = "w1"
+            if layout != "beside" {
+                page = a_browser_tab(mut u, "localhost:3000", match layout { "right" => .Some(.Vertical), "below" => .Some(.Horizontal), _ => beside })
+            }
+            u.app.focus = .Navigation
+            for _ in 0..3 { turn(mut u, mut t) }
+            assert t.form is .Pixels && u.live.fine
+            let i = u.live_named(page) ?? { assert false; return }
+            // Every control, and the page itself.
+            let (x, y) = place(u, { s => s is .Live { action: .Point, .. } })
+            click(mut u, mut t, x, y)
+            assert u.live.pages[i].pointing
+            let (x, y) = place(u, { s => s is .Live { action: .Use, .. } })
+            click(mut u, mut t, x, y)
+            assert !u.live.pages[i].pointing
+            for action in [LiveAction.Back, .Reload, .Address, .Width, .Browser] {
+                let (x, y) = place(u, { s => s is .Live { action: a, .. } && a == action })
+                assert x >= 0
+            }
+            let _ = told(mut u)
+            let at = u.live.pages[i].at
+            click(mut u, mut t, at.x + at.w / 2, at.y + at.h / 2)
+            let said = told(mut u)
+            assert said.contains("\"do\":\"press\"") && said.contains("\"do\":\"release\"") && u.focus_mode() == "live-page"
+            // A tab with no page in sight, and back: the terminal's mouse has not changed its form.
+            u.app.add_tab(aimux.state.Tab { id: "o", assistant: "terminal", title: "other", command: "sh", status: .Running, workspace: .Some("w1") })
+            u.live.pages[0].open = false
+            u.app.open_tab("o")
+            turn(mut u, mut t)
+            assert !u.live.pages.any { p => p.shown } && t.form is .Pixels
+            let (x, y) = place(u, { s => s is .Entry { id } && id != "o" })
+            click(mut u, mut t, x, y)
+            assert u.app.active != .Some("o")
+            // Something else switched the form off: nothing is typed, and the next click counts again.
+            t.form = .Old
+            u.now += 1000
+            click(mut u, mut t, 100, 20)
+            assert t.form is .Pixels
+            let (x, y) = place(u, { s => s is .Entry { id: "o" } })
+            click(mut u, mut t, x, y)
+            assert u.app.active == .Some("o")
+        }
+    } }
+}
+
+test "a border taken in either of its rows stays under the pointer, and the controls below it are no border" {
+    provide { std.sys.Host, aimux.paths.Posix } { provide { std.sys.Env.Fixed(nowhere()) } {
+        let u = a_page()
+        u.live.pages[0].open = false
+        u.app.add_tab(aimux.state.Tab { id: "t", assistant: "terminal", title: "shell", command: "sh", status: .Running, workspace: .Some("w1") })
+        u.app.active = .Some("t")
+        let _ = a_browser_tab(mut u, "localhost:3000", .Some(.Horizontal))
+        let t = AMouse {}
+        turn(mut u, mut t)
+        let (x, y) = place(u, { s => s is .Seam { .. } })
+        for by in [-6i64, 6, 3, -3] {
+            u.on_mouse(aimux.input.Mouse { kind: .Down, x, y })
+            u.on_mouse(aimux.input.Mouse { kind: .Drag, x, y: y + by })
+            u.on_mouse(aimux.input.Mouse { kind: .Up, x, y: y + by })
+            y += by
+            turn(mut u, mut t)
+            assert place(u, { s => s is .Seam { .. } }) == (x, y)
+            assert u.canvas.under(x + 6, y + 1) is .Some(h) && h.spot is .Live { .. }
+        }
     } }
 }

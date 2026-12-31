@@ -217,3 +217,64 @@ test "whatever comes in pieces, nothing breaks" {
     let all = r.settle()
     assert all.len() == 1 && all[0] is .Key { key } && key.raw == "\u{1b}["
 }
+
+/// Reads bytes that arrive in two pieces, with a pause between them.
+priv fn in_two(b: [u8], at: u64) -> Vec<Input> {
+    let r = Reader.new()
+    r.feed(std.bytes.of_str("\u{1b}[?5u"))
+    let all = r.feed(b[0..at])
+    for i in r.settle() { all.push(i.clone()) }
+    for i in r.feed(b[at..b.len()]) { all.push(i.clone()) }
+    for i in r.settle() { all.push(i.clone()) }
+    all
+}
+
+test "the mouse in the oldest form is never typed, whatever its bytes and wherever it is cut" {
+    let old: Input = .Report { raw: OLD_MOUSE }
+    let key: Input = .Key { key: Key { chord: "a", text: "a", raw: "a" } }
+    for byte in 0..256 {
+        if byte == 0x1b { continue }
+        for place in 3..6 {
+            let b: Vec<u8> = [0x1b, '[', 'M', 'C', 0xc3, 0xa9, 'a']
+            b[place] = byte.to_u8()
+            for at in 0..b.len() + 1 { assert in_two(b, at) == [old.clone(), key.clone()] }
+        }
+    }
+    // One after the other, one broken off, and those that write numbers.
+    assert read("\x1b[MCYt\x1b[MCYu\x1b[M C\x1b[M#Yua") == [old.clone(), old.clone(), old.clone(), old.clone(), key.clone()]
+    let said = std.bytes.of_str("\x1b[67;89;116Ma")
+    for at in 0..said.len() + 1 { assert in_two(said, at) == [old.clone(), key.clone()] }
+}
+
+test "what looks like a mouse in pasted text is text, and a byte that is no character is nothing" {
+    assert read("\x1b[200~\x1b[MCYt é\x1b[201~") == [.Paste { text: "\x1b[MCYt é" }]
+    let odd: Vec<u8> = ['a', 0xff, 0x80, 0xc3, 'b', 0xe2, 0x82, 'c', 0xe2, 0x82, 0xac]
+    for at in 0..odd.len() + 1 {
+        let typed = ""
+        for i in in_two(odd, at) { if i is .Key { key } { typed = "$typed${key.text}" } }
+        assert typed == "abc€"
+    }
+}
+
+test "the end of an answer that was given up is no text either, and what is typed instead is" {
+    for said in ["\x1b[?1016;2$$y", "\x1b[<35;101;65M", "\x1b]11;rgb:28/2c/34\x07", "\x1b_Gi=2;OK\x1b\\", "\x1b[?5u"] {
+        for at in 3..said.len() {
+            let r = Reader.new()
+            r.feed(said[0..at])
+            r.settle()
+            r.give_up()
+            for i in r.feed(said[at..said.len()]) { assert !(i is .Key { .. }) }
+            r.feed(said[0..at])
+            r.settle()
+            r.give_up()
+            assert !r.is_waiting()
+            let all = r.feed("ab")
+            assert all.len() == 2 && all[0] is .Key { key } && key.text == "a"
+        }
+    }
+}
+
+test "a key of the keypad reaches a program as what it stands for, and one without a meaning not at all" {
+    assert sent("\x1b[57414u\x1b[57400u\x1b[57417u") == "\r1\x1b[D"
+    assert sent("\x1b[57441;2u") == "(none)"
+}

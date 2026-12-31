@@ -139,9 +139,12 @@ pub struct Live {
     shape: str = "",
     /// The terminal was asked to say to the pixel where the pointer is, and does.
     fine_asked: bool = false,
+    mended_at: i64 = 0,
     fine: bool = false,
 }
 
+/// Between two times the mouse is asked for again.
+const MEND_MS: i64 = 200
 /// Rows and columns below which there is nothing to see.
 const LIVE_LEAST: i64 = 24
 const SETTLE_MS: i64 = 90
@@ -892,7 +895,7 @@ priv fn Ui.page_under(u: Ui) -> str {
 fn Ui.is_for_page(u: Ui, i: aimux.input.Input) -> bool {
     let .Mouse { mouse } = i else { return false }
     if u.live.over == "" || !(mouse.kind is .Move | .WheelUp | .WheelDown | .WheelLeft | .WheelRight) || u.links.ctrl || mouse.ctrl { return false }
-    let m = if u.live.fine { mouse.in_cells(u.media.cell) } else { mouse }
+    let m = u.in_cells(mouse)
     !u.app.modal.is_open() && u.menu is .None && u.canvas.under(m.x, m.y) is .Some(h) && h.spot is .Live { page, action: .Picture } && page == u.live.over
 }
 
@@ -905,10 +908,11 @@ fn Ui.tend_pointer(mut u: Ui) {
     }
     u.shape_pointer()
     let wanted = u.live.fd >= 0 && u.media.cell != CELL && u.live.pages.any { p => p.shown }
-    if wanted == u.live.fine_asked { return }
-    u.live.fine_asked = wanted
-    // Asked first whether it can: one that could and did not say so would have every click elsewhere.
-    u.todo.push(.Host { bytes: "${if wanted { "" } else { "\u{1b}[?1016l" }}\u{1b}[?1016$$p" })
+    // From the first page on it stays so, page or not: a terminal keeps one form for the mouse, and forgets the one before
+    // when it leaves any. Asked first whether it can: one that could and did not say so would have every click elsewhere.
+    if !wanted || u.live.fine_asked { return }
+    u.live.fine_asked = true
+    u.todo.push(.Host { bytes: "\u{1b}[?1016$$p" })
 }
 
 /// Takes `ESC [ ? 1016 ; 1 or 2 $ y`: it counts in pixels, or could. It answers in between its reports, which tells
@@ -917,6 +921,27 @@ fn Ui.hear_fine(mut u: Ui, raw: str) {
     if !raw.starts_with("\u{1b}[?1016;") { return }
     u.live.fine = raw.starts_with("\u{1b}[?1016;1$$")
     if !u.live.fine && u.live.fine_asked && raw.starts_with("\u{1b}[?1016;2$$") { u.todo.push(.Host { bytes: "\u{1b}[?1016h\u{1b}[?1016$$p" }) }
+}
+
+/// The event in cells, whichever way the terminal counts. The strip beside the last cell belongs to that cell.
+fn Ui.in_cells(u: Ui, m: aimux.input.Mouse) -> aimux.input.Mouse {
+    if !u.live.fine { return m }
+    let out = m.in_cells(u.media.cell)
+    out.x = std.num.min(out.x, std.num.max(0, u.canvas.cols() - 1))
+    out.y = std.num.min(out.y, std.num.max(0, u.canvas.rows() - 1))
+    out
+}
+
+/// Whether the pointer only moved within its cell, which nothing but a page cares for.
+fn Ui.is_same_cell(u: Ui, m: aimux.input.Mouse) -> bool {
+    u.live.fine && m.kind is .Move | .Drag && u.pointer == (m.x, m.y) && u.links.ctrl == m.ctrl && u.links.other == (m.alt || m.shift) && u.page_under() == ""
+}
+
+/// The mouse was reported in a form nobody asked for: something switched ours off, and the terminal fell back.
+fn Ui.mend_mouse(mut u: Ui) {
+    if u.now - u.live.mended_at < MEND_MS { return }
+    u.live.mended_at = u.now
+    u.todo.push(.Host { bytes: "\u{1b}[?1006h${if u.live.fine { "\u{1b}[?1016h" } else { "" }}" })
 }
 
 fn Ui.shape_pointer(mut u: Ui) {
@@ -931,7 +956,7 @@ fn Ui.shape_pointer(mut u: Ui) {
 
 /// Gives the terminal its own pointer back.
 fn Ui.live_leftovers(u: Ui) -> str {
-    let out = if u.live.fine_asked { "\u{1b}[?1016l" } else { "" }
+    let out = ""
     for p in u.live.pages { for x in p.sheet.ids { out = "$out\u{1b}_Ga=d,d=I,i=${x.1},q=2;\u{1b}\\" } }
     if u.live.shape != "" { "$out\u{1b}]22;default\u{1b}\\" } else { out }
 }

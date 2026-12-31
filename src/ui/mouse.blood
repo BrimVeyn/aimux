@@ -59,7 +59,7 @@ priv fn Ui.press(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
             u.drag = .Edge { side, from: m.x, width }
         }
         .Rule { side, index, top, rows } => u.drag = .Rule { side, index, top, rows },
-        .Seam { edge } => u.drag = .Seam { edge: edge.clone() },
+        .Seam { edge } => u.drag = .Seam { edge: edge.clone(), off: edge.at - if edge.axis is .Vertical { m.x } else { m.y } },
         .Entry { id } => {
             for e in u.app.entries() { if e.id == id { u.app.open_tab(e.lead) } }
             let order: Vec<str> = []
@@ -289,11 +289,11 @@ priv fn Ui.pull(mut u: Ui, m: aimux.input.Mouse) needs { Local } {
             let ratio = (m.y - top).to_f64() / rows.to_f64()
             u.app.bars.with_side(side) { (mut b) -> () => { let _ = b.set_boundary(index, ratio) } }
         }
-        .Seam { edge } => {
+        .Seam { edge, off } => {
             let size = std.num.max(1, if edge.axis is .Vertical { edge.bounds.w } else { edge.bounds.h })
-            let at = if edge.axis is .Vertical { m.x - edge.bounds.x } else { m.y - edge.bounds.y }
+            let at = off + if edge.axis is .Vertical { m.x - edge.bounds.x } else { m.y - edge.bounds.y }
             if u.app.group_of(edge.tab) is .Some(g) {
-                let _ = u.app.groups[g].tree.set_ratio(edge.tab, at.to_f64() / size.to_f64(), .Some(edge.axis))
+                let _ = u.app.groups[g].tree.set_ratio(edge.tab, (at.to_f64() + 0.5) / size.to_f64(), .Some(edge.axis))
             }
         }
         .Entry { id, order, last } => {

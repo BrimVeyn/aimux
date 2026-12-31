@@ -5,8 +5,18 @@ pub fn Ui.draw_panes(mut u: Ui, r: aimux.state.Rect) {
     if r.w <= 0 || r.h <= 0 { return }
     let tree = u.app.shown_tree()
     if tree is .Some(t) {
-        for (tab, at) in t.rects(r) { u.draw_pane(tab, at) }
-        for b in t.boundaries(r) { u.canvas.spot(seam(b), .Seam { edge: b.clone() }) }
+        let all = t.rects(r)
+        for (tab, at) in all { u.draw_pane(tab, at) }
+        for b in t.boundaries(r) {
+            let grip = seam(b)
+            if b.axis is .Vertical { u.canvas.spot(grip, .Seam { edge: b.clone() }); continue }
+            u.canvas.spot(area(grip.x, grip.y, grip.w, 1), .Seam { edge: b.clone() })
+            // The first row of a page is its controls, where a program has padding.
+            for (tab, at) in all {
+                let is_page = u.app.tab_index(tab) is .Some(i) && u.app.tabs[i].site is .Some(_)
+                if !is_page && at.y == b.at && b.bounds.has(at.x, at.y) { u.canvas.spot(area(at.x, at.y, at.w, 1), .Seam { edge: b.clone() }) }
+            }
+        }
     } else {
         u.draw_empty(r)
     }

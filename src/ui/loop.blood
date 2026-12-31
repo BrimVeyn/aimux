@@ -336,6 +336,8 @@ priv fn turn_until_done(
                     }
                     .Host { bytes } => { let _ = h.write(std.bytes.of_str(bytes)) }
                     .Borrow { argv, cwd } => {
+                        // What the terminal still says, such as where the mouse is, would be typed into the program.
+                        if palette_heard { let _ = hear_out(mut h, mut reader) }
                         let _ = terminal.Host.close(move h)
                         let code = run_here(argv, cwd)
                         h = terminal.Host.open_options(terminal.HostOptions {})
@@ -420,6 +422,7 @@ priv fn turn_until_done(
                     }
                     .Resize { .. } => { u.fit(h.size()); dirty = true; hurry = true }
                     _ => {
+                        if i is .Mouse { mouse } && u.is_same_cell(u.in_cells(mouse)) { continue }
                         let quiet = u.is_for_page(i)
                         u.on_input(i)
                         if !quiet { dirty = true; hurry = true; typed_at = u.now; echoes = ECHOES }
@@ -465,15 +468,15 @@ priv fn turn_until_done(
 }
 
 /// What the terminal is told however this process ends, a crash included, before the modes the package knows of: the
-/// mouse counts in cells, the pointer is its own, and no picture is left.
-const LAST_WORDS: str = "\u{1b}[?1016l\u{1b}]22;default\u{1b}\\\u{1b}_Ga=d,d=A,q=2;\u{1b}\\"
+/// mouse is silent and counts in cells, the pointer is its own, and no picture is left.
+const LAST_WORDS: str = "\u{1b}[?1003l\u{1b}[?1016l\u{1b}]22;default\u{1b}\\\u{1b}_Ga=d,d=A,q=2;\u{1b}\\"
 
-priv fn clean_up_after() needs { std.os.Libc } { let _ = std.os.term_exit_step_for(1, 1, std.bytes.of_str("\u{1b}[?1016l"), std.bytes.of_str(LAST_WORDS)) }
+priv fn clean_up_after() needs { std.os.Libc } { let _ = std.os.term_exit_step_for(1, 1, std.bytes.of_str(""), std.bytes.of_str(LAST_WORDS)) }
 
 /// Reads what the terminal still says, such as that it has read a picture, or the shell would get it. It answers in order,
 /// so the answer to one more question is the last.
 priv fn hear_out(mut h: terminal.Host, mut reader: aimux.input.Reader) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
-    let _ = h.write(std.bytes.of_str("\u{1b}[?1003l\u{1b}[?1004l\u{1b}[?1016l\u{1b}[c"))
+    let _ = h.write(std.bytes.of_str("\u{1b}[?1003l\u{1b}[?1004l\u{1b}[c"))
     let buffer: [u8; 4096] = [0; 4096]
     let by = std.perf.now_ns() + 300000000
     loop {
@@ -532,7 +535,7 @@ fn Ui.on_input(mut u: Ui, i: aimux.input.Input) needs { Local } {
     match i {
         .Key { key } => u.on_key(key),
         .Mouse { mouse } => {
-            let m = if u.live.fine { mouse.in_cells(u.media.cell) } else { mouse }
+            let m = u.in_cells(mouse)
             if m.x >= 0 && m.y >= 0 { u.on_mouse(m) }
         }
         .Paste { text } => u.on_paste(text),
@@ -541,7 +544,8 @@ fn Ui.on_input(mut u: Ui, i: aimux.input.Input) needs { Local } {
 }
 
 /// Takes an answer about the terminal's colours. Whether it was the last one.
-priv fn Ui.hear_host(mut u: Ui, raw: str) -> bool {
+fn Ui.hear_host(mut u: Ui, raw: str) -> bool {
+    if raw == aimux.input.OLD_MOUSE { u.mend_mouse(); return false }
     u.pictures.hear(raw)
     u.hear_live_picture(raw)
     u.hear_cell(raw)
